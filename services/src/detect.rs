@@ -176,25 +176,20 @@ impl Detection {
             return None;
         }
         let client = crate::client().ok()?;
-        let request = match self {
+        let data = match self {
             Self::Local => return None,
-            Self::Baidu => client
-                .post("https://fanyi.baidu.com/langdetect")
-                .form(&[("query", sample)]),
-            Self::Google => client
-                .get("https://translate.google.com/translate_a/single")
-                .query(&[
-                    ("q", sample),
-                    ("sl", "auto"),
-                    ("tl", "en"),
-                    ("dt", "t"),
-                    ("ie", "UTF-8"),
-                    ("client", "gtx"),
-                ]),
-        };
-        let data = crate::request_json(request.timeout(std::time::Duration::from_secs(4)))
-            .await
-            .ok()?;
+            Self::Baidu => {
+                crate::request_json(
+                    client
+                        .post("https://fanyi.baidu.com/langdetect")
+                        .form(&[("query", sample)])
+                        .timeout(std::time::Duration::from_secs(4)),
+                )
+                .await
+            }
+            Self::Google => crate::google::GOOGLE.detect(&client, sample).await,
+        }
+        .ok()?;
         self.parse(&data)
     }
 }

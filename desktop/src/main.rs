@@ -189,10 +189,18 @@ fn provider_result(
     match result {
         Ok(translation) => Ok(Some(translation)),
         Err(ServiceError::NoDictionaryEntry) => Ok(None),
+        Err(ServiceError::RateLimited(until)) => {
+            let time = until.format("%H:%M:%S");
+            Err(if chinese {
+                format!("服务暂时限流，请在 {time} 后重试。")
+            } else {
+                format!("Service temporarily rate limited. Try again after {time}.")
+            })
+        }
         Err(ServiceError::Status(reqwest::StatusCode::TOO_MANY_REQUESTS)) => Err(if chinese {
-            "请求过于频繁，请稍后重试。".into()
+            "服务暂时限流，请稍后重试。".into()
         } else {
-            "Too many requests. Please try again later.".into()
+            "Service temporarily rate limited. Please try again later.".into()
         }),
         Err(error) => Err(error.to_string()),
     }
@@ -2265,8 +2273,14 @@ mod tests {
         let limited = || Err(ServiceError::Status(reqwest::StatusCode::TOO_MANY_REQUESTS));
         assert_eq!(
             provider_result(limited(), true).unwrap_err(),
-            "请求过于频繁，请稍后重试。"
+            "服务暂时限流，请稍后重试。"
         );
+        let until = chrono::Local::now() + chrono::Duration::seconds(30);
+        for chinese in [true, false] {
+            let message =
+                provider_result(Err(ServiceError::RateLimited(until)), chinese).unwrap_err();
+            assert!(message.contains(&until.format("%H:%M:%S").to_string()));
+        }
         assert!(
             provider_result(limited(), false)
                 .unwrap_err()

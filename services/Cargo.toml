@@ -24,6 +24,7 @@ hmac = "0.12"
 hex = "0.4"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+httpdate = "1"
 percent-encoding = "2"
 whatlang = "0.18"
 unicode-script = "0.5"
@@ -41,9 +42,11 @@ keyring = { version = "3.6", default-features = false, features = ["async-secret
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls"] }
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
 
 [dev-dependencies]

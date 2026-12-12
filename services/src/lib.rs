@@ -9,6 +9,7 @@ mod catalog;
 pub mod credentials;
 mod deepl;
 mod detect;
+mod google;
 pub use detect::{Detection, detect_language};
 mod cli;
 mod languages;
@@ -88,6 +89,8 @@ pub enum ServiceError {
     Timeout,
     #[error("The translation service returned HTTP {0}.")]
     Status(reqwest::StatusCode),
+    #[error("The service is temporarily rate limited (HTTP 429). Try again after {0}.")]
+    RateLimited(chrono::DateTime<chrono::Local>),
     #[error("Could not reach the translation service: {0}")]
     Network(reqwest::Error),
     #[error("The service returned an unreadable response.")]
@@ -343,24 +346,9 @@ async fn translate_mode(
         }
         Provider::Youdao => return youdao::lookup(&client, text, source, target).await,
         Provider::Google => {
-            let request = client
-                .get("https://translate.google.com/translate_a/single")
-                .query(&[
-                    ("q", text),
-                    ("sl", source),
-                    ("tl", target),
-                    ("dt", "t"),
-                    ("dj", "1"),
-                    ("ie", "UTF-8"),
-                    ("client", "gtx"),
-                ])
-                .timeout(Duration::from_secs(15));
-            let response: GoogleResponse = request_json(request).await?;
-            response
-                .sentences
-                .into_iter()
-                .filter_map(|sentence| sentence.trans)
-                .collect()
+            google::GOOGLE
+                .translate(&client, text, source, target)
+                .await?
         }
         Provider::DeepL { api_key } => {
             deepl::translate(&client, api_key, text, source, target).await?
@@ -562,14 +550,6 @@ async fn chat(
         .ok_or(ServiceError::NoTranslation)
 }
 
-#[derive(Deserialize)]
-struct GoogleResponse {
-    sentences: Vec<Sentence>,
-}
-#[derive(Deserialize)]
-struct Sentence {
-    trans: Option<String>,
-}
 #[derive(Deserialize)]
 struct DeepLResponse {
     translations: Vec<DeepLTranslation>,
