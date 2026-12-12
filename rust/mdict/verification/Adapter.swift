@@ -19,7 +19,7 @@ func inflectedForms(_ word: String) -> [String] {
 func lookupSample(_ word: String, _ path: String) -> [String] {
     guard path.hasSuffix(".mdx") else { return ["unsupported file"] }
     do {
-        let url = URL(fileURLWithPath: path)
+        let url = fixtureURL(path)
         let stem = url.deletingPathExtension()
         let companions = [stem.appendingPathExtension("001.mdd"), stem.appendingPathExtension("mdd")]
         let dictionary = try MDictDictionary(mdxURL: url, mddURLs: companions.filter {
@@ -34,11 +34,18 @@ func lookupSample(_ word: String, _ path: String) -> [String] {
 
 func lookupResourceSample(_ key: String, _ path: String) -> [Int]? {
     guard path.hasSuffix(".mdx") else { return nil }
-    let url = URL(fileURLWithPath: path)
+    let url = fixtureURL(path)
     let stem = url.deletingPathExtension()
     let companions = [stem.appendingPathExtension("001.mdd"), stem.appendingPathExtension("mdd")]
     guard let dictionary = try? MDictDictionary(mdxURL: url, mddURLs: companions),
           let bytes = try? dictionary.lookupResource(key)
     else { return nil }
     return bytes.map(Int.init)
+}
+
+// Record portable fixture names even though the driver changes directories.
+// Absolute paths from the generated media and encrypted samples take precedence.
+private func fixtureURL(_ path: String) -> URL {
+    let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    return URL(fileURLWithPath: path, relativeTo: directory).absoluteURL
 }

@@ -1,0 +1,45 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "runner",
+  "run": [
+    "python3",
+    "rust/server/verification/runner.py",
+    "{port}"
+  ],
+  "normalize": [
+    "key-order"
+  ],
+  "timeout_secs": 30,
+  "http": {},
+  "recorded": [
+    "bad-service",
+    "detect-empty",
+    "detect-en",
+    "detect-fr",
+    "detect-ja",
+    "detect-malformed",
+    "detect-no-text",
+    "detect-null",
+    "detect-zh",
+    "get-ocr",
+    "get-translate",
+    "greeting",
+    "missing-field",
+    "missing-route",
+    "ocr-malformed",
+    "ocr-missing-image",
+    "stream-bad-service",
+    "stream-missing-text",
+    "stream-nonexistent-empty",
+    "stream-of-nonstream",
+    "stream-of-nonstream-empty",
+    "stream-of-nonstream-mdict",
+    "translate-missing-service",
+    "translate-nonexistent-empty",
+    "translate-nonexistent-mode",
+    "translate-stream",
+    "translate-stream-bad-mode",
+    "translate-stream-no-input",
+    "unsupported-unicode"
+  ]
+}

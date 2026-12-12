@@ -1,0 +1,62 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "Easydict/Swift/Service/OpenAI/ChatMessage.swift",
+  "language": "swift",
+  "kind": "ffi",
+  "crate_name": "ra-service-chat",
+  "exports": [
+    {
+      "name": "systemMessage",
+      "file": "Easydict/Swift/Service/OpenAI/ChatMessage.swift",
+      "line": 50,
+      "params": [
+        {
+          "name": "mode",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "Int"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "public func systemMessage(_ mode: Int) -> [String]"
+    },
+    {
+      "name": "chatMessagePair",
+      "file": "Easydict/Swift/Service/OpenAI/ChatMessage.swift",
+      "line": 54,
+      "params": [
+        {
+          "name": "question",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "answer",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "public func chatMessagePair(_ question: String, _ answer: String) -> [String]"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

@@ -2,6 +2,7 @@
 //! window and one input. Closing the window releases its image and text.
 use crate::{Message, main_settings, recognition::clipboard_png};
 use easydict_platform::{OcrPage, capture_image, preview_image};
+use iced::widget::{pane_grid, text_editor};
 use iced::{Size, Task, widget::image::Handle, window};
 use image::{ImageDecoder, ImageReader, Rgba, RgbaImage};
 use std::{path::PathBuf, sync::Arc};
@@ -17,6 +18,10 @@ pub enum Action {
     Pin,
     Highlight(usize),
     Copy,
+    Translate,
+    SelectText,
+    Select(text_editor::Action),
+    Resize(pane_grid::ResizeEvent),
     Decoded(window::Id, u64, Handle),
     Ready(window::Id, u64, Result<Option<Arc<Document>>, String>),
 }
@@ -122,8 +127,36 @@ impl Document {
     }
 }
 
+pub enum Pane {
+    Source,
+    Bands,
+    Text,
+}
+
+pub struct Layout(pub pane_grid::State<Pane>);
+
+impl Default for Layout {
+    fn default() -> Self {
+        use pane_grid::{Axis::Vertical, Configuration as Layout};
+        Self(pane_grid::State::with_configuration(Layout::Split {
+            axis: Vertical,
+            ratio: 0.42,
+            a: Box::new(Layout::Pane(Pane::Source)),
+            b: Box::new(Layout::Split {
+                axis: Vertical,
+                ratio: 26. / 58.,
+                a: Box::new(Layout::Pane(Pane::Bands)),
+                b: Box::new(Layout::Pane(Pane::Text)),
+            }),
+        }))
+    }
+}
+
 #[derive(Default)]
 pub struct Preview {
+    pub layout: Layout,
+    pub selectable: bool,
+    pub editor: text_editor::Content,
     pub id: Option<window::Id>,
     pub document: Option<Arc<Document>>,
     pub image: Option<Handle>,
@@ -136,6 +169,16 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub fn text_to_use(&self, doc: &Document) -> String {
+        if self.selectable
+            && let Some(selection) = self.editor.selection()
+            && !selection.is_empty()
+        {
+            return selection;
+        }
+        doc.page.text.clone()
+    }
+
     fn restore(&mut self, id: window::Id) -> Task<Message> {
         if std::mem::take(&mut self.hidden) {
             window::set_mode(id, window::Mode::Windowed).chain(window::gain_focus(id))
@@ -154,6 +197,7 @@ impl Preview {
             if self.id == Some(id) && self.version == version && self.busy {
                 self.image = Some(image);
                 self.document = None;
+                self.editor = text_editor::Content::new();
                 self.selected = None;
                 return self.restore(id);
             }
@@ -167,6 +211,7 @@ impl Preview {
             match result {
                 Ok(Some(doc)) => {
                     self.image = Some(doc.overlay(None));
+                    self.editor = text_editor::Content::with_text(&doc.page.text);
                     self.document = Some(doc);
                     self.selected = None;
                 }
@@ -208,13 +253,38 @@ impl Preview {
                 )
             }
             Action::Drag => window::drag(id),
+            Action::Resize(event) => {
+                self.layout.0.resize(event.split, event.ratio);
+                Task::none()
+            }
+            Action::SelectText => {
+                self.selectable = !self.selectable;
+                if self.selectable {
+                    iced::widget::operation::focus("ocr-selection")
+                } else {
+                    Task::none()
+                }
+            }
+            Action::Select(action) => {
+                if self.selectable && !action.is_edit() {
+                    self.editor.perform(action);
+                }
+                Task::none()
+            }
+            Action::Translate => self.document.as_ref().map_or_else(Task::none, |doc| {
+                Task::done(Message::Window(
+                    crate::WindowKind::Fixed,
+                    Some(self.text_to_use(doc)),
+                ))
+            }),
             Action::Copy => self.document.as_ref().map_or_else(Task::none, |doc| {
-                iced::clipboard::write(doc.page.text.clone())
+                iced::clipboard::write(self.text_to_use(doc))
             }),
             Action::Highlight(i) => {
                 if let Some(doc) = &self.document
                     && doc.page.bands.iter().flatten().nth(i).is_some()
                 {
+                    self.selectable = false;
                     self.selected = (self.selected != Some(i)).then_some(i);
                     self.image = Some(doc.overlay(self.selected));
                 }
@@ -262,6 +332,49 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selectable_text_is_read_only() {
+        let mut preview = Preview {
+            id: Some(window::Id::unique()),
+            editor: text_editor::Content::with_text("Hello 世界"),
+            ..Default::default()
+        };
+        let _ = preview.action(Action::SelectText);
+        let _ = preview.action(Action::Select(text_editor::Action::SelectAll));
+        assert_eq!(preview.editor.selection().as_deref(), Some("Hello 世界"));
+        let _ = preview.action(Action::Select(text_editor::Action::Edit(
+            text_editor::Edit::Delete,
+        )));
+        assert_eq!(preview.editor.text(), "Hello 世界");
+    }
+
+    #[test]
+    fn selected_range_takes_priority_in_selection_mode_only() {
+        let mut preview = Preview {
+            id: Some(window::Id::unique()),
+            editor: text_editor::Content::with_text("One Two"),
+            selectable: true,
+            ..Default::default()
+        };
+        let doc = Document {
+            page: OcrPage {
+                text: "One Two".into(),
+                bands: vec![],
+                engine: "test",
+                reflowed: false,
+            },
+            pixels: RgbaImage::new(1, 1),
+        };
+        for _ in 0..3 {
+            let _ = preview.action(Action::Select(text_editor::Action::Select(
+                text_editor::Motion::Right,
+            )));
+        }
+        assert_eq!(preview.text_to_use(&doc), "One");
+        let _ = preview.action(Action::SelectText);
+        assert_eq!(preview.text_to_use(&doc), "One Two");
+    }
 
     #[test]
     fn closed_or_replaced_preview_ignores_old_completions() {

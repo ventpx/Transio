@@ -1,6 +1,9 @@
 //! A separate text-only child per query. Each child owns an empty working
 //! directory and is killed when the user cancels or the HTTP peer disconnects.
+mod claude;
 mod events;
+#[cfg(all(unix, test))]
+mod tests;
 use crate::{ChatEvent, ChatStream, ServiceError};
 use events::{Update, accepts_thread, update};
 use serde_json::{Value, json};
@@ -223,13 +226,21 @@ impl Session {
                     .arg(directory.path().join("gemini"));
             }
         }
+        Self::spawn(backend, directory, command)
+    }
+
+    fn spawn(backend: Backend, directory: TempDir, mut command: Command) -> Result<Self> {
         let working = directory.path().join("work");
         std::fs::create_dir(&working).map_err(|_| ServiceError::Cli)?;
         let mut child = command
             .current_dir(working)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if backend == Backend::Claude {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| ServiceError::Cli)?;
@@ -259,14 +270,21 @@ impl Session {
             .map_err(|_| ServiceError::Timeout)?
             .map_err(|_| ServiceError::Cli)?
             .ok_or(ServiceError::Cli)?;
-        let frame: Value = serde_json::from_str(&line).map_err(|_| ServiceError::Response)?;
-        // A tool, permission or user input request ends this one-shot session.
-        if !frame.is_object() || frame.get("id").is_some() && frame.get("method").is_some() {
+        Self::frame(&line)?.ok_or(ServiceError::Response)
+    }
+
+    // Only Claude tolerates non-event output. All protocols reject requests
+    // for tools, permission or user input, even after an undecodable line.
+    fn frame(line: &str) -> Result<Option<Value>> {
+        let Ok(frame @ Value::Object(_)) = serde_json::from_str(line) else {
+            return Ok(None);
+        };
+        if frame.get("id").is_some() && frame.get("method").is_some() {
             return Err(ServiceError::Invalid(
                 "The translation CLI requested an unexpected action.",
             ));
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     async fn send_request(&mut self, id: u32, method: &str, params: Value) -> Result<()> {
@@ -292,6 +310,94 @@ impl Session {
 
     fn cwd(&self) -> PathBuf {
         self.directory.path().join("work")
+    }
+
+    /// Read both child pipes while writing the prompt. A busy stderr pipe must
+    /// not stall translation, and cancelling the stream must drop the child.
+    fn claude(mut self, model: String, prompt: String) -> ChatStream {
+        use claude::{Event, Failure, State};
+        use std::io;
+        enum Pipe {
+            Sent(io::Result<()>),
+            Line(io::Result<Option<String>>),
+            Diagnostic(io::Result<usize>),
+            Deadline,
+        }
+        Box::pin(async_stream::try_stream! {
+            let mut input = self.input.take().ok_or(ServiceError::Cli)?;
+            let mut stderr = self.child.stderr.take().ok_or(ServiceError::Cli)?;
+            let send = async move {
+                let result = input.write_all(prompt.as_bytes()).await;
+                drop(input);
+                result
+            };
+            tokio::pin!(send);
+            let mut sending = true;
+            let mut failed = false;
+            let mut reading = true;
+            let mut diagnostics = true;
+            let mut bytes = [0u8; 4096];
+            let mut captured = Vec::new();
+            let mut state = State::default();
+            let mut emitted = false;
+            let mut completed = false;
+            let mut fallback = None;
+            while sending || reading || diagnostics {
+                let action = tokio::select! {
+                    result = &mut send, if sending => Pipe::Sent(result),
+                    line = self.lines.next_line(), if reading => Pipe::Line(line),
+                    read = stderr.read(&mut bytes), if diagnostics => Pipe::Diagnostic(read),
+                    _ = tokio::time::sleep_until(self.deadline) => Pipe::Deadline,
+                };
+                match action {
+                    Pipe::Sent(result) => {
+                        sending = false;
+                        failed |= result.is_err();
+                    }
+                    Pipe::Diagnostic(Ok(0)) => diagnostics = false,
+                    Pipe::Diagnostic(Ok(n)) => {
+                        // Continue draining after the limit, keeping only a bounded prefix.
+                        let keep = n.min(64 * 1024 - captured.len());
+                        captured.extend_from_slice(&bytes[..keep]);
+                    }
+                    Pipe::Line(Ok(None)) => reading = false,
+                    Pipe::Line(Ok(Some(line))) => {
+                        let Some(frame) = Self::frame(&line)? else { continue };
+                        match state.consume(frame) {
+                            Event::Delta(delta) if !delta.is_empty() && !failed && !completed => {
+                                emitted = true;
+                                yield ChatEvent::text(&model, &delta);
+                            }
+                            Event::ReportedError => failed = true,
+                            Event::Finished { success, result } => {
+                                failed |= !success;
+                                completed = true;
+                                fallback = result;
+                            }
+                            _ => (),
+                        }
+                    }
+                    Pipe::Line(Err(_)) | Pipe::Diagnostic(Err(_)) => Err(ServiceError::Cli)?,
+                    Pipe::Deadline => Err(ServiceError::Timeout)?,
+                }
+            }
+            let status = timeout_at(self.deadline, self.child.wait())
+                .await.map_err(|_| ServiceError::Timeout)?.map_err(|_| ServiceError::Cli)?;
+            if !status.success() || failed || !completed {
+                // Raw child diagnostics can contain private paths, credentials
+                // or input. Only expose a safe reason to desktop and SSE clients.
+                Err(match state.resolve(&String::from_utf8_lossy(&captured)) {
+                    Failure::NotLoggedIn => ServiceError::Invalid("Sign in to Claude Code before translating."),
+                    Failure::QuotaExceeded(_) => ServiceError::Invalid("Claude Code usage limit reached."),
+                    Failure::CliError(_) => ServiceError::Cli,
+                })?;
+            }
+            if !emitted {
+                let result = fallback.filter(|s| !s.trim().is_empty()).ok_or(ServiceError::NoTranslation)?;
+                yield ChatEvent::text(&model, &result);
+            }
+            yield ChatEvent::Done;
+        })
     }
 
     async fn codex(&mut self, model: &str, prompt: &str) -> Result<String> {
@@ -409,13 +515,12 @@ pub(super) fn stream(
     .join("\n\n");
     let model = model.to_owned();
     let mut session = Session::start(backend, &model, &system.1, &[])?;
+    if backend == Backend::Claude {
+        return Ok(session.claude(model, prompt));
+    }
     Ok(Box::pin(async_stream::try_stream! {
         let session_id = match backend {
-            Backend::Claude => {
-                session.send(&prompt).await?;
-                drop(session.input.take());
-                String::new()
-            }
+            Backend::Claude => Err(ServiceError::Cli)?,
             Backend::Codex => session.codex(&model, &prompt).await?,
             Backend::Copilot | Backend::Antigravity => session.acp(&model, &prompt).await?,
         };
@@ -432,26 +537,7 @@ pub(super) fn stream(
             let mut finished = false;
             let mut content = None;
             match backend {
-                Backend::Claude => {
-                    if event["type"] == "result" {
-                        let status = timeout_at(session.deadline, session.child.wait())
-                            .await
-                            .map_err(|_| ServiceError::Timeout)?
-                            .map_err(|_| ServiceError::Cli)?;
-                        if !status.success() || event["is_error"] != false {
-                            Err(ServiceError::Cli)?;
-                        }
-                        if !any_text {
-                            content = event["result"].as_str();
-                        }
-                        finished = true;
-                    } else if event["type"] == "stream_event"
-                        && event["event"]["type"] == "content_block_delta"
-                        && event["event"]["delta"]["type"] == "text_delta"
-                    {
-                        content = event["event"]["delta"]["text"].as_str();
-                    }
-                }
+                Backend::Claude => Err(ServiceError::Cli)?,
                 Backend::Codex => {
                     if event["id"] == 4 {
                         turn_id = Some(

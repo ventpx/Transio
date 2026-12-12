@@ -10,19 +10,19 @@
 | 本地词典 | MDX 词形与重定向、MDD 图片、音频、锚点和内部链接，部分 HTML 与样式。macOS 可选具名系统词典，测试缺失词典不会错误回退 | 不执行词典 JavaScript。复杂样式、商业词库及全部音频格式仍需逐个核对 |
 | 在线翻译 | Google、有道网页翻译与词典实测通过。[服务目录](services/src/catalog.rs) 支持额外 API 和命令行模型，CLI 消息及提示词有独立对照 | DeepL 网页返回 HTTP 429。需凭据的服务、已登录 CLI 和全部错误路径未逐一实测 |
 | 本地翻译 | 本地 Ollama 真实文本模型完成桌面查询和 HTTP 流式响应。卡片标出实际模型或词典 | 本机没有安装原版翻译快捷指令。尚未在 Rust 直接调用 Translation.framework 或验证离线语言包 |
-| 截图与 OCR | macOS Vision 实测英文、中文竖排。布局与清理对照通过。支持三栏本机预览、图片、剪贴板、截图、静默复制、二维码、列与行合并。Linux 用 Tesseract，Windows 用 WinRT 或 Tesseract | 有道匿名 OCR 返回 401。智云图片服务和视觉模型需有效凭据或模型。分隔条拖动、缩放及每段文字选取尚未完全复现 |
+| 截图与 OCR | macOS Vision 实测英文、中文竖排。布局与清理对照通过。支持三栏本机预览、图片、剪贴板、截图、静默复制、二维码、列与行合并。Linux 用 Tesseract，Windows 用 WinRT 或 Tesseract | 有道匿名 OCR 返回 401。智云图片服务和视觉模型需有效凭据或模型。支持调宽、缩放和选区操作。Vision 初始化可能超时，快速模式和可选 Tesseract 的识别率有差异 |
 | 划词及替换 | macOS 辅助功能读取测试窗口的两次选区变化。独立测试编辑器中写入选区成功，选区中途改变会取消写入。支持排除应用、托盘、快捷键和链接 | 替换限支持写入的 macOS 选区，不模拟粘贴，全局快捷键到真实模型再写回的完整路径待验。其他应用和 Wayland 合成器须在目标环境验收 |
 | 数据与集成 | 独立配置目录。隔离的二进制 plist 偏好和收藏导入实测通过。支持 CSV、JSONL、Anki 模板与预览。临时 Anki 客户端实测字段读取、制卡与重复拒绝 | 未触碰现用资料库。旧配置按允许清单导入。不可从 plist 迁入密钥和服务地址 |
-| 本地 HTTP | 原版 Vapor 十条请求回放通过。具名 Apple 词典和 Ollama SSE 另有实测，支持句子分析等模式 | 全路由、失败分支、生产负载及全部上游待验 |
+| 本地 HTTP | 原版 Vapor 29 条录制及参数、解码、表单边界对照通过。具名 Apple 词典和 Ollama SSE 另有实测，支持句子分析等模式 | 全路由、失败分支、生产负载及全部上游待验 |
 | 系统与打包 | macOS ARM64 开发包签名及启动通过。Windows x64、Linux x64 交叉编译和三端 Clippy 通过。可手动检查新版本，支持 macOS 登录启动 | 这版尚未在 Windows/Linux 原生桌面复验。发行签名、公证、自动安装更新和真实安装卸载未完成 |
 
 ## Rust Anything
 
-下表各组按独立的输入和比较范围计数。前九组共 6,615 个录制用例，均通过精确比较。另有两组应用回放。复查步骤见 [运行说明](README.md)。
+下表各组按独立的输入和比较范围计数。前九组共 6,629 个录制用例，均通过精确比较。另有两组应用回放。复查步骤见 [运行说明](README.md)。
 
 | 对照范围 | 匹配数 |
 | --- | --- |
-| MDict 摘要、词形、查询和 MDD 资源 | 948 / 948 |
+| MDict 摘要、词形、查询和 MDD 资源 | 962 / 962 |
 | 流式查询窗口的增长阶段和高度 | 919 / 919 |
 | OCR 文本清理，含网址、小数、混合标点 | 407 / 407 |
 | OCR 几何、行列和诗词判定 | 1,117 / 1,117 |
@@ -32,9 +32,12 @@
 | CLI 消息和线程隔离 | 837 / 837 |
 | 聊天与视觉提示词 | 439 / 439 |
 | 四个服务的语言标签回放 | 54 / 54 |
-| 原版中文 HTTP 的状态码、响应头与内容 | 10 / 10 |
+| 原版中文 HTTP 的状态码、响应头与内容 | 29 / 29 |
+| 临时录制的 queryType、请求解码和 multipart | 19 / 19、79 / 79、60 / 60 |
 
-在包含原版工程的迁移工作树运行 `rust-anything obligations . --check` 仍有 **38 个阻塞项**。27 个顶层导出（含 7 个验证适配器导出）与 5 个错误路径尚未在根清单关联录制，另外 6 个类别需要人工确认。临时目录中运行的独立检查不会自动更新根清单。没有添加豁免、人工绑定或完成声明。Swift 扫描不能枚举全部方法、Objective-C 入口或 GUI 交互。5.3.1 的默认 `map` 在这个混合工程中没有列出可迁移单元，所以保留下方显式 Swift 扫描结果。以上用例数不能换算成完成百分比。
+旧版 10 条 HTTP 回放也通过，与 29 条录制有重叠。15 个桥接单元共 945 条原生录制，用于跟踪根清单，同样存在覆盖重叠。各组不可简单相加计算独立场景数。
+
+[原始 38 项核查记录](OBLIGATIONS.md) 给出逐项对应关系。在完整原版工程中运行 `rust-anything obligations . --check` 还剩 **2 项**。按用户选择保留 `/translate` 的 MissingService 和 Ollama 两个动态错误。两条请求已与原版回放一致。6 类人工核查、3 条人工关联，未添加豁免。Swift 扫描不能枚举全部方法、Objective-C 入口或 GUI 交互。5.3.1 的默认 map 没有列出此混合工程的可迁移单元，保留下方显式 Swift 扫描结果。
 
 ## Swift 单元清单
 
@@ -47,7 +50,7 @@
 | `Feature/Configuration/` | caution | 键名和隔离样例导入已验 |
 | `Feature/DefaultAPIKeys/` | ready | 待验 |
 | `Feature/HTTPServer/QueryService+Extension/` | caution | 待验 |
-| `Feature/HTTPServer/Vapor/` | blocked | 十条 HTTP 录制已回放，完整路由行为待验 |
+| `Feature/HTTPServer/Vapor/` | blocked | 已核对 6 条路由、注册表与 HTTP 用例，真实上游仍需逐个验收 |
 | `Feature/Localization/` | keep | 待验 |
 | `Feature/Markdown/` | keep | 待验 |
 | `Feature/OCR/` | ready | 待验 |
@@ -154,3 +157,12 @@
 | `View/SettingView/Tabs/TabView/` | keep | 待验 |
 | `View/SettingView/Tabs/View/` | keep | 待验 |
 | `View/Window/` | keep | 主、迷你与固定窗口已打开，多屏和缩放待验 |
+
+## 2026-12-12 本轮认领记录
+
+以下四组均已完成本轮录制与对照。两条待确认关联见上方清单。
+
+- 11:15 +08 claimed by desktop-root — rust/desktop、rust/platform、rust/verification、rust/ra-keys-*、rust/ra-log*、rust/ra-script*、rust/ra-viewport、rust/ra-clean，UI 与配置、日志和系统桥接。
+- 11:15 +08 claimed by mdict-ledger — rust/mdict、rust/ra-mdict-*，词典管理、摘要、四项适配器、日志桩和错误路径。
+- 11:15 +08 claimed by service-ledger — rust/services、rust/ra-service-*，Claude Code、ChatMessage、Volcano。
+- 11:15 +08 claimed by http-ledger — rust/server、rust/app-cases、rust/ra-http-*，Vapor 的两项导出、四个错误路径。

@@ -1,6 +1,6 @@
 //! Vision can omit every observation when a page consists solely of vertically
-//! arranged, upright CJK characters. Reflow only that case, preserving glyph orientation.
-use crate::ocr_geometry::Line;
+//! arranged, upright CJK characters. Fallbacks can produce stray Latin text.
+//! Reflow only regular columns, preserving glyph orientation.
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Luma, imageops};
 use std::{ops::Range, path::Path};
 
@@ -93,7 +93,7 @@ fn reflow(gray: &GrayImage) -> Option<GrayImage> {
     Some(result)
 }
 
-pub fn retry(path: &Path, language: &str) -> Option<Vec<Line>> {
+fn prepare(path: &Path, language: &str) -> Option<GrayImage> {
     if !matches!(
         language.split('-').next(),
         Some("zh" | "ja" | "ko" | "lzh" | "" | "auto")
@@ -112,13 +112,28 @@ pub fn retry(path: &Path, language: &str) -> Option<Vec<Line>> {
         return None;
     }
     let gray = DynamicImage::from_decoder(decoder).ok()?.into_luma8();
-    let rows = reflow(&gray)?;
-    let temp = tempfile::tempdir().ok()?;
+    reflow(&gray)
+}
+
+pub fn retry(
+    path: &Path,
+    language: &str,
+    engine: &str,
+) -> Result<Option<crate::Observations>, String> {
+    let Some(rows) = prepare(path, language) else {
+        return Ok(None);
+    };
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let horizontal = temp.path().join("rows.png");
-    rows.save(&horizontal).ok()?;
-    let lines = crate::backend::recognize(&horizontal, language).ok()?;
-    lines
+    rows.save(&horizontal).map_err(|e| e.to_string())?;
+    let result = if engine == "Tesseract" {
+        crate::tesseract::recognize(&horizontal, language)?
+    } else {
+        crate::backend::recognize(&horizontal, language)?
+    };
+    Ok(result
+        .0
         .iter()
         .any(|line| line.text.chars().any(crate::ocr::east_asian))
-        .then_some(lines)
+        .then_some(result))
 }

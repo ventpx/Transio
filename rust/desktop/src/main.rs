@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod diagnostics;
 mod dictionaries;
 mod instance;
 mod integration;
@@ -18,6 +19,7 @@ mod shortcuts;
 mod tray;
 mod view;
 mod windows;
+use diagnostics::{Kind as LogKind, emit};
 use settings::{OptionKey, Position, WindowKind};
 use windows::Pane;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -223,6 +225,7 @@ struct App {
     dark: bool,
     adding_note: bool,
     dictionaries: dictionaries::Cache,
+    dictionary_titles: std::collections::HashMap<PathBuf, String>,
     listener: listener::Listener,
     listener_status: String,
     records: records::Records,
@@ -307,6 +310,8 @@ enum Message {
     RemoveBlocked(String),
     Minimum(usize),
     Excluded(String),
+    Detection(easydict_services::Detection),
+    Detected(u64, u64, String, String),
     Pronunciation(String),
     ServiceMove(String, bool),
     #[cfg(target_os = "macos")]
@@ -412,6 +417,7 @@ enum Message {
     ),
     OpenAiKey(keychain::Secret),
     DeepLKey(keychain::Secret),
+    DictionaryTitles(window::Id, Vec<(PathBuf, String)>),
     PickDictionary,
     DictionaryPicked(Option<window::Id>, Option<PathBuf>),
     DictionaryChecked(Option<window::Id>, WindowKind, Result<PathBuf, String>),
@@ -441,6 +447,7 @@ enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
+        emit(LogKind::Info, "App::new", "Starting Easydict");
         let (preferences, notice) = match Preferences::load() {
             Ok(p) => (p, None),
             Err(e) => (Preferences::default(), Some(e)),
@@ -449,6 +456,13 @@ impl App {
             Ok(records) => (records, notice),
             Err(e) => (records::Records::default(), Some(e)),
         };
+        if notice.is_some() {
+            emit(
+                LogKind::Warn,
+                "App::new",
+                "Could not load all preferences or records",
+            );
+        }
         let (listener, run_listener) = listener::Listener::new();
         let tray = tray::Tray::install(preferences.chinese);
         let mut settings = main_settings();
@@ -458,6 +472,13 @@ impl App {
         }
         let shortcuts = shortcuts::Shortcuts::install(&preferences.keys);
         let check = OptionKey::AutoUpdate.enabled(&preferences);
+        if !shortcuts.unavailable.is_empty() {
+            emit(
+                LogKind::Warn,
+                "Shortcuts::install",
+                "Some keyboard shortcuts are unavailable",
+            );
+        }
         let query_size = settings.size;
         let (main_window, open) = window::open(settings);
         let mut app = Self {
@@ -494,6 +515,7 @@ impl App {
             dark: false,
             adding_note: false,
             dictionaries: dictionaries::Cache::default(),
+            dictionary_titles: Default::default(),
             listener,
             listener_status: String::new(),
             records,
@@ -553,6 +575,11 @@ impl App {
                 Language { code, name, flag }
             })
             .collect();
+        emit(
+            LogKind::Assertion(!self.languages.is_empty()),
+            "App::set_source_languages",
+            "Empty language list",
+        );
         self.source_languages = vec![Language {
             flag: "🌐",
             code: "auto",
@@ -809,6 +836,11 @@ impl App {
                     target: entry.target,
                 };
                 if let Err(e) = records::append_vocabulary(&dir, &query, &entry.translation, None) {
+                    emit(
+                        LogKind::Error,
+                        "records::append_vocabulary",
+                        "Notebook write failed",
+                    );
                     eprintln!("Easydict notebook: {e}");
                 }
             }));
@@ -846,6 +878,7 @@ impl App {
     }
 
     fn cancel_queries(&mut self) {
+        self.current.stop_detection();
         self.current.auto_copy = false;
         self.generation = self.generation.wrapping_add(1);
         for card in &mut self.current.cards {
@@ -870,6 +903,35 @@ impl App {
         } else {
             self.current.source.clone()
         };
+        let detection = self.preferences.detection;
+        if self.current.source == "auto"
+            && detection.needs_check(
+                &source,
+                &[&self.preferences.primary, &self.preferences.secondary],
+            )
+            && !sys_locale::get_locales().any(|v| v.split('-').next() == Some(source.as_str()))
+            && !self.active_services().is_empty()
+        {
+            let token = self.generation;
+            let version = self.current.editor_version;
+            self.current.cards.clear();
+            self.current.request = None;
+            self.current.notice = Some(self.label("Detecting language…", "正在识别语种…").into());
+            let (task, handle) = Task::perform(
+                async move {
+                    let resolved = detection.detect(&input).await.map_or(source, str::to_owned);
+                    (input, resolved)
+                },
+                move |(text, source)| Message::Detected(token, version, text, source),
+            )
+            .abortable();
+            self.current.detecting = Some((token, handle));
+            return task;
+        }
+        self.start_query(input, source)
+    }
+
+    fn start_query(&mut self, input: String, source: String) -> Task<Message> {
         let target = self.target_for(&source);
         self.current.auto_copy = OptionKey::CopyResult.enabled(&self.preferences);
         self.current.growth = Default::default();
@@ -1139,6 +1201,7 @@ impl App {
                 );
                 self.current.editor.perform(action);
                 if edited {
+                    self.current.stop_detection();
                     self.current.editor_version += 1;
                     if (paste && OptionKey::QueryPaste.enabled(&self.preferences))
                         || OptionKey::QueryTyping.enabled(&self.preferences)
@@ -1163,6 +1226,7 @@ impl App {
                 return operation::focus(self.current.input_id());
             }
             Message::ClearInput => {
+                self.current.stop_detection();
                 self.current.editor = text_editor::Content::new();
                 self.current.editor_version += 1;
                 return operation::focus(self.current.input_id());
@@ -1208,6 +1272,22 @@ impl App {
             Message::DictionaryAudio(audio) => {
                 return Task::perform(dictionaries::play(audio), Message::ActionFinished);
             }
+            Message::Detected(token, version, text, source) => {
+                if self
+                    .current
+                    .detecting
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == token)
+                {
+                    self.current.stop_detection();
+                    if version == self.current.editor_version
+                        && self.current.source == "auto"
+                        && text == self.current.editor.text().trim()
+                    {
+                        return self.start_query(text, source);
+                    }
+                }
+            }
             Message::Submit => {
                 self.current.editor_version += 1;
                 return self.query();
@@ -1224,13 +1304,13 @@ impl App {
             }
             Message::Source(lang) => {
                 self.current.source = lang.code.into();
-                if !self.current.cards.is_empty() {
+                if self.current.detecting.is_some() || !self.current.cards.is_empty() {
                     return self.query();
                 }
             }
             Message::Target(lang) => {
                 self.current.target = lang.code.into();
-                if !self.current.cards.is_empty() {
+                if self.current.detecting.is_some() || !self.current.cards.is_empty() {
                     return self.query();
                 }
             }
@@ -1245,7 +1325,7 @@ impl App {
                     let next = self.target_for(&previous);
                     self.current.target = previous;
                     self.current.source = next;
-                    if !self.current.cards.is_empty() {
+                    if self.current.detecting.is_some() || !self.current.cards.is_empty() {
                         return self.query();
                     }
                 }
@@ -1632,15 +1712,27 @@ impl App {
                     return self.update(Message::ImagePicked(Some(path)));
                 }
             }
+            Message::DictionaryTitles(id, titles) => {
+                if self.settings_id == Some(id) {
+                    self.dictionary_titles.extend(titles);
+                }
+            }
             Message::DictionaryPicked(session, Some(path))
                 if self.settings_id == session && session.is_some() =>
             {
                 let kind = self.service_kind;
+                let imported = self
+                    .editing
+                    .as_ref()
+                    .map(|(prefs, _)| prefs.dictionaries.clone())
+                    .unwrap_or_default();
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || dictionaries::headword_path(path))
-                            .await
-                            .map_err(|e| e.to_string())?
+                        tokio::task::spawn_blocking(move || {
+                            easydict_mdict::catalog::headword_path(path, &imported)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
                     },
                     move |result| Message::DictionaryChecked(session, kind, result),
                 );
@@ -1720,7 +1812,7 @@ impl App {
                     content.clamp(self.current.minimum().min(cap), cap)
                 };
                 self.current.query_size = iced::Size::new(current.width, height);
-                if (current.height - height).abs() > 1.0 {
+                if (current.height - height).abs() > 0.5 {
                     return window::resize(self.current.id, self.current.query_size);
                 }
             }
@@ -1883,7 +1975,10 @@ impl App {
                     Err(e) => self.current.notice = Some(e),
                 }
             }
-            Message::Escape if self.current.cards.iter().any(|c| c.handle.is_some()) => {
+            Message::Escape
+                if self.current.detecting.is_some()
+                    || self.current.cards.iter().any(|c| c.handle.is_some()) =>
+            {
                 self.cancel_queries()
             }
             Message::Escape => return self.update(Message::CloseWindow(self.current.id)),
@@ -1947,16 +2042,21 @@ impl App {
                             if session == self.settings_id =>
                         {
                             match result {
-                                Ok(path) if !p.dictionaries.contains(&path) => {
-                                    p.dictionaries.push(path);
-                                    p.mute_mdict = false;
-                                    if let Some(services) = p.window_services.get_mut(&kind)
-                                        && !services.iter().any(|v| v == "MDict")
-                                    {
-                                        services.push("MDict".into())
+                                Ok(path) => {
+                                    if easydict_mdict::catalog::insert(&mut p.dictionaries, &path) {
+                                        p.mute_mdict = false;
+                                        if let Some(services) = p.window_services.get_mut(&kind)
+                                            && !services.iter().any(|v| v == "MDict")
+                                        {
+                                            services.push("MDict".into())
+                                        }
+                                    } else {
+                                        self.dictionaries = Default::default();
+                                    }
+                                    if let Some(id) = session {
+                                        return dictionaries::titles(id, vec![path]);
                                     }
                                 }
-                                Ok(_) => self.dictionaries = Default::default(),
                                 Err(error) => self.current.notice = Some(error),
                             }
                         }
@@ -1985,21 +2085,23 @@ impl App {
                             p.anki.fields.remove(i);
                         }
                         Message::EnableDictionary(path, enabled) => {
-                            if enabled {
-                                p.disabled_dictionaries.remove(&path);
-                            } else {
-                                p.disabled_dictionaries.insert(path);
-                            }
+                            easydict_mdict::catalog::set_enabled(
+                                &p.dictionaries,
+                                &mut p.disabled_dictionaries,
+                                &path,
+                                enabled,
+                            );
                         }
-                        Message::MoveDictionary(i, j)
-                            if i < p.dictionaries.len() && j < p.dictionaries.len() =>
-                        {
-                            p.dictionaries.swap(i, j)
+                        Message::MoveDictionary(i, j) => {
+                            easydict_mdict::catalog::move_dictionary(&mut p.dictionaries, i, j)
                         }
                         Message::RemoveDictionary(path) => {
                             self.dictionaries = Default::default();
-                            p.dictionaries.retain(|p| p != &path);
-                            p.disabled_dictionaries.remove(&path);
+                            easydict_mdict::catalog::remove(
+                                &mut p.dictionaries,
+                                &mut p.disabled_dictionaries,
+                                &path,
+                            );
                         }
                         other => return self.configure(other),
                     }

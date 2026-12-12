@@ -58,6 +58,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           cp -R reference/Easydict/Swift Easydict/
+          cp -R reference/Easydict/objc Easydict/
           npm install --global rust-anything@5.3.1
           python3 rust/mdict/verification/verify.py
           python3 rust/platform/verification/verify_layout.py
@@ -69,6 +70,9 @@ jobs:
           python3 rust/desktop/verification/settings.py
           python3 rust/services/verification/cli.py
           python3 rust/services/verification/prompts.py
+          python3 rust/verification/desktop.py
+          python3 rust/services/verification/service_ledger.py
+          python3 rust/mdict/verification/verify_ledger.py
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml --workspace
       - if: runner.os == 'Linux'
         run: dbus-run-session -- xvfb-run -a python3 rust/desktop/verification/smoke.py rust/target/release/easydict-desktop

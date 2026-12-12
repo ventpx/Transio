@@ -8,6 +8,7 @@ pub(super) struct Pane {
     pub pinned: bool,
     pub editor: text_editor::Content,
     pub cards: Vec<Card>,
+    pub detecting: Option<(u64, task::Handle)>,
     pub request: Option<Query>,
     pub source: String,
     pub target: String,
@@ -31,6 +32,7 @@ impl Pane {
             pinned: OptionKey::Pinned.enabled(p),
             editor: text_editor::Content::new(),
             cards: vec![],
+            detecting: None,
             request: None,
             source: p.source.clone(),
             target: p.target.clone(),
@@ -52,6 +54,13 @@ impl Pane {
                 WindowKind::Mini => OptionKey::ShowMiniLanguages.enabled(p),
                 WindowKind::Fixed => OptionKey::ShowFixedLanguages.enabled(p),
             },
+        }
+    }
+
+    pub fn stop_detection(&mut self) {
+        if let Some((_, handle)) = self.detecting.take() {
+            handle.abort();
+            self.notice = None;
         }
     }
 
@@ -137,6 +146,8 @@ impl App {
                     }
                     Message::Dropped(path) => self.preview.action(preview::Action::File(path)),
                     Message::Pin => self.preview.action(preview::Action::Pin),
+                    Message::Swap => self.preview.action(preview::Action::SelectText),
+                    Message::Submit => self.preview.action(preview::Action::Translate),
                     Message::Number(n) => self.preview.action(preview::Action::Highlight(n)),
                     Message::Preview(action) => self.preview.action(action),
                     _ => Task::none(),

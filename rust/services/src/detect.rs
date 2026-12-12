@@ -120,3 +120,121 @@ mod tests {
         }
     }
 }
+
+/// Optional second opinion. The default never sends text off-device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Detection {
+    #[default]
+    Local,
+    Baidu,
+    Google,
+}
+
+impl Detection {
+    pub fn needs_check(self, local: &str, preferences: &[&str]) -> bool {
+        self != Self::Local
+            && !matches!(local, "en" | "zh-CN" | "zh-TW")
+            && !preferences.contains(&local)
+    }
+
+    fn parse(self, data: &serde_json::Value) -> Option<&'static str> {
+        let tag = match self {
+            Self::Local => return None,
+            Self::Baidu => data["lan"].as_str()?,
+            Self::Google => data[8]
+                .as_array()
+                .and_then(|lists| lists.last())
+                .and_then(|last| last[0].as_str())
+                .or_else(|| data[2].as_str())?,
+        };
+        crate::LANGUAGES.iter().find_map(|(code, _)| {
+            let expected = if self == Self::Baidu {
+                crate::tags::baidu(code)?
+            } else {
+                code
+            };
+            expected.eq_ignore_ascii_case(tag).then_some(*code)
+        })
+    }
+
+    /// Both original detection services use a short prefix. Bound UTF-16
+    /// length without splitting a surrogate pair when converting from Rust.
+    fn sample(text: &str) -> &str {
+        let mut length = 0;
+        for (offset, ch) in text.char_indices() {
+            length += ch.len_utf16();
+            if length > 73 {
+                return &text[..offset];
+            }
+        }
+        text
+    }
+
+    pub async fn detect(self, text: &str) -> Option<&'static str> {
+        let sample = Self::sample(text.trim());
+        if self == Self::Local || sample.is_empty() {
+            return None;
+        }
+        let client = crate::client().ok()?;
+        let request = match self {
+            Self::Local => return None,
+            Self::Baidu => client
+                .post("https://fanyi.baidu.com/langdetect")
+                .form(&[("query", sample)]),
+            Self::Google => client
+                .get("https://translate.google.com/translate_a/single")
+                .query(&[
+                    ("q", sample),
+                    ("sl", "auto"),
+                    ("tl", "en"),
+                    ("dt", "t"),
+                    ("ie", "UTF-8"),
+                    ("client", "gtx"),
+                ]),
+        };
+        let data = crate::request_json(request.timeout(std::time::Duration::from_secs(4)))
+            .await
+            .ok()?;
+        self.parse(&data)
+    }
+}
+
+#[cfg(test)]
+mod optimization {
+    use super::Detection::*;
+    use serde_json::json;
+
+    #[test]
+    fn detection_is_opt_in_and_preserves_preferred_languages() {
+        assert!(!Local.needs_check("fr", &[]));
+        for mode in [Google, Baidu] {
+            for code in ["en", "zh-CN", "zh-TW", "ko"] {
+                assert!(!mode.needs_check(code, &["ko"]));
+            }
+            assert!(mode.needs_check("fr", &["ko"]));
+        }
+    }
+    #[test]
+    fn detection_normalizes_tags_and_limits_disclosure() {
+        assert_eq!(Baidu.parse(&json!({"lan":"jp"})), Some("ja"));
+        assert_eq!(Google.parse(&json!([null, null, "fr"])), Some("fr"));
+        assert_eq!(
+            Google.parse(&json!([
+                null,
+                null,
+                "zh-CN",
+                null,
+                null,
+                null,
+                null,
+                null,
+                [["zh-TW"]]
+            ])),
+            Some("zh-TW")
+        );
+        assert_eq!(Google.parse(&json!([null, null, "unknown"])), None);
+        assert_eq!(Baidu.parse(&json!({"error":1})), None);
+        let input = format!("{}🌅text", "字".repeat(72));
+        assert_eq!(super::Detection::sample(&input), "字".repeat(72));
+    }
+}

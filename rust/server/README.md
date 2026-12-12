@@ -79,3 +79,9 @@ cargo test --manifest-path rust/Cargo.toml -p easydict-services live_cloud_ocr -
 cargo test --manifest-path rust/Cargo.toml -p easydict-services live_vision_ocr -- --ignored
 cargo test --manifest-path rust/Cargo.toml -p easydict-services live_openai_ocr -- --ignored
 ```
+
+## 请求格式与兼容边界
+
+支持 JSON、URL 编码表单和带 boundary 的 multipart 请求。上传字段以请求体上限约束，文件名不会当作本地路径使用。Rust 会拒绝空 boundary 并返回 415。原版实测会断开连接。非法 JSON 报错中的系统字典键顺序可能不同。流式上游错误经过脱敏，保留服务模型名和响应结构。
+
+原版请求录制和重跑方法见 [迁移复核](../HANDOFF.md)。动态错误的人工关联状态见 [逐项核查](../OBLIGATIONS.md)。

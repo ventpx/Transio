@@ -1,0 +1,9 @@
+import Foundation
+
+// Swift Data cannot cross the JSON ABI. Call the source overload with actual
+// bytes and return its digest as signed JSON integers.
+func ripemd128(_ values: [Int]) -> [Int]? {
+    let bytes = values.compactMap(UInt8.init(exactly:))
+    guard bytes.count == values.count else { return nil }
+    return ripemd128(Data(bytes)).map(Int.init)
+}

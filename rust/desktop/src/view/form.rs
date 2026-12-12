@@ -1,20 +1,28 @@
 use super::*;
 use crate::settings::OcrEngine;
-use crate::{Position, Preferences, shortcuts};
+use crate::{Language, Position, Preferences, shortcuts};
+use easydict_services::Detection;
 use iced::Font;
 use iced::widget::column;
 use iced::widget::{Column, toggler};
 type Rows<'a> = Column<'a, Message>;
 
 pub(super) fn line<'a>(name: impl Into<String>, widget: Ui<'a>) -> Ui<'a> {
-    container(
-        row![text(name.into()).size(13).width(Fill), widget]
-            .spacing(10)
-            .align_y(Alignment::Center),
-    )
+    use iced::widget::rule;
+    container(column![
+        container(
+            row![text(name.into()).size(13).width(Fill), widget]
+                .spacing(10)
+                .align_y(Alignment::Center)
+        )
+        .center_y(36),
+        rule::horizontal(1).style(|t| rule::Style {
+            color: original_color(t, 0xededed, 0x414143),
+            ..rule::default(t)
+        })
+    ])
     .width(Fill)
     .padding([0, 10])
-    .center_y(38)
     .into()
 }
 
@@ -27,8 +35,11 @@ pub(super) fn group<'a>(name: &'static str, rows: Rows<'a>) -> Ui<'a> {
         .padding([0, 10]),
         container(rows.width(Fill))
             .width(Fill)
-            .padding([1, 2])
-            .style(|t| surface(t, 0xf7f7f8, 0x303032))
+            .padding([1, 0])
+            .style(|t| container::Style {
+                border: Border::default().rounded(11),
+                ..surface(t, 0xf8f8f8, 0x303032)
+            })
     ]
     .spacing(9)
     .into()
@@ -54,6 +65,73 @@ fn switch<'a>(name: &'static str, on: bool, change: impl Fn(bool) -> Message + '
             .into(),
     )
 }
+/// The list retains its full hit area and keyboard handling. Draw the
+/// current value at the trailing edge, like a macOS Form picker.
+fn picker<'a, T: Clone + PartialEq + ToString + 'a>(
+    items: Vec<T>,
+    selected: Option<T>,
+    change: impl Fn(T) -> Message + 'a,
+) -> Ui<'a> {
+    let value = selected
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let control = pick_list(items, selected, change)
+        .text_size(13)
+        .padding([6, 13])
+        .style(|theme, status| pick_list::Style {
+            text_color: Color::TRANSPARENT,
+            handle_color: Color::TRANSPARENT,
+            ..language_menu(theme, status)
+        });
+    let mark = container(image(arrows()).width(9).height(10))
+        .center(20)
+        .style(|t| container::Style {
+            border: Border::default().rounded(10),
+            ..surface(t, 0xe8e8e8, 0xb8b8bb)
+        });
+    let label = row![text(value).size(13), mark]
+        .align_y(Alignment::Center)
+        .spacing(12);
+    iced::widget::stack![
+        control,
+        container(label)
+            .padding([0, 3])
+            .align_right(Fill)
+            .center_y(Fill)
+    ]
+    .into()
+}
+
+fn arrows() -> image::Handle {
+    static ICON: std::sync::LazyLock<image::Handle> = std::sync::LazyLock::new(|| {
+        let bitmap = ::image::RgbaImage::from_fn(36, 40, |x, y| {
+            let dx = (x as f32 - 17.5).abs();
+            let dy = (y as f32 - 19.5).abs();
+            let alpha = if dx <= 13. && (dy + dx - 17.).abs() < 3.5 {
+                255
+            } else {
+                0
+            };
+            ::image::Rgba([45, 45, 48, alpha])
+        });
+        image::Handle::from_rgba(36, 40, bitmap.into_raw())
+    });
+    ICON.clone()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct LanguageChoice(Language);
+impl std::fmt::Display for LanguageChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if cfg!(target_os = "macos") {
+            write!(f, "{}  {}", self.0.flag, self.0.name)
+        } else {
+            f.write_str(self.0.name)
+        }
+    }
+}
+
 fn choose<'a, T: Copy + PartialEq + 'a, const N: usize>(
     name: &'static str,
     items: [(T, &'static str); N],
@@ -67,18 +145,14 @@ fn choose<'a, T: Copy + PartialEq + 'a, const N: usize>(
         .map(|(_, s)| *s);
     line(
         name,
-        pick_list(labels, chosen, move |s| {
+        picker(labels, chosen, move |s| {
             change(
                 items
                     .iter()
                     .find(|(_, v)| *v == s)
                     .map_or(selected, |(v, _)| *v),
             )
-        })
-        .style(language_menu)
-        .text_size(13)
-        .padding([4, 6])
-        .into(),
+        }),
     )
 }
 pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
@@ -88,7 +162,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             Message::SetOption(key, v)
         })
     };
-    let mut out = column![].spacing(28);
+    let mut out = column![].spacing(29);
     match app.section {
         Section::General => {
             let first = app.languages.iter().find(|v| v.code == p.primary).copied();
@@ -97,29 +171,46 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 .iter()
                 .find(|v| v.code == p.secondary)
                 .copied();
+            let languages = || app.languages.iter().copied().map(LanguageChoice).collect();
             let language = column![
                 line(
                     l("First language", "第一语言"),
-                    pick_list(app.languages.as_slice(), first, Message::Primary)
-                        .text_size(13)
-                        .style(language_menu)
-                        .into()
+                    picker(
+                        languages(),
+                        first.map(LanguageChoice),
+                        |v| Message::Primary(v.0)
+                    )
                 ),
                 line(
                     l("Second language", "第二语言"),
-                    pick_list(app.languages.as_slice(), second, Message::Secondary)
-                        .text_size(13)
-                        .style(language_menu)
-                        .into()
+                    picker(languages(), second.map(LanguageChoice), |v| {
+                        Message::Secondary(v.0)
+                    })
                 ),
+                choose(
+                    l("Language detection", "语种识别"),
+                    [
+                        (
+                            Detection::Local,
+                            if cfg!(target_os = "macos") {
+                                l("System detection only", "仅使用系统语种识别")
+                            } else {
+                                l("Local detection only", "仅使用本地语种识别")
+                            }
+                        ),
+                        (
+                            Detection::Baidu,
+                            l("Optimize with Baidu", "使用百度优化语种识别")
+                        ),
+                        (
+                            Detection::Google,
+                            l("Optimize with Google", "使用谷歌优化语种识别")
+                        )
+                    ],
+                    p.detection,
+                    Message::Detection
+                )
             ];
-            #[cfg(target_os = "macos")]
-            let language = language.push(line(
-                l("Language detection", "语种识别"),
-                text(l("System and local recognition", "系统及本地语种识别"))
-                    .size(13)
-                    .into(),
-            ));
             let auto = column![
                 opt(O::QuerySelection, "Query after selection", "划词后自动查询"),
                 opt(O::QueryOcr, "Query after OCR", "图片 OCR 后自动查询"),
@@ -138,14 +229,14 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 )
             ];
             #[cfg(target_os = "macos")]
-            let auto = {
+            let voice = {
                 let default = l("Automatic", "自动");
                 let names = std::iter::once(default.to_owned())
                     .chain(app.voices.iter().map(|(v, _)| v.clone()))
                     .collect::<Vec<_>>();
-                auto.push(line(
+                column![line(
                     l("System voice", "系统朗读声音"),
-                    pick_list(
+                    picker(
                         names,
                         Some(if p.voice.is_empty() {
                             default.to_owned()
@@ -153,11 +244,8 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                             p.voice.clone()
                         }),
                         move |s| Message::Voice(if s == default { String::new() } else { s }),
-                    )
-                    .text_size(13)
-                    .style(language_menu)
-                    .into(),
-                ))
+                    ),
+                )]
             };
             out = out
                 .push(group(l("Query languages", "查询语言"), language))
@@ -186,14 +274,19 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                     l("Auto copy", "自动复制"),
                     column![
                         opt(O::CopySelection, "Copy selection", "自动复制划词文本"),
-                        opt(O::CopyOcr, "Copy OCR text", "自动复制 OCR 结果"),
+                        opt(O::CopyOcr, "Copy OCR text", "自动复制截图 OCR 结果"),
                         opt(
                             O::CopyResult,
                             "Copy first translation",
                             "自动复制第一条翻译结果"
                         )
                     ],
-                ))
+                ));
+            #[cfg(target_os = "macos")]
+            {
+                out = out.push(group(l("Speech", "朗读"), voice));
+            }
+            out = out
                 .push(group(
                     l("Quick links", "快捷链接"),
                     column![
@@ -764,7 +857,9 @@ fn system_symbol(name: &str) -> Option<image::Handle> {
         if native.is_null() {
             return None;
         }
-        let data: *mut AnyObject = msg_send![native, TIFFRepresentation];
+        let config: *mut AnyObject = msg_send![class!(NSImageSymbolConfiguration), configurationWithPointSize:44.0_f64, weight:0.0_f64];
+        let scaled: *mut AnyObject = msg_send![native, imageWithSymbolConfiguration:config];
+        let data: *mut AnyObject = msg_send![scaled, TIFFRepresentation];
         if data.is_null() {
             return None;
         }

@@ -19,7 +19,41 @@ fn picker_tag(tag: &str) -> &str {
     }
 }
 
-pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<crate::Observations, String> {
+    use crate::vision::{ACCURATE, DEADLINE, FAST};
+    let attempt = |slot: &'static crate::vision::Slot, fast| {
+        let path = path.to_owned();
+        let language = language.to_owned();
+        slot.run(DEADLINE, move || recognize_once(&path, &language, fast))
+    };
+    // The first accurate model load may hold a process-wide Vision lock,
+    // including a later fast request. On cold start only, prepare a fast
+    // result first. A successful accurate pass always has priority.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARM: AtomicBool = AtomicBool::new(false);
+    let standby = (!WARM.load(Ordering::Relaxed)).then(|| attempt(&FAST, true));
+    if let Ok(lines) = attempt(&ACCURATE, false) {
+        WARM.store(true, Ordering::Relaxed);
+        return Ok((lines, "Vision"));
+    }
+    // Vision Fast is limited to Latin scripts. Prefer a local language
+    // pack for other scripts, and never contact a remote OCR provider.
+    let fast = standby.unwrap_or_else(|| attempt(&FAST, true));
+    if matches!(
+        picker_tag(language),
+        "en" | "fr" | "de" | "it" | "es" | "pt" | "pt-PT"
+    ) && let Ok(lines) = &fast
+        && !lines.is_empty()
+    {
+        return Ok((lines.clone(), "Vision Fast"));
+    }
+    match crate::tesseract::recognize(path, language) {
+        Ok(result) => Ok(result),
+        Err(_) => fast.map(|lines| (lines, "Vision Fast")),
+    }
+}
+
+fn recognize_once(path: &Path, language: &str, fast: bool) -> Result<Vec<Line>, String> {
     let language = picker_tag(language);
     let url = NSURL::from_file_path(path).ok_or("Cannot make a file URL for this image.")?;
     autoreleasepool(|_| {
@@ -27,37 +61,72 @@ pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String
         // thread. The NSArray owns its single request for the lifetime of performRequests.
         unsafe {
             let request = VNRecognizeTextRequest::new();
+            if fast {
+                request.setRecognitionLevel(objc2_vision::VNRequestTextRecognitionLevel::Fast);
+            }
             request.setUsesLanguageCorrection(true);
-            let available = request
-                .supportedRecognitionLanguagesAndReturnError()
-                .map_err(|e| e.to_string())?;
-            let preferences = NSLocale::preferredLanguages()
-                .iter()
-                .map(|s| picker_tag(&s.to_string()).to_owned())
-                .collect::<Vec<_>>();
-            // Preserve the original multilingual ordering. Retain only supported
-            // identifiers and send duplicate Chinese variants to Vision once.
-            let ordered = apple_tags::vision(language, &preferences, true);
-            let mut identifiers = Vec::new();
-            for tag in ordered {
-                if let Some(supported) = available
+            // Fetching the full language list can itself block behind a
+            // stalled accurate model. The fast request uses Vision defaults.
+            if !fast {
+                let available = request
+                    .supportedRecognitionLanguagesAndReturnError()
+                    .map_err(|e| e.to_string())?;
+                let preferences = NSLocale::preferredLanguages()
                     .iter()
-                    .find(|s| s.to_string().eq_ignore_ascii_case(tag))
-                    && !identifiers.contains(&supported)
-                {
-                    identifiers.push(supported);
+                    .map(|s| picker_tag(&s.to_string()).to_owned())
+                    .collect::<Vec<_>>();
+                // Preserve the original multilingual ordering. Retain only supported
+                // identifiers and send duplicate Chinese variants to Vision once.
+                let ordered = apple_tags::vision(language, &preferences, true);
+                let mut identifiers = Vec::new();
+                for tag in ordered {
+                    if let Some(supported) = available
+                        .iter()
+                        .find(|s| s.to_string().eq_ignore_ascii_case(tag))
+                        && !identifiers.contains(&supported)
+                    {
+                        identifiers.push(supported);
+                    }
+                }
+                let valid = identifiers.iter().any(|s| {
+                    let tag = s.to_string();
+                    picker_tag(&tag) == language
+                        || (language == "lzh" && tag == "zh-Hans")
+                        || (language == "pt-PT" && tag == "pt-BR")
+                });
+                // A fixed source language needs its own model and English.
+                // Loading every optional model can block the fast fallback too.
+                if valid && language != "auto" {
+                    identifiers.retain(|s| {
+                        let tag = s.to_string();
+                        picker_tag(&tag) == language
+                            || tag == "en-US"
+                            || (language == "lzh" && tag == "zh-Hans")
+                            || (language == "pt-PT" && tag == "pt-BR")
+                    });
+                }
+                if !identifiers.is_empty() {
+                    request.setRecognitionLanguages(&NSArray::from_retained_slice(&identifiers));
+                }
+                request.setAutomaticallyDetectsLanguage(!valid);
+            }
+            // macOS 14 and later expose supported devices per compute stage.
+            // Use the CPU wherever the request explicitly lists it. Stages
+            // without a CPU implementation retain the system default.
+            use objc2::runtime::{AnyClass, NSObjectProtocol};
+            if request.respondsToSelector(objc2::sel!(supportedComputeStageDevicesAndReturnError:))
+                && let Some(cpu) = AnyClass::get(c"MLCPUComputeDevice")
+                && let Ok(devices) = request.supportedComputeStageDevicesAndReturnError()
+            {
+                for stage in devices.keys() {
+                    if let Some(options) = devices.objectForKey(&stage)
+                        && let Some(device) =
+                            options.iter().find(|object| object.isKindOfClass(cpu))
+                    {
+                        request.setComputeDevice_forComputeStage(Some(&device), &stage);
+                    }
                 }
             }
-            let valid = identifiers.iter().any(|s| {
-                let tag = s.to_string();
-                picker_tag(&tag) == language
-                    || (language == "lzh" && tag == "zh-Hans")
-                    || (language == "pt-PT" && tag == "pt-BR")
-            });
-            if !identifiers.is_empty() {
-                request.setRecognitionLanguages(&NSArray::from_retained_slice(&identifiers));
-            }
-            request.setAutomaticallyDetectsLanguage(!valid);
             let handler = VNImageRequestHandler::initWithURL_options(
                 VNImageRequestHandler::alloc(),
                 &url,
@@ -192,29 +261,35 @@ fn shortcut_locale(tag: &str) -> Result<&'static str, String> {
 
 /// Run the original Easydict shortcut, passing encoded text as data to the Shortcuts CLI.
 pub fn apple_translate(text: &str, source: &str, target: &str) -> Result<String, String> {
-    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-    let query = format!(
-        "from={}&text={}&to={}",
-        shortcut_locale(source)?,
-        utf8_percent_encode(text, NON_ALPHANUMERIC),
-        shortcut_locale(target)?
-    );
+    use crate::apple_script::{self, NAME};
+    let query = apple_script::query(shortcut_locale(source)?, text, shortcut_locale(target)?);
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let input = dir.path().join("query.txt");
     let output = dir.path().join("translation.txt");
-    std::fs::write(&input, query).map_err(|e| e.to_string())?;
+    std::fs::write(&input, &query).map_err(|e| e.to_string())?;
     let errors = dir.path().join("shortcut-errors.txt");
     let stderr = std::fs::File::create(&errors).map_err(|e| e.to_string())?;
-    let mut child = Command::new("/usr/bin/shortcuts")
-        .args(["run", "Easydict-Translate-V1.2.0", "--input-path"])
-        .arg(input)
-        .arg("--output-path")
-        .arg(&output)
-        .args(["--output-type", "public.plain-text"])
-        .stderr(stderr)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    // Fall back only if the Shortcuts CLI is missing. Never retry a failed
+    // invocation because the shortcut may already have been executed.
+    let mut command = if std::path::Path::new("/usr/bin/shortcuts").is_file() {
+        let mut cmd = Command::new("/usr/bin/shortcuts");
+        cmd.args(["run", NAME, "--input-path"])
+            .arg(input)
+            .arg("--output-path")
+            .arg(&output)
+            .args(["--output-type", "public.plain-text"])
+            .stdout(std::process::Stdio::null());
+        cmd
+    } else {
+        let script = dir.path().join("shortcut.applescript");
+        std::fs::write(&script, apple_script::apple_script(NAME, &query))
+            .map_err(|e| e.to_string())?;
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.arg(script)
+            .stdout(std::fs::File::create(&output).map_err(|e| e.to_string())?);
+        cmd
+    };
+    let mut child = command.stderr(stderr).spawn().map_err(|e| e.to_string())?;
     // Match AppleScriptTask's ten-second deadline. The command may otherwise
     // wait indefinitely for an uninstalled shortcut or an interactive prompt.
     let start = std::time::Instant::now();

@@ -24,7 +24,7 @@ cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 
 在查询窗口按 ⌘⇧O（Windows/Linux 用 Ctrl+Shift+O），或在托盘点「OCR 预览」。拖入图片、打开本机文件、框选截图或读取剪贴板图片。预览始终使用本地 OCR。首次识别可能需要等待系统准备模型。
 
-左栏显示图片和识别框，中栏按阅读顺序列出分区，右栏显示合并结果。点中栏条目或按 ⌘1 至 ⌘8 高亮对应区域。竖排重排时仅展示原图，避免把重排后的坐标画到错误位置。点「复制」获取全文，点「翻译」将文字送入固定窗口。Esc 关闭预览。
+左栏显示图片、识别框和实际引擎。用滚轮缩放，拖动图片平移，拖动竖向分隔线调整三栏宽度。中栏按阅读顺序列出分区，右栏显示合并结果。点中栏条目或按 ⌘1 至 ⌘8 高亮对应区域。竖排重排时仅展示原图，避免把重排后的坐标画到错误位置。点「选取」或按 ⌘T 进入只读文本视图。拖选后点「复制」或按 ⌘R 将选中内容送入固定翻译窗口。没有选区时使用全文。Windows/Linux 请用 Ctrl 替代 ⌘。Esc 关闭预览。
 
 应用未运行时，也可以从仓库根目录用样例图片启动预览。
 
@@ -32,7 +32,11 @@ cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop -- --ocr-preview rust/platform/tests/fixtures/english.png
 ```
 
+macOS 优先使用 Vision。高精度模型首次加载可能超时，应用会尝试快速识别或已安装的本地 Tesseract。快速模式主要适用于拉丁文字。若需要中文回退，请安装 Tesseract 和 `chi_sim` 或 `chi_tra`，预览底部会显示识别引擎。应用包不包含 Tesseract 和语言包。
+
 ## 查询与生词本
+
+- 「通用」中的语种识别默认只使用本机。主动选择百度或 Google 优化后，来源语言为自动且本机结果不属于中英文、系统偏好或首选语言时，将发送最多 73 个 UTF-16 代码单元给所选服务。失败后保留本机判断。
 
 - Alt+A 打开输入窗口，Alt+D 翻译选区，Alt+S 截图识别。macOS 使用 Option 键。快捷键冲突在快捷键页显示。
 - 可在通用设置中打开划词图标。macOS、Windows 和 X11 会在系统选区变化后显示图标，点击后查询。Wayland 使用热键或托盘菜单。
@@ -78,7 +82,12 @@ python3 rust/services/verification/cli.py
 python3 rust/services/verification/prompts.py
 python3 rust/services/verification/anki.py
 python3 rust/services/verification/language_tags.py
+python3 rust/verification/desktop.py
+python3 rust/services/verification/service_ledger.py
+python3 rust/mdict/verification/verify_ledger.py
 ```
+
+[原始 38 项核查记录](OBLIGATIONS.md) 列出每一项的证据。根清单保留两项待确认。完整参考工程准备及 Vapor 实测见 [复核入口](HANDOFF.md)。
 
 Windows 便携版可安装 Tesseract 和所需语言包，程序会查找标准安装目录或 PATH。系统 OCR 有独立的运行测试，测试图是一张印有 “Easy dictionary” 的图片。需要本机相应的英文识别引擎与语言包。
 

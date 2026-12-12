@@ -1,0 +1,118 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "rust/mdict/verification/Adapter.swift",
+  "language": "swift",
+  "kind": "ffi",
+  "crate_name": "ra-mdict-adapter",
+  "exports": [
+    {
+      "name": "digestBytes",
+      "file": "rust/mdict/verification/Adapter.swift",
+      "line": 4,
+      "params": [
+        {
+          "name": "values",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "[Int]"
+        }
+      ],
+      "returns": "int[] | undefined",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[Int]?",
+      "prototype": "func digestBytes(_ values: [Int]) -> [Int]?"
+    },
+    {
+      "name": "inflectedForms",
+      "file": "rust/mdict/verification/Adapter.swift",
+      "line": 13,
+      "params": [
+        {
+          "name": "word",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func inflectedForms(_ word: String) -> [String]"
+    },
+    {
+      "name": "lookupSample",
+      "file": "rust/mdict/verification/Adapter.swift",
+      "line": 19,
+      "params": [
+        {
+          "name": "word",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "path",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func lookupSample(_ word: String, _ path: String) -> [String]"
+    },
+    {
+      "name": "lookupResourceSample",
+      "file": "rust/mdict/verification/Adapter.swift",
+      "line": 35,
+      "params": [
+        {
+          "name": "key",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "path",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "int[] | undefined",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[Int]?",
+      "prototype": "func lookupResourceSample(_ key: String, _ path: String) -> [Int]?"
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "ripemd128",
+      "file": "rust/mdict/verification/Adapter.swift",
+      "line": 70,
+      "reason": "uses the Foundation type `Data`"
+    }
+  ],
+  "end_state": "scaffold"
+}

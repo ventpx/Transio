@@ -1,0 +1,17 @@
+// In-memory persistence for the original manager. No access to UserDefaults.
+enum Defaults {
+    protocol Serializable {}
+
+    class Keys {
+        final class Key<T>: Keys {
+            init(_ key: String, default: T) {}
+        }
+    }
+
+    private static var records: [MDictDictionaryRecord] = []
+
+    static subscript(key: Keys) -> [MDictDictionaryRecord] {
+        get { records }
+        set { records = newValue }
+    }
+}

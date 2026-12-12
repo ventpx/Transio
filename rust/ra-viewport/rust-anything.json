@@ -1,0 +1,62 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "rust/platform/verification/viewport.swift",
+  "language": "swift",
+  "kind": "ffi",
+  "crate_name": "ra-viewport",
+  "exports": [
+    {
+      "name": "viewport",
+      "file": "rust/platform/verification/viewport.swift",
+      "line": 2,
+      "params": [
+        {
+          "name": "content",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "Double"
+        },
+        {
+          "name": "available",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "Double"
+        },
+        {
+          "name": "screen",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "Double"
+        },
+        {
+          "name": "maximum",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "Double"
+        },
+        {
+          "name": "raw",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "Int"
+        }
+      ],
+      "returns": "number[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[Double]",
+      "prototype": "public func viewport(_ content: Double, _ available: Double, _ screen: Double, _ maximum: Double, _ raw: Int) -> [Double]"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

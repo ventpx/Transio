@@ -1,4 +1,3 @@
-use crate::ocr_geometry::Line;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -12,6 +11,12 @@ fn executable() -> PathBuf {
             .join("tesseract.exe");
         if binary.is_file() {
             return binary;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for binary in ["/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"] {
+        if Path::new(binary).is_file() {
+            return binary.into();
         }
     }
     PathBuf::from("tesseract")
@@ -75,7 +80,7 @@ fn tess_lang(language: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<crate::Observations, String> {
     let absolute = path.canonicalize().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(executable());
     cmd.arg(absolute).arg("stdout");
@@ -95,18 +100,37 @@ pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String
             .skip(1)
             .filter(|lang| !lang.is_empty() && *lang != "osd" && *lang != "equ")
             .collect();
+        // Some distributions include over 100 models. Limit the macOS
+        // fallback to the user's preferred scripts, then English and Chinese.
+        #[cfg(target_os = "macos")]
+        let usable = {
+            let mut languages = Vec::new();
+            for code in objc2_foundation::NSLocale::preferredLanguages()
+                .iter()
+                .filter_map(|tag| tess_lang(&tag.to_string()))
+                .chain(["eng", "chi_sim"])
+            {
+                if usable.contains(&code) && !languages.contains(&code) {
+                    languages.push(code);
+                    if languages.len() == 4 {
+                        break;
+                    }
+                }
+            }
+            languages
+        };
         if usable.is_empty() {
             return Err("No Tesseract recognition languages are installed.".into());
         }
         cmd.args(["-l", &usable.join("+")]);
     }
     let output = cmd
-        .arg("tsv")
+        .args(["-c", "tessedit_create_tsv=1"])
         .output()
         .map_err(|e| format!("Install Tesseract OCR and the required language pack: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
     let raw = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-    super::tsv::parse(&raw)
+    super::tsv::parse(&raw).map(|lines| (lines, "Tesseract"))
 }

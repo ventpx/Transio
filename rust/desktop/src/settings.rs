@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub detection: easydict_services::Detection,
     pub ocr_engine: OcrEngine,
     pub options: std::collections::BTreeMap<OptionKey, bool>,
     pub replacement_models: [String; 2],
@@ -61,6 +62,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let chinese = sys_locale::get_locale().is_some_and(|s| s.to_lowercase().starts_with("zh"));
         Self {
+            detection: Default::default(),
             ocr_engine: OcrEngine::Local,
             options: Default::default(),
             keys: crate::shortcuts::defaults(),
@@ -118,9 +120,7 @@ pub fn config_path(name: &str) -> Result<PathBuf, String> {
 
 impl Preferences {
     pub fn active_dictionaries(&self) -> impl Iterator<Item = &PathBuf> {
-        self.dictionaries
-            .iter()
-            .filter(|p| !self.disabled_dictionaries.contains(*p))
+        easydict_mdict::catalog::active(&self.dictionaries, &self.disabled_dictionaries)
     }
 
     pub fn load() -> Result<Self, String> {

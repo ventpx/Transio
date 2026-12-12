@@ -14,3 +14,39 @@ Rust Anything 的 Swift 分析覆盖顶层函数。原应用同时使用 Objecti
 
 ## ADR-005  导入与选区写入
 原版偏好仅按已识别的键导入，保存草稿时合并记录，保留原版安装及数据。导入不得更换凭据或接收数据的地址。macOS 的两种替换动作均需指定模型并分配快捷键。模型响应结束后再次核对原控件、可写性、选区和原文，再通过辅助功能写入。选区改变、只读、空响应或超时时保留原文。
+
+## ADR-006: Attest 1 family: command
+Status: accepted (2026-12-12)
+Context: the ledger cannot prove this family complete (`command`: unknown, 0 listed, 8 not listed)
+Decision: attested by a person, because 原版是 GUI，源码未发现公开 CLI 子命令，外部翻译 CLI 属于被调用的服务。
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-007: Attest 1 family: flag
+Status: accepted (2026-12-12)
+Context: the ledger cannot prove this family complete (`flag`: unknown, 0 listed, 8 not listed)
+Decision: attested by a person, because 原版应用未解析自定义命令行参数。新版独立 server 的参数与 --ocr-preview 是新增入口。
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-008: Attest 1 family: route
+Status: accepted (2026-12-12)
+Context: the ledger cannot prove this family complete (`route`: unknown, 0 listed, 8 not listed)
+Decision: attested by a person, because 已逐行核对 Vapor 的 GET /、GET /selectedText 及 POST /detect、/ocr、/translate、/streamTranslate。easydict:// 深链单列为桌面入口。
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-009: Attest 1 family: env
+Status: accepted (2026-12-12)
+Context: the ledger cannot prove this family complete (`env`: unknown, 0 listed, 8 not listed)
+Decision: attested by a person, because 原版直接读取集中于 SHELL、PATH 和 Claude、Codex、Copilot、Antigravity 的模型、认证、代理与证书环境。确认只记录变量范围，不表示账户已实测。
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-010: Attest 1 family: export
+Status: accepted (2026-12-12)
+Context: the ledger cannot prove this family complete (`export`: partial, 20 listed, 8 not listed)
+Decision: attested by a person, because 工具列出 27 个导出，另用原版源码、菜单、窗口及系统入口清单补充检查。Swift 扫描不覆盖全部 Objective-C 和类方法，无法证明所有行为一致。
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-011: Attest 1 family: error-path
+Status: accepted (2026-12-12)
+Context: the ledger cannot prove this family complete (`error-path`: partial, 5 listed, 8 not listed)
+Decision: attested by a person, because 工具只列出 Vapor 的 4 条错误和 MDict 导入的 1 条错误，另用 Rust 测试覆盖输入、权限、上游失败等。不能据此证明所有错误路径已覆盖。
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed

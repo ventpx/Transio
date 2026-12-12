@@ -90,64 +90,56 @@ impl Cache {
     }
 }
 
-/// The source app accepts either the headword file or a numbered companion archive.
-pub fn headword_path(path: PathBuf) -> Result<PathBuf, String> {
-    easydict_mdict::validate_archive(&path).map_err(|e| e.to_string())?;
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mdx"))
-    {
-        return Ok(path);
-    }
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or("Missing MDict file name.")?;
-    let mut bases = vec![stem];
-    if let Some((base, number)) = stem.rsplit_once('.')
-        && (1..=3).contains(&number.len())
-        && number.bytes().all(|b| b.is_ascii_digit())
-    {
-        bases.push(base);
-    }
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut best: Option<(usize, PathBuf)> = None;
-    for item in dir.read_dir().map_err(|e| e.to_string())?.flatten() {
-        let candidate = item.path();
-        if candidate
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
-            && let Some(stem) = candidate.file_stem().and_then(|s| s.to_str())
-            && let Some(rank) = bases
-                .iter()
-                .position(|name| stem.eq_ignore_ascii_case(name))
-            && best.as_ref().is_none_or(|(previous, _)| rank < *previous)
-        {
-            best = Some((rank, candidate));
-            if rank == 0 {
-                break;
-            }
-        }
-    }
-    let (_, mdx) = best.ok_or("Please import the matching MDX file first")?;
-    easydict_mdict::validate_archive(&mdx).map_err(|e| e.to_string())?;
-    Ok(mdx)
-}
-
 #[test]
 fn import_validates_companions_and_rejects_oversized_headers() {
+    let headword_path = |path| easydict_mdict::catalog::headword_path(path, &[]);
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/verification");
     let dir = tempfile::tempdir().unwrap();
     let mdx = dir.path().join("Sample.MDX");
     let mdd = dir.path().join("sample.001.mdd");
     fs::copy(source.join("sample.001.mdd"), &mdd).unwrap();
-    assert!(headword_path(mdd.clone()).is_err());
+    assert_eq!(
+        headword_path(mdd.clone()).unwrap_err(),
+        "Please import the matching MDX file first"
+    );
+    assert_eq!(
+        headword_path(dir.path().join("sample.txt")).unwrap_err(),
+        "Please import an MDX or MDD file"
+    );
     fs::copy(source.join("sample.mdx"), &mdx).unwrap();
     assert_eq!(headword_path(mdd.clone()).unwrap(), mdx);
+    let exact = mdd.with_extension("mdx");
+    fs::copy(&mdx, &exact).unwrap();
+    assert_eq!(headword_path(mdd.clone()).unwrap(), exact);
+    let existing = [mdx.clone(), exact.clone()];
+    assert_eq!(
+        easydict_mdict::catalog::headword_path(mdd.clone(), &existing).unwrap(),
+        mdx
+    );
+    fs::remove_file(exact).unwrap();
     fs::write(&mdx, u32::MAX.to_be_bytes()).unwrap();
     assert!(headword_path(mdd).is_err());
     assert!(headword_path(mdx).is_err());
+}
+
+/// Load metadata off the UI thread. Do not persist titles or keep whole
+/// dictionaries open just because the preferences window was displayed.
+pub fn titles(id: iced::window::Id, paths: Vec<PathBuf>) -> iced::Task<crate::Message> {
+    iced::Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                paths
+                    .into_iter()
+                    .filter_map(|path| {
+                        let dict = Dictionary::open(&path).ok()?;
+                        let title = dict.title()?.trim();
+                        (!title.is_empty()).then(|| (path, title.chars().take(128).collect()))
+                    })
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
+        },
+        move |titles| crate::Message::DictionaryTitles(id, titles),
+    )
 }

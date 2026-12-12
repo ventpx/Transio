@@ -922,13 +922,35 @@ fn preferences(app: &App) -> Ui<'_> {
         }
         if matches!(app.service_detail, Some(Service::Dictionary(_))) {
             for (i, path) in p.dictionaries.iter().enumerate() {
-                let path_label = path.to_string_lossy().into_owned();
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                let title = app.dictionary_titles.get(path).cloned().unwrap_or_else(|| {
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                });
                 contents = contents.push(
                     row![
-                        checkbox(!p.disabled_dictionaries.contains(path)).on_toggle(
-                            move |enabled| Message::EnableDictionary(path.clone(), enabled)
+                        iced::widget::toggler(!p.disabled_dictionaries.contains(path))
+                            .size(16)
+                            .on_toggle(move |enabled| Message::EnableDictionary(
+                                path.clone(),
+                                enabled
+                            )),
+                        tooltip(
+                            column![
+                                text(title).size(13),
+                                text(file.to_string())
+                                    .size(11)
+                                    .color(Color::from_rgb8(140, 140, 145))
+                            ]
+                            .spacing(2)
+                            .width(Fill),
+                            container(text(path.to_string_lossy().into_owned()).size(12))
+                                .padding(6)
+                                .style(panel),
+                            tooltip::Position::Top
                         ),
-                        text(path_label).size(13).width(Fill),
                         subtle("↑", i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))),
                         subtle(
                             "↓",

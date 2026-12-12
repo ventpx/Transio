@@ -1,0 +1,22 @@
+import Foundation
+
+// The source verification logger writes to stderr and returns void. Observe
+// the bytes it really writes instead of pretending that void is a useful test.
+func logError(_ messages: [String]) throws -> [Int] {
+    // An anonymous seekable file avoids a bounded pipe and leaves no evidence
+    // path or terminal output in the recording.
+    guard let file = tmpfile() else { preconditionFailure("Cannot capture stderr") }
+    defer { fclose(file) }
+    let sink = FileHandle(fileDescriptor: fileno(file), closeOnDealloc: false)
+    let original = dup(STDERR_FILENO)
+    precondition(original >= 0)
+    defer { close(original) }
+    let redirected = dup2(sink.fileDescriptor, STDERR_FILENO)
+    precondition(redirected >= 0)
+    defer { dup2(original, STDERR_FILENO) }
+    for message in messages {
+        logError(message)
+    }
+    try sink.seek(toOffset: 0)
+    return try (sink.readToEnd() ?? Data()).map(Int.init)
+}

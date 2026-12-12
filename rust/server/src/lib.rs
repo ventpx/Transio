@@ -1,19 +1,21 @@
 //! Optional loopback HTTP interface for Easydict desktop clients.
+mod content;
 mod errors;
+mod multipart;
+mod routes;
 mod stream;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodFilter, any},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
+use content::Content;
 use easydict_mdict::Dictionary;
 use easydict_services::{Provider, QueryMode, detect_language};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap, future::Future, io, io::Write, net::SocketAddr, path::PathBuf, sync::Arc,
@@ -53,30 +55,60 @@ pub async fn serve(
             "Easydict HTTP requires a loopback listener.",
         ));
     }
+    let app = routes::configure(Router::new(), |router, (method, path, endpoint)| {
+        use routes::{Endpoint, Method};
+        let method = match method {
+            Method::Get => MethodFilter::GET,
+            Method::Post => MethodFilter::POST,
+        };
+        // Vapor returns a plain 404 (without an Allow header) for a wrong method.
+        let route = any(not_found);
+        let handler = match endpoint {
+            Endpoint::Greeting => {
+                route.on(method, || async { "Hello, Welcome to Easydict server!" })
+            }
+            Endpoint::Translate => route.on(method, translate),
+            Endpoint::StreamTranslate => route.on(method, stream::translate),
+            Endpoint::Ocr => route
+                .on(method, ocr)
+                .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+            Endpoint::Detect => route.on(method, detect),
+            Endpoint::SelectedText => route.on(method, selected_text),
+        };
+        router.route(path, handler)
+    })
+    .fallback(not_found)
+    .with_state(Arc::new(config));
+    // Normalize before the inner router performs its path lookup.
     let app = Router::new()
-        .route("/", get(|| async { "Hello, Welcome to Easydict server!" }))
-        .route("/translate", post(translate))
-        .route("/streamTranslate", post(stream::translate))
-        .route("/detect", post(detect))
-        .route("/selectedText", get(selected_text))
-        .route(
-            "/ocr",
-            post(ocr).layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
-        )
-        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "Not Found".to_owned()) })
-        .layer(middleware::from_fn_with_state(addr, guard_origin))
-        .with_state(Arc::new(config));
+        .fallback_service(app)
+        .layer(middleware::from_fn_with_state(addr, guard_origin));
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
 }
 
-async fn guard_origin(State(addr): State<SocketAddr>, req: Request, next: Next) -> Response {
-    if trusted_headers(req.headers(), addr) {
-        next.run(req).await
-    } else {
-        ApiError(StatusCode::FORBIDDEN, "Local requests only.".to_owned()).into_response()
+async fn not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "Not Found".to_owned())
+}
+
+async fn guard_origin(State(addr): State<SocketAddr>, mut req: Request, next: Next) -> Response {
+    if !trusted_headers(req.headers(), addr) {
+        return ApiError(StatusCode::FORBIDDEN, "Local requests only.".to_owned()).into_response();
     }
+    let uri = req.uri();
+    let path = uri.path();
+    if path.len() > 1 && (path.ends_with('/') || path.starts_with("//")) {
+        let mut clean = format!("/{}", path.trim_matches('/'));
+        if let Some(query) = uri.query() {
+            clean.push('?');
+            clean.push_str(query);
+        }
+        if let Ok(normalized) = clean.parse() {
+            *req.uri_mut() = normalized;
+        }
+    }
+    next.run(req).await
 }
 
 fn trusted_headers(headers: &HeaderMap, addr: SocketAddr) -> bool {
@@ -125,25 +157,12 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn input<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
-    body.map(|v| v.0).map_err(|e| {
-        let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            e.status()
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        ApiError(status, errors::decoding(e.body_text()))
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Translation {
     text: String,
     source_language: Option<String>,
     target_language: String,
     service_type: String,
-    query_type: Option<u64>,
+    query_type: u64,
     #[cfg(target_os = "macos")]
     apple_dictionary_names: Option<Vec<String>>,
 }
@@ -166,6 +185,15 @@ fn wire_tag(tag: &str) -> &str {
         "auto" => "und",
         _ => tag,
     }
+}
+
+enum Service<'a> {
+    MDict,
+    #[cfg(target_os = "macos")]
+    AppleDictionary,
+    #[cfg(target_os = "macos")]
+    AppleTranslation,
+    Provider(&'a Provider),
 }
 
 impl Translation {
@@ -192,17 +220,36 @@ impl Translation {
         }
     }
 
-    fn check(&self) -> Result<(), ApiError> {
+    fn resolve<'a>(&self, config: &'a ServerConfig) -> Result<Service<'a>, ApiError> {
+        let service = match self.service_type.as_str() {
+            "MDict" => Service::MDict,
+            #[cfg(target_os = "macos")]
+            "AppleDictionary" if config.apple_dictionary => Service::AppleDictionary,
+            #[cfg(target_os = "macos")]
+            "Apple" if config.apple_translation => Service::AppleTranslation,
+            name => config
+                .providers
+                .get(name)
+                .map(Service::Provider)
+                .ok_or_else(|| errors::unsupported_service(name))?,
+        };
+        Ok(service)
+    }
+
+    fn not_streaming(&self) -> ApiError {
+        errors::api(&format!(
+            "{} is not stream service, which does not support 'streamTranslate'. Please use 'translate' instead.",
+            self.service_type
+        ))
+    }
+
+    fn checked_mode(&self) -> Result<QueryMode, ApiError> {
         if self.text.trim().is_empty() {
             return Err(ApiError::bad("Enter text to translate."));
         }
-        self.mode().map(|_| ())
-    }
-
-    fn mode(&self) -> Result<QueryMode, ApiError> {
         // StreamService defaults to translation unless the user explicitly
         // selects dictionary (bit 1) or sentence analysis (bit 2).
-        match self.query_type.unwrap_or(0) {
+        match self.query_type {
             0 | 1 => Ok(QueryMode::Translation),
             2 => Ok(QueryMode::Dictionary),
             4 => Ok(QueryMode::Sentence),
@@ -215,98 +262,98 @@ impl Translation {
 
 async fn translate(
     State(config): State<Arc<ServerConfig>>,
-    body: Result<Json<Translation>, JsonRejection>,
+    body: Content,
 ) -> Result<Json<Value>, ApiError> {
-    let request = input(body)?;
-    request.check()?;
+    let request = body.translation()?;
+    let service = request.resolve(&config)?;
+    if let Service::Provider(provider) = service
+        && provider.is_streaming()
+    {
+        return Err(errors::api(&format!(
+            "{} is stream service, which does not support 'translate'. Please use 'streamTranslate instead.",
+            request.service_type
+        )));
+    }
     let source = request.source().to_owned();
     let target = service_tag(&request.target_language);
-    if request.service_type == "MDict" {
-        let query = request.text.clone();
-        let paths = config.dictionaries.clone();
-        let definitions = tokio::task::spawn_blocking(move || {
-            paths
+    let provider = match service {
+        Service::MDict => {
+            if request.text.is_empty() && matches!(source.as_str(), "" | "auto") {
+                return Err(errors::parameter("detectText cannot be nil"));
+            }
+            let query = request.text.clone();
+            let paths = config.dictionaries.clone();
+            let (loaded, definitions) = tokio::task::spawn_blocking(move || {
+                let mut loaded = false;
+                let definitions = paths
+                    .iter()
+                    .filter_map(|path| {
+                        let dictionary = Dictionary::open(path).ok()?;
+                        loaded = true;
+                        dictionary.lookup(&query).ok().flatten()
+                    })
+                    .collect::<Vec<_>>();
+                (loaded, definitions)
+            })
+            .await
+            .map_err(ApiError::bad)?;
+            if definitions.is_empty() {
+                return Err(errors::no_dictionary_result(loaded));
+            }
+            request.notify(&config, &source, definitions.join("\n"));
+            // The original endpoint includes HTMLStrings only for AppleDictionary.
+            return Ok(Json(
+                json!({"translatedText":"", "sourceLanguage":wire_tag(&source)}),
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        Service::AppleDictionary => {
+            request.checked_mode()?;
+            let word = request.text.clone();
+            let names = request.apple_dictionary_names.clone();
+            let entries = tokio::task::spawn_blocking(move || {
+                easydict_platform::apple_dictionary_entries(&word, names.as_deref())
+            })
+            .await
+            .map_err(ApiError::bad)?
+            .map_err(ApiError::bad)?;
+            if entries.is_empty() {
+                return Err(ApiError::bad("No dictionary result."));
+            }
+            let definition = entries
                 .iter()
-                .filter_map(|path| {
-                    Dictionary::open(path)
-                        .and_then(|d| d.lookup(&query))
-                        .ok()
-                        .flatten()
-                })
+                .map(|e| e.text.as_str())
+                .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(ApiError::bad)?;
-        if definitions.is_empty() {
-            return Err(ApiError::bad("No dictionary result."));
+                .join("\n");
+            let html = entries.into_iter().map(|e| e.html).collect::<Vec<_>>();
+            request.notify(&config, &source, definition.clone());
+            return Ok(Json(
+                json!({"translatedText":definition, "sourceLanguage":wire_tag(&source), "HTMLStrings":html}),
+            ));
         }
-        request.notify(&config, &source, definitions.join("\n"));
-        // The original endpoint includes HTMLStrings only for AppleDictionary.
-        return Ok(Json(
-            json!({"translatedText":"", "sourceLanguage":wire_tag(&source)}),
-        ));
-    }
-    #[cfg(target_os = "macos")]
-    if request.service_type == "AppleDictionary" && config.apple_dictionary {
-        let word = request.text.clone();
-        let names = request.apple_dictionary_names.clone();
-        let entries = tokio::task::spawn_blocking(move || {
-            easydict_platform::apple_dictionary_entries(&word, names.as_deref())
-        })
-        .await
-        .map_err(ApiError::bad)?
-        .map_err(ApiError::bad)?;
-        if entries.is_empty() {
-            return Err(ApiError::bad("No dictionary result."));
+        #[cfg(target_os = "macos")]
+        Service::AppleTranslation => {
+            request.checked_mode()?;
+            let (text, from, to) = (request.text.clone(), source.clone(), target.to_owned());
+            let result = tokio::task::spawn_blocking(move || {
+                easydict_platform::apple_translate(&text, &from, &to)
+            })
+            .await
+            .map_err(ApiError::bad)?
+            .map_err(ApiError::bad)?;
+            request.notify(&config, &source, result.clone());
+            return Ok(Json(
+                json!({"translatedText":result, "sourceLanguage":wire_tag(&source)}),
+            ));
         }
-        let definition = entries
-            .iter()
-            .map(|e| e.text.as_str())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let html = entries.into_iter().map(|e| e.html).collect::<Vec<_>>();
-        request.notify(&config, &source, definition.clone());
-        return Ok(Json(
-            json!({"translatedText":definition, "sourceLanguage":wire_tag(&source), "HTMLStrings":html}),
-        ));
-    }
-    #[cfg(target_os = "macos")]
-    if request.service_type == "Apple" && config.apple_translation {
-        let (text, from, to) = (request.text.clone(), source.clone(), target.to_owned());
-        let result = tokio::task::spawn_blocking(move || {
-            easydict_platform::apple_translate(&text, &from, &to)
-        })
-        .await
-        .map_err(ApiError::bad)?
-        .map_err(ApiError::bad)?;
-        request.notify(&config, &source, result.clone());
-        return Ok(Json(
-            json!({"translatedText":result, "sourceLanguage":wire_tag(&source)}),
-        ));
-    }
-    let result = {
-        let provider = config
-            .providers
-            .get(&request.service_type)
-            .ok_or_else(|| errors::unsupported_service(&request.service_type))?;
-        if provider.is_streaming() {
-            return Err(errors::api(&format!(
-                "{} is stream service, which does not support 'translate'. Please use 'streamTranslate instead.",
-                request.service_type
-            )));
-        }
-        easydict_services::translate_query(
-            provider,
-            &request.text,
-            &source,
-            target,
-            request.mode()?,
-            |_| {},
-        )
-        .await
-        .map_err(ApiError::bad)?
+        Service::Provider(provider) => provider,
     };
+    let mode = request.checked_mode()?;
+    let result =
+        easydict_services::translate_query(provider, &request.text, &source, target, mode, |_| {})
+            .await
+            .map_err(ApiError::bad)?;
     request.notify(&config, &source, result.text.clone());
     let mut response = json!({"translatedText":result.text,"sourceLanguage":wire_tag(&source)});
     if let Some(entry) = result.dictionary_entry {
@@ -315,53 +362,52 @@ async fn translate(
     Ok(Json(response))
 }
 
-#[derive(Deserialize)]
-struct Detect {
-    text: String,
-}
-
-async fn detect(body: Result<Json<Detect>, JsonRejection>) -> Result<Json<Value>, ApiError> {
-    let text = input(body)?.text;
+async fn detect(body: Content) -> Result<Json<Value>, ApiError> {
+    let text = body.required("text")?;
+    if text.is_empty() {
+        return Err(errors::parameter("detectText cannot be nil"));
+    }
     Ok(Json(
         json!({"sourceLanguage":wire_tag(detect_language(&text).unwrap_or("auto"))}),
     ))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Ocr {
-    image_data: String,
-    source_language: Option<String>,
-}
-
-async fn ocr(body: Result<Json<Ocr>, JsonRejection>) -> Result<Json<Value>, ApiError> {
-    let source = input(body)?;
-    let bytes = STANDARD
-        .decode(source.image_data)
-        .map_err(|_| ApiError::bad("Invalid base64 imageData."))?;
-    if bytes.is_empty() {
-        return Err(ApiError::bad("Empty imageData."));
-    }
-    let language = source
-        .source_language
+async fn ocr(body: Content) -> Result<Json<Value>, ApiError> {
+    let bytes = body.image()?;
+    let language = body
+        .optional("sourceLanguage")?
         .as_deref()
         .map(service_tag)
         .unwrap_or("auto")
         .to_owned();
     let (text, language) = tokio::task::spawn_blocking(move || {
-        let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        let text = easydict_platform::recognize_image(file.path(), &language)?;
+        // HEIF and PDF can be read by platform decoders despite being
+        // outside the formats recognized by the Rust image crate.
+        let looks_valid = match image::guess_format(&bytes) {
+            Ok(format) if format.reading_enabled() => {
+                image::ImageReader::with_format(io::Cursor::new(&bytes), format)
+                    .into_dimensions()
+                    .is_ok()
+            }
+            Ok(_) => true,
+            Err(_) => bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(b"%PDF-"),
+        };
+        if !looks_valid {
+            return Err(errors::parameter("ocr image cannot be nil"));
+        }
+        let mut file = tempfile::NamedTempFile::new().map_err(ApiError::bad)?;
+        file.write_all(&bytes).map_err(ApiError::bad)?;
+        let text =
+            easydict_platform::recognize_image(file.path(), &language).map_err(ApiError::bad)?;
         let lang = if language == "auto" {
             detect_language(&text).unwrap_or("auto").to_owned()
         } else {
             language
         };
-        Ok::<_, String>((text, lang))
+        Ok::<_, ApiError>((text, lang))
     })
     .await
-    .map_err(ApiError::bad)?
-    .map_err(ApiError::bad)?;
+    .map_err(ApiError::bad)??;
     Ok(Json(
         json!({"ocrText":text, "sourceLanguage":wire_tag(&language)}),
     ))

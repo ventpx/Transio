@@ -67,6 +67,7 @@ pub fn normalize(text: &str, language: &str) -> String {
         LazyLock::new(|| Regex::new(r"\bl([ \t.,:;!?]|'(?:ve|ll|m|d)|$)").unwrap());
     static BEFORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+([,.;:!?])").unwrap());
     static AFTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([,.;:!?])(\S)").unwrap());
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)+").unwrap());
     let (mut value, protected, prefix) = protect(text);
     let lang = language.split('-').next().unwrap_or_default();
     let east_asian = match lang {
@@ -101,7 +102,24 @@ pub fn normalize(text: &str, language: &str) -> String {
     if !east_asian && !matches!(lang, "ko" | "th" | "lo" | "km" | "my") {
         let marker = format!("{prefix}ellipsis〉");
         value = BEFORE.replace_all(&value, "$1").replace("...", &marker);
-        value = AFTER.replace_all(&value, "$1 $2").replace(&marker, "...");
+        // Full-width punctuation and spaces before a dot can form new
+        // numeric runs after the first pass over the original text.
+        let dot = format!("{prefix}numberdot〉");
+        let numbers = NUMBER.replace_all(&value, |caps: &Captures<'_>| {
+            let m = caps.get(0).unwrap();
+            if value[m.end()..]
+                .strip_prefix('.')
+                .is_some_and(|v| v.starts_with(|ch: char| ch.is_ascii_alphanumeric()))
+            {
+                m.as_str().to_owned()
+            } else {
+                m.as_str().replace('.', &dot)
+            }
+        });
+        value = AFTER
+            .replace_all(&numbers, "$1 $2")
+            .replace(&marker, "...")
+            .replace(&dot, ".");
     }
     if protected.is_empty() {
         return value;
@@ -119,4 +137,15 @@ pub fn normalize(text: &str, language: &str) -> String {
             original.to_owned()
         })
         .into_owned()
+}
+
+#[test]
+fn protect_numbers_formed_during_normalization() {
+    for (raw, expected) in [
+        ("3。14", "3.14"),
+        ("1 .23", "1.23"),
+        ("1。2。3。4", "1.2.3.4"),
+    ] {
+        assert_eq!(normalize(raw, "en"), expected);
+    }
 }

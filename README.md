@@ -8,7 +8,7 @@ Easydict 的跨平台 Rust 桌面移植，目标平台为 macOS、Windows 和 Li
 cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 ```
 
-[使用与打包说明](rust/README.md) · [功能验收记录](rust/MAP.md) · [本地 HTTP 接口](rust/server/README.md)
+[使用与打包说明](rust/README.md) · [功能验收记录](rust/MAP.md) · [38 项迁移核查](rust/OBLIGATIONS.md) · [本地 HTTP 接口](rust/server/README.md)
 
 ## 原版与验证
 

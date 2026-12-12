@@ -1,0 +1,14 @@
+[[bind]]
+obligation = "error:Easydict/Swift/Feature/HTTPServer/Vapor/routes.swift#routes:throw QueryError(type: .api, message: message)~2"
+cases = ["http:stream-of-nonstream"]
+reason = "两端都在 /streamTranslate 拒绝非流式 Youdao，返回 400 并提示改用 /translate。"
+
+[[bind]]
+obligation = "error:Easydict/Swift/Feature/HTTPServer/Vapor/routes.swift#routes:throw QueryError(~2"
+cases = ["http:stream-bad-service"]
+reason = "原版和 Rust 的 /streamTranslate 都对 MissingService 返回 400 和相同的动态错误。"
+
+[[bind]]
+obligation = "error:Easydict/Swift/Service/Dictionary/MDict/MDictManager.swift#importDictionary:throw MDictError.invalidFormat(\"Please import an MDX or MDD "
+cases = ["unit:rust/ra-mdict-manager:6"]
+reason = "两端导入 bad.txt 都返回 MDictError.invalidFormat，扫描器只匹配裸字符串。"

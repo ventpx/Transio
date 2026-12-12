@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/detect"
+body = '{"text": "This dictionary explains the meaning of words in English."}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json; charset=utf-8"

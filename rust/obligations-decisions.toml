@@ -1,0 +1,59 @@
+[[attest]]
+adr = "ADR-006"
+date = "2026-12-12"
+family = "command"
+reason = "原版是 GUI，源码未发现公开 CLI 子命令，外部翻译 CLI 属于被调用的服务。"
+state = "unknown"
+obligations = 0
+unlisted = 8
+fingerprint = "5c3530c4e6c1e1c6"
+
+[[attest]]
+adr = "ADR-007"
+date = "2026-12-12"
+family = "flag"
+reason = "原版应用未解析自定义命令行参数。新版独立 server 的参数与 --ocr-preview 是新增入口。"
+state = "unknown"
+obligations = 0
+unlisted = 8
+fingerprint = "5c3530c4e6c1e1c6"
+
+[[attest]]
+adr = "ADR-008"
+date = "2026-12-12"
+family = "route"
+reason = "已逐行核对 Vapor 的 GET /、GET /selectedText 及 POST /detect、/ocr、/translate、/streamTranslate。easydict:// 深链单列为桌面入口。"
+state = "unknown"
+obligations = 0
+unlisted = 8
+fingerprint = "5c3530c4e6c1e1c6"
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-12"
+family = "env"
+reason = "原版直接读取集中于 SHELL、PATH 和 Claude、Codex、Copilot、Antigravity 的模型、认证、代理与证书环境。确认只记录变量范围，不表示账户已实测。"
+state = "unknown"
+obligations = 0
+unlisted = 8
+fingerprint = "5c3530c4e6c1e1c6"
+
+[[attest]]
+adr = "ADR-010"
+date = "2026-12-12"
+family = "export"
+reason = "工具列出 27 个导出，另用原版源码、菜单、窗口及系统入口清单补充检查。Swift 扫描不覆盖全部 Objective-C 和类方法，无法证明所有行为一致。"
+state = "partial"
+obligations = 20
+unlisted = 8
+fingerprint = "75a84c2c01463176"
+
+[[attest]]
+adr = "ADR-011"
+date = "2026-12-12"
+family = "error-path"
+reason = "工具只列出 Vapor 的 4 条错误和 MDict 导入的 1 条错误，另用 Rust 测试覆盖输入、权限、上游失败等。不能据此证明所有错误路径已覆盖。"
+state = "partial"
+obligations = 5
+unlisted = 8
+fingerprint = "e446cd1040d82aa4"

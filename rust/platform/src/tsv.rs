@@ -15,6 +15,7 @@ pub fn parse(tsv: &str) -> Result<Vec<Line>, String> {
     }
     let mut size = None;
     let mut output = Vec::new();
+    let mut last_word_end: Option<f64> = None;
     for row in tsv.lines().skip(1).filter(|row| !row.is_empty()) {
         let fields: Vec<_> = row.splitn(12, '\t').collect();
         if fields.len() < 11 {
@@ -35,6 +36,7 @@ pub fn parse(tsv: &str) -> Result<Vec<Line>, String> {
                 size = Some((width, height));
             }
             "4" => {
+                last_word_end = None;
                 let (w, h) = size.ok_or("Tesseract did not include page dimensions.")?;
                 let (width, height) = (pixel(8)?, pixel(9)?);
                 output.push(Line {
@@ -52,6 +54,29 @@ pub fn parse(tsv: &str) -> Result<Vec<Line>, String> {
                 let line = output
                     .last_mut()
                     .ok_or("Tesseract did not provide a line for a recognized word.")?;
+                // A single TSV line may straddle two newspaper columns.
+                // Keep a wide gutter out of both bounding boxes so the
+                // normal band grouping can recover the reading order.
+                let (w, h) = size.ok_or("Tesseract did not include page dimensions.")?;
+                let left = pixel(6)?;
+                let right = left + pixel(8)?;
+                if let Some(previous) = last_word_end
+                    && left - previous > (line.height * h * 3.).max(w * 0.08)
+                {
+                    let end = line.x + line.width;
+                    let next = Line {
+                        x: left / w,
+                        y: line.y,
+                        width: (end - left / w).max(0.0),
+                        height: line.height,
+                        text: word.to_string(),
+                    };
+                    line.width = (previous / w - line.x).max(0.);
+                    output.push(next);
+                    last_word_end = Some(right);
+                    continue;
+                }
+                last_word_end = Some(right);
                 if !line.text.is_empty()
                     && !(line.text.ends_with(east_asian) && word.starts_with(east_asian))
                 {
@@ -68,6 +93,16 @@ pub fn parse(tsv: &str) -> Result<Vec<Line>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn splits_a_large_gutter_within_one_detected_row() {
+        let tsv = "level\tpage_num\tblock_num\n1 1 0 0 0 0 0 0 1000 300 -1\n4 1 1 1 1 0 20 60 780 20 -1\n5 1 1 1 1 1 20 60 100 20 92 One\n5 1 1 1 1 2 600 60 200 20 95 Three".replace(' ', "\t");
+        let lines = parse(&tsv).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "One");
+        assert_eq!(lines[1].text, "Three");
+        assert!(lines[0].x + lines[0].width < lines[1].x);
+    }
+
     #[test]
     fn converts_top_left_origin_and_preserves_mixed_word_boundaries() {
         let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\

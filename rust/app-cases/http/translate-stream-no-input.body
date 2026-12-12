@@ -1,0 +1,1 @@
+{"error":true,"reason":"​💥 失败, API 错误: Ollama is stream service, which does not support 'translate'. Please use 'streamTranslate instead."}

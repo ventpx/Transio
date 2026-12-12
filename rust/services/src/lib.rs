@@ -9,7 +9,7 @@ mod catalog;
 pub mod credentials;
 mod deepl;
 mod detect;
-pub use detect::detect_language;
+pub use detect::{Detection, detect_language};
 mod cli;
 mod languages;
 mod ocr;

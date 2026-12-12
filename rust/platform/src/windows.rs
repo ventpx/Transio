@@ -42,12 +42,14 @@ fn with_runtime<T>(op: impl FnOnce() -> windows::core::Result<T>) -> Result<T, S
     op().map_err(|e| e.to_string())
 }
 
-pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
-    native_recognize(path, language).or_else(|native_error| {
-        super::tesseract::recognize(path, language).map_err(|fallback_error| {
-            format!("Windows OCR: {native_error}. Tesseract OCR: {fallback_error}")
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<crate::Observations, String> {
+    native_recognize(path, language)
+        .map(|lines| (lines, "Windows OCR"))
+        .or_else(|native_error| {
+            super::tesseract::recognize(path, language).map_err(|fallback_error| {
+                format!("Windows OCR: {native_error}. Tesseract OCR: {fallback_error}")
+            })
         })
-    })
 }
 
 fn native_recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {

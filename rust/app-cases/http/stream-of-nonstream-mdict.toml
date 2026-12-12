@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/streamTranslate"
+body = '{"text": "dictionary", "sourceLanguage": "en", "targetLanguage": "zh-Hans", "serviceType": "MDict"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 400
+optional_headers = []
+
+[response.headers]
+content-type = "application/json; charset=utf-8"

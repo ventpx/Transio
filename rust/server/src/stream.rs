@@ -1,25 +1,36 @@
-use crate::{ApiError, ServerConfig, Translation, errors, input, service_tag};
+use crate::{ApiError, Content, ServerConfig, Service, service_tag};
 use axum::{
-    Json,
-    extract::{State, rejection::JsonRejection},
+    extract::State,
     http::{HeaderValue, header},
     response::{IntoResponse, Response, Sse, sse::Event},
 };
-use easydict_services::{ChatEvent, query_stream};
+use easydict_services::{ChatEvent, Provider, ServiceError, query_stream};
 use futures_util::StreamExt;
 use serde_json::json;
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    convert::Infallible,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
 
 pub(super) async fn translate(
     State(config): State<Arc<ServerConfig>>,
-    body: Result<Json<Translation>, JsonRejection>,
+    body: Content,
 ) -> Result<Response, ApiError> {
-    let request = input(body)?;
-    request.check()?;
-    let provider = config
-        .providers
-        .get(&request.service_type)
-        .ok_or_else(|| errors::unsupported_service(&request.service_type))?;
+    let request = body.translation()?;
+    let service = request.resolve(&config)?;
+    let provider = match service {
+        Service::Provider(provider) if provider.is_streaming() => provider,
+        _ => return Err(request.not_streaming()),
+    };
+    let model = match provider {
+        Provider::OpenAi { model, .. }
+        | Provider::Ollama { model, .. }
+        | Provider::Named { model, .. } => model.clone(),
+        _ => return Err(request.not_streaming()),
+    };
+    let mode = request.checked_mode()?;
     let source = request.source().to_owned();
     let target = service_tag(&request.target_language);
     let answer = config
@@ -27,24 +38,11 @@ pub(super) async fn translate(
         .as_deref()
         .map(service_tag)
         .unwrap_or(target);
-    let stream = query_stream(
-        provider,
-        &request.text,
-        &source,
-        target,
-        answer,
-        request.mode()?,
-    )
-    .await
-    .map_err(ApiError::bad)?;
-    let mut upstream = stream.ok_or_else(|| {
-        errors::api(&format!(
-            "{} is not stream service, which does not support 'streamTranslate'. Please use 'translate' instead.",
-            request.service_type
-        ))
-    })?;
+    let stream = query_stream(provider, &request.text, &source, target, answer, mode)
+        .await
+        .map_err(ApiError::bad)?;
+    let mut upstream = stream.ok_or_else(|| request.not_streaming())?;
     let stream = async_stream::stream! {
-        let mut model = String::new();
         let mut translation = String::new();
         let mut completed = false;
         while let Some(event) = upstream.next().await {
@@ -52,12 +50,9 @@ pub(super) async fn translate(
                 Ok(ChatEvent::Chunk {
                     raw,
                     content,
-                    model: name,
                     finished,
+                    ..
                 }) => {
-                    if let Some(name) = name {
-                        model = name;
-                    }
                     if let Some(content) = content {
                         translation.push_str(&content);
                     }
@@ -68,14 +63,21 @@ pub(super) async fn translate(
                     completed = true;
                     break;
                 }
-                Ok(ChatEvent::Error { raw }) => {
+                Ok(ChatEvent::Error { .. }) => {
+                    // Provider error payloads can echo credentials, prompts and
+                    // internal URLs. Only expose an application-owned message.
                     completed = false;
-                    yield Ok(Event::default().data(raw));
+                    yield Ok(error_event(&model, "The translation service returned an error."));
                     break;
                 }
                 Err(error) => {
                     completed = false;
-                    yield Ok(error_event(&model, &error.to_string()));
+                    let message = match error {
+                        ServiceError::Network(_) => "Could not reach the translation service.".to_owned(),
+                        ServiceError::Rejected(_) => "The translation service rejected the request.".to_owned(),
+                        other => other.to_string(),
+                    };
+                    yield Ok(error_event(&model, &message));
                     break;
                 }
             }
@@ -95,8 +97,17 @@ pub(super) async fn translate(
 }
 
 fn error_event(model: &str, message: &str) -> Event {
+    let id = format!(
+        "chatcmpl-{}",
+        Uuid::new_v4().as_hyphenated().to_string().to_uppercase()
+    );
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     Event::default().data(
         json!({
+            "id":id, "created":created,
             "object":"chat.completion.chunk", "model":model, "error":message,
             "choices":[{"index":0,"delta":{"content":message}}]
         })

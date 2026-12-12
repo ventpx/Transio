@@ -9,6 +9,7 @@ import tempfile
 import sys
 sys.dont_write_bytecode = True
 from fixture import create_media_dictionary
+from encrypted import encrypted_fixture
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parent
@@ -21,13 +22,14 @@ def verify(work):
     # Include the real implementations in the bridged unit. This also lets the
     # size check and the source fingerprint cover exactly what Swift executes.
     for source in (SOURCE / "MDictReader").glob("*.swift"):
-        if source.name != "MDictRIPEMD128.swift":
+        if source.name not in {"MDictRIPEMD128.swift", "MDictReader.swift"}:
             shutil.copy(source, oracle)
     shutil.copy(SOURCE / "MDictDictionary.swift", oracle)
     shutil.copy(HERE / "Support.swift", oracle)
     parts = [
         (SOURCE / "MDictReader/MDictRIPEMD128.swift").read_text(),
         (SOURCE / "MDictSearchIndex.swift").read_text(),
+        (SOURCE / "MDictReader/MDictReader.swift").read_text(),
         (HERE / "Adapter.swift").read_text(),
     ]
     (oracle / "Adapter.swift").write_text("\n".join(parts))
@@ -59,12 +61,27 @@ def verify(work):
     rows += [{"fn":"lookupResourceSample", "args":[key, fixture]} for key in resource_keys]
     media, terms = create_media_dictionary(work)
     rows += [{"fn": "lookupSample", "args": [term, str(media)]} for term in terms]
+    encrypted = HERE / "encrypted.mdx"
+    if encrypted.read_bytes() != encrypted_fixture():
+        raise SystemExit("The encrypted sample differs from the original Swift-derived fixture.")
+    rows += [{"fn": "lookupSample", "args": [s, str(encrypted)]} for s in queries]
     inputs.write_text("".join(json.dumps(r) + "\n" for r in rows))
     cli("record", bridge, "--inputs", inputs)
     shutil.copy(HERE / "port.rs", bridge / "src/port.rs")
     cli("build", bridge)
     cli("diff", bridge)
     cli("gate", bridge)
+    # A reader that fails to open both samples must not count as a match.
+    with (bridge / "cases.jsonl").open() as stream:
+        lookups = {
+            tuple(row["args"]): row.get("ok")
+            for row in map(json.loads, stream) if row["fn"] == "lookupSample"
+        }
+    for query in queries:
+        plain = lookups[query, fixture]
+        if plain[0] not in {"entry", "missing"} or plain != lookups[query, str(encrypted)]:
+            raise SystemExit(f"Encrypted=2 lookup differs from plain sample for {query!r}")
+    print(f"Encrypted=2 and plain MDX agree on all {len(queries)} Swift and Rust lookups.")
     golden = HERE / "baseline.jsonl"
     current = portable_cases(bridge / "cases.jsonl", fixture)
     if golden.read_text() != current:
@@ -74,7 +91,8 @@ def verify(work):
 def portable_cases(recording, fixture):
     """Project the generated adapter cases onto inputs to the Rust public API."""
     cases = {}
-    for line in recording.read_text().splitlines():
+    # Swift strings may contain Unicode separators other than a JSONL newline.
+    for line in recording.read_text().removesuffix("\n").split("\n"):
         row = json.loads(line)
         args = row["args"]
         if row["fn"] == "digestBytes" and row["ok"] is None:

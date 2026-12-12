@@ -1,0 +1,160 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "Easydict/objc/MMKit/Log/MMLog.swift",
+  "language": "swift",
+  "kind": "ffi",
+  "crate_name": "ra-log",
+  "exports": [
+    {
+      "name": "log",
+      "file": "Easydict/objc/MMKit/Log/MMLog.swift",
+      "line": 114,
+      "params": [
+        {
+          "name": "message",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "debug",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "Bool"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func log(_ message: String, _ debug: Bool) -> [String]"
+    },
+    {
+      "name": "logInfo",
+      "file": "Easydict/objc/MMKit/Log/MMLog.swift",
+      "line": 120,
+      "params": [
+        {
+          "name": "message",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "debug",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "Bool"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func logInfo(_ message: String, _ debug: Bool) -> [String]"
+    },
+    {
+      "name": "logWarn",
+      "file": "Easydict/objc/MMKit/Log/MMLog.swift",
+      "line": 126,
+      "params": [
+        {
+          "name": "message",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "debug",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "Bool"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func logWarn(_ message: String, _ debug: Bool) -> [String]"
+    },
+    {
+      "name": "logError",
+      "file": "Easydict/objc/MMKit/Log/MMLog.swift",
+      "line": 132,
+      "params": [
+        {
+          "name": "message",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "debug",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "Bool"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func logError(_ message: String, _ debug: Bool) -> [String]"
+    },
+    {
+      "name": "MMAssert",
+      "file": "Easydict/objc/MMKit/Log/MMLog.swift",
+      "line": 138,
+      "params": [
+        {
+          "name": "ok",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "Bool"
+        },
+        {
+          "name": "message",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "debug",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "Bool"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "func MMAssert(_ ok: Bool, _ message: String, _ debug: Bool) -> [String]"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

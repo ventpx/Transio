@@ -1,0 +1,29 @@
+{"name": "greeting", "method": "GET", "path": "/"}
+{"name": "missing-route", "method": "GET", "path": "/missing-route"}
+{"name": "detect-en", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"This dictionary explains the meaning of words in English.\"}"}
+{"name": "detect-zh", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"这本词典收录了常见的中文字词。\"}"}
+{"name": "detect-ja", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"これは日本語で書かれた辞書です。\"}"}
+{"name": "detect-fr", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"Ce dictionnaire explique le sens de chaque mot.\"}"}
+{"name": "bad-service", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "stream-bad-service", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "missing-field", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\"}"}
+{"name": "stream-of-nonstream", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"Youdao\"}"}
+{"name": "translate-stream", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"Ollama\"}"}
+{"name": "translate-nonexistent-empty", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "translate-nonexistent-mode", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\", \"queryType\": 17}"}
+{"name": "stream-nonexistent-empty", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "stream-of-nonstream-mdict", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MDict\"}"}
+{"name": "stream-of-nonstream-empty", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"Youdao\"}"}
+{"name": "translate-stream-bad-mode", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"Ollama\", \"queryType\": 17}"}
+{"name": "translate-stream-no-input", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"Ollama\"}"}
+{"name": "unsupported-unicode", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"–\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService🗺️\"}"}
+{"name": "detect-no-text", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{}"}
+{"name": "translate-missing-service", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"targetLanguage\": \"zh-Hans\"}"}
+{"name": "stream-missing-text", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "ocr-missing-image", "method": "POST", "path": "/ocr", "headers": {"Content-Type": "application/json"}, "body": "{}"}
+{"name": "ocr-malformed", "method": "POST", "path": "/ocr", "headers": {"Content-Type": "application/json"}, "body": "{\"imageData\": \"??!\"}"}
+{"name": "detect-malformed", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": 20}"}
+{"name": "detect-null", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": null}"}
+{"name": "detect-empty", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"\"}"}
+{"name": "get-translate", "method": "GET", "path": "/translate"}
+{"name": "get-ocr", "method": "GET", "path": "/ocr"}

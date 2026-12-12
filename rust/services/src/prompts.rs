@@ -1,4 +1,5 @@
 //! Query modes from StreamService+Prompt.swift and the three AI tools.
+mod chat;
 mod examples;
 use examples::*;
 
@@ -150,9 +151,13 @@ pub(super) fn messages(
 ) -> Vec<(&'static str, String)> {
     let chinese = matches!(answer, "Simplified-Chinese" | "Traditional-Chinese");
     let (system, examples, prompt) = match mode {
-        QueryMode::Translation => (TRANSLATION_SYSTEM, TRANSLATION, translation(text, from, to)),
+        QueryMode::Translation => (
+            chat::system_message(false),
+            TRANSLATION,
+            translation(text, from, to),
+        ),
         QueryMode::Dictionary => (
-            DICTIONARY_SYSTEM,
+            chat::system_message(true),
             if chinese {
                 DICTIONARY_CHINESE
             } else {
@@ -161,7 +166,7 @@ pub(super) fn messages(
             dictionary(text, from, to, answer, chinese, word, phrase),
         ),
         QueryMode::Sentence => (
-            TRANSLATION_SYSTEM,
+            chat::system_message(false),
             if chinese {
                 SENTENCE_CHINESE
             } else {
@@ -170,7 +175,7 @@ pub(super) fn messages(
             sentence(text, from, to, answer, chinese),
         ),
         QueryMode::Polishing => (
-            POLISHING_SYSTEM,
+            ("system", POLISHING_SYSTEM),
             POLISHING,
             format!(
                 r#"Polish the following {} text to improve its clarity, coherence, grammar, and overall quality while maintaining the original meaning and intent: """{text}""""#,
@@ -178,7 +183,7 @@ pub(super) fn messages(
             ),
         ),
         QueryMode::Summary => (
-            SUMMARY_SYSTEM,
+            ("system", SUMMARY_SYSTEM),
             SUMMARY,
             format!(
                 r#"Using {answer} to summarize the following {} text: """{text}"""."#,
@@ -186,16 +191,15 @@ pub(super) fn messages(
             ),
         ),
         QueryMode::Explain => (
-            EXPLAIN_SYSTEM,
+            ("system", EXPLAIN_SYSTEM),
             EXPLAIN,
             format!(r#"Using {answer} to explain the following text: """{text}"""."#),
         ),
     };
     let mut messages = Vec::with_capacity(examples.len() * 2 + 2);
-    messages.push(("system", system.to_owned()));
+    messages.push((system.0, system.1.to_owned()));
     for (input, output) in examples {
-        messages.push(("user", (*input).to_owned()));
-        messages.push(("assistant", (*output).to_owned()));
+        messages.extend(chat::message_pair(input, output));
     }
     messages.push(("user", prompt));
     messages

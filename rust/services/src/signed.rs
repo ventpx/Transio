@@ -1,4 +1,5 @@
 //! Sign the exact on-wire payload of the two cloud machine translation APIs.
+mod volcano;
 use super::{ServiceError, request_json, tags};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{SecondsFormat, Utc};
@@ -7,7 +8,6 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Client;
 use serde_json::{Value, json};
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -94,38 +94,6 @@ pub(super) async fn alibaba(
 }
 
 const VOLC_HOST: &str = "translate.volcengineapi.com";
-const VOLC_QUERY: &str = "Action=TranslateText&Version=2020-06-01";
-
-fn hmac_sha256(key: &[u8], value: &str) -> Result<Vec<u8>> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key)
-        .map_err(|_| ServiceError::Invalid("Invalid access key."))?;
-    mac.update(value.as_bytes());
-    Ok(mac.finalize().into_bytes().to_vec())
-}
-
-fn volcano_auth(key: &str, account: &str, date: &str, body: &[u8]) -> Result<String> {
-    let headers = "content-type;host;x-date";
-    let payload_hash = hex::encode(Sha256::digest(body));
-    let canon = format!(
-        "POST\n/\n{VOLC_QUERY}\ncontent-type:application/json\nhost:{VOLC_HOST}\nx-date:{date}\n\n{headers}\n{payload_hash}"
-    );
-    let short = date
-        .get(..8)
-        .ok_or(ServiceError::Invalid("Invalid signing date."))?;
-    let scope = format!("{short}/cn-north-1/translate/request");
-    let signed = format!(
-        "HMAC-SHA256\n{date}\n{scope}\n{}",
-        hex::encode(Sha256::digest(canon.as_bytes()))
-    );
-    let mut signing_key = key.as_bytes().to_owned();
-    for component in [short, "cn-north-1", "translate", "request"] {
-        signing_key = hmac_sha256(&signing_key, component)?;
-    }
-    let signature = hex::encode(hmac_sha256(&signing_key, &signed)?);
-    Ok(format!(
-        "HMAC-SHA256 Credential={account}/{scope}, SignedHeaders={headers}, Signature={signature}"
-    ))
-}
 
 pub(super) async fn volcano(
     client: &Client,
@@ -146,17 +114,13 @@ pub(super) async fn volcano(
     }
     let body = serde_json::to_vec(&params).map_err(|_| ServiceError::Response)?;
     let date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let auth = volcano_auth(key, account, &date, &body)?;
-    let response: Value = request_json(
-        client
-            .post(format!("https://{VOLC_HOST}/?{VOLC_QUERY}"))
-            .header("X-Date", date)
-            .header("Content-Type", "application/json")
-            .header("Authorization", auth)
-            .body(body)
-            .timeout(Duration::from_secs(15)),
-    )
-    .await?;
+    let headers = volcano::signing_headers(key, account, &date, VOLC_HOST, &body)
+        .map_err(ServiceError::Invalid)?;
+    let mut request = client.post(format!("https://{VOLC_HOST}/?{}", volcano::QUERY));
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response: Value = request_json(request.body(body).timeout(Duration::from_secs(15))).await?;
     response
         .pointer("/TranslationList/0/Translation")
         .and_then(Value::as_str)
@@ -177,14 +141,15 @@ mod tests {
     }
     #[test]
     fn volcano_signs_serialized_body_bytes() {
-        let auth = volcano_auth(
+        let headers = volcano::signing_headers(
             "example",
             "id",
             "20261212T000102Z",
+            VOLC_HOST,
             br#"{"TextList":["hello"]}"#,
         )
         .unwrap();
-        assert!(auth.ends_with(
+        assert!(headers[0].1.ends_with(
             "Signature=6c685f027025cda8ce493626646616b0a0f3d0b99f635585e3a83b334b5f7a8b"
         ));
     }

@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/translate"
+body = '{"text": "dictionary", "sourceLanguage": "en", "targetLanguage": "zh-Hans", "serviceType": "Ollama", "queryType": 17}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 400
+optional_headers = []
+
+[response.headers]
+content-type = "application/json; charset=utf-8"

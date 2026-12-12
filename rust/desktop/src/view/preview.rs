@@ -1,17 +1,11 @@
 use super::*;
-use crate::preview::Action;
-use iced::Length::FillPortion;
+use crate::preview::{Action, Pane};
 use iced::widget::column;
+use iced::widget::{PaneGrid, pane_grid, text_editor};
 
 pub(super) fn view(app: &App) -> Ui<'_> {
     let p = &app.preview;
     let l = |en, zh| app.label(en, zh);
-    let command = |name, action| {
-        button(text(name).size(13))
-            .style(button::secondary)
-            .padding([6, 10])
-            .on_press_maybe((!p.busy).then_some(Message::Preview(action)))
-    };
     let title = iced::widget::mouse_area(
         container(
             row![
@@ -30,6 +24,28 @@ pub(super) fn view(app: &App) -> Ui<'_> {
         .width(Fill),
     )
     .on_press(Message::Preview(Action::Drag));
+    let panes = PaneGrid::new(&p.layout.0, |_, pane, _| {
+        pane_grid::Content::new(match pane {
+            Pane::Source => source(app),
+            Pane::Bands => bands(app),
+            Pane::Text => result(app),
+        })
+    })
+    .spacing(2)
+    .min_size(268)
+    .on_resize(8, |e| Message::Preview(Action::Resize(e)));
+    column![title, panes].into()
+}
+
+fn source(app: &App) -> Ui<'_> {
+    let p = &app.preview;
+    let l = |en, zh| app.label(en, zh);
+    let command = |name, action| {
+        button(text(name).size(13))
+            .style(button::secondary)
+            .padding([6, 10])
+            .on_press_maybe((!p.busy).then_some(Message::Preview(action)))
+    };
     let mut left = column![
         row![
             command(l("Open image…", "打开图片…"), Action::Choose),
@@ -47,7 +63,9 @@ pub(super) fn view(app: &App) -> Ui<'_> {
     }
     if let Some(img) = &p.image {
         left = left.push(
-            image(img.clone())
+            image::viewer(img.clone())
+                .min_scale(0.5)
+                .max_scale(10.)
                 .width(Fill)
                 .height(Fill)
                 .content_fit(iced::ContentFit::Contain),
@@ -57,8 +75,25 @@ pub(super) fn view(app: &App) -> Ui<'_> {
             container(text(l("Drop an image here", "拖入图片进行本机识别")).size(15)).center(Fill),
         );
     }
+    if let Some(doc) = &p.document {
+        left = left.push(text(doc.page.engine).size(12));
+    }
+    if p.document.as_ref().is_some_and(|doc| doc.page.reflowed) {
+        left = left.push(text(l("Vertical text reflowed", "竖排文字已按阅读顺序重排")).size(12));
+    }
+
+    container(left)
+        .padding(14)
+        .width(Fill)
+        .height(Fill)
+        .style(panel)
+        .into()
+}
+
+fn bands(app: &App) -> Ui<'_> {
+    let p = &app.preview;
+    let l = |en, zh| app.label(en, zh);
     let mut middle = column![text(l("OCR Band Analysis", "OCR 分区分析")).size(16)].spacing(12);
-    let mut right = column![text(l("All Merged Text", "合并文本")).size(16)].spacing(12);
     if let Some(doc) = &p.document {
         let page = &doc.page;
         middle = middle.push(
@@ -69,10 +104,6 @@ pub(super) fn view(app: &App) -> Ui<'_> {
             ))
             .size(12),
         );
-        if page.reflowed {
-            left =
-                left.push(text(l("Vertical text reflowed", "竖排文字已按阅读顺序重排")).size(12));
-        }
         let mut i = 0;
         for (band, sections) in page.bands.iter().enumerate() {
             let mut items =
@@ -98,45 +129,115 @@ pub(super) fn view(app: &App) -> Ui<'_> {
             }
             middle = middle.push(container(items).style(header).padding(10).width(Fill));
         }
+    }
+    container(scrollable(middle).height(Fill))
+        .padding(14)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+// An editor captures key presses before the application subscription.
+fn preview_key(
+    id: iced::window::Id,
+    event: text_editor::KeyPress,
+) -> Option<text_editor::Binding<Message>> {
+    use text_editor::Binding;
+    if matches!(event.status, text_editor::Status::Focused { .. }) {
+        let message = if matches!(
+            event.key.as_ref(),
+            keyboard::Key::Named(keyboard::key::Named::Escape)
+        ) {
+            Some(Message::Escape)
+        } else {
+            crate::shortcuts::local(event.key.as_ref(), event.modifiers)
+        };
+        if let Some(
+            msg @ (Message::Escape
+            | Message::Submit
+            | Message::Swap
+            | Message::Pin
+            | Message::HidePane
+            | Message::CopyInput
+            | Message::CopyFirst
+            | Message::Number(_)),
+        ) = message
+        {
+            return Some(Binding::Custom(Message::In(id, Box::new(msg))));
+        }
+    }
+    match Binding::from_key_press(event)? {
+        Binding::Paste
+        | Binding::Cut
+        | Binding::Insert(_)
+        | Binding::Enter
+        | Binding::Delete
+        | Binding::Backspace => None,
+        other => Some(other),
+    }
+}
+
+fn result(app: &App) -> Ui<'_> {
+    let p = &app.preview;
+    let l = |en, zh| app.label(en, zh);
+    let command = |name, action| {
+        button(text(name).size(13))
+            .style(button::secondary)
+            .padding([6, 10])
+            .on_press_maybe((!p.busy).then_some(Message::Preview(action)))
+    };
+    let mut right = column![text(l("All Merged Text", "合并文本")).size(16)].spacing(12);
+    if let Some(doc) = &p.document {
+        let page = &doc.page;
         right = right
             .push(
                 row![
+                    command(
+                        if p.selectable {
+                            l("Bands", "分区")
+                        } else {
+                            l("Select", "选取")
+                        },
+                        Action::SelectText
+                    ),
                     command(l("Copy", "复制"), Action::Copy),
                     button(text(l("Translate", "翻译")).size(13))
                         .padding([6, 10])
-                        .on_press(Message::Window(WindowKind::Fixed, Some(page.text.clone())))
+                        .on_press_maybe((!p.busy).then_some(Message::Preview(Action::Translate)))
                 ]
                 .spacing(8),
             )
             .push(
-                container(scrollable(merged(page, p.selected)).height(Fill))
-                    .width(Fill)
-                    .padding(14)
-                    .style(|theme| surface(theme, 0xffffff, 0x202122)),
+                container(if p.selectable {
+                    Ui::from(
+                        text_editor(&p.editor)
+                            .id("ocr-selection")
+                            .key_binding(move |event| preview_key(p.id?, event))
+                            .on_action(|a| Message::Preview(Action::Select(a)))
+                            .size(14)
+                            .height(Fill)
+                            .padding(0)
+                            .style(|t, status| text_editor::Style {
+                                background: Color::TRANSPARENT.into(),
+                                border: iced::Border::default(),
+                                ..text_editor::default(t, status)
+                            }),
+                    )
+                } else {
+                    Ui::from(scrollable(merged(page, p.selected)).height(Fill))
+                })
+                .width(Fill)
+                .padding(14)
+                .style(|theme| surface(theme, 0xffffff, 0x202122)),
             );
     }
-    column![
-        title,
-        row![
-            container(left)
-                .padding(14)
-                .width(FillPortion(42))
-                .height(Fill)
-                .style(panel),
-            container(scrollable(middle).height(Fill))
-                .padding(14)
-                .width(FillPortion(26))
-                .height(Fill),
-            container(right)
-                .padding(14)
-                .width(FillPortion(32))
-                .height(Fill)
-                .style(panel)
-        ]
-        .spacing(2)
+
+    container(right)
+        .padding(14)
+        .width(Fill)
         .height(Fill)
-    ]
-    .into()
+        .style(panel)
+        .into()
 }
 
 // Punctuation cleanup can change the OCR string. Color literal matches only,

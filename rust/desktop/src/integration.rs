@@ -14,7 +14,9 @@ impl App {
         settings.min_size = Some(iced::Size::new(570., 280.));
         let (id, task) = window::open(settings);
         self.settings_id = Some(id);
+        self.dictionary_titles.clear();
         Task::batch([
+            dictionaries::titles(id, self.preferences.dictionaries.clone()),
             self.dismiss_icon(),
             task.discard().chain(window::gain_focus(id)),
             #[cfg(target_os = "macos")]
@@ -104,7 +106,8 @@ impl App {
             self.current.notice = Some(e);
             return Task::none();
         }
-        let changed = Self::enabled(p) != Self::enabled(&self.preferences)
+        let changed = p.detection != self.preferences.detection
+            || Self::enabled(p) != Self::enabled(&self.preferences)
             || p.window_services != self.preferences.window_services
             || p.apple_names != self.preferences.apple_names
             || self.pending_import.is_some()
@@ -147,6 +150,7 @@ impl App {
                 .enabled(p);
             }
             if changed {
+                pane.stop_detection();
                 for card in pane.cards.drain(..) {
                     if let Some(handle) = card.handle {
                         handle.abort()
@@ -156,6 +160,7 @@ impl App {
             }
         }
 
+        emit(LogKind::Verbose, "App::save_preferences", "Settings saved");
         self.preferences = p.clone();
         self.credentials = keys.clone();
         self.set_source_languages();
@@ -284,6 +289,7 @@ impl App {
                         self.pending_import = Some(import)
                     }
                     Message::Migrated(_, _, Err(e)) => self.current.notice = Some(e),
+                    Message::Detection(mode) => p.detection = mode,
                     Message::OcrEngine(value) => p.ocr_engine = value,
                     Message::SetOption(k, v) => {
                         p.options.insert(k, v);

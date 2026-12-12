@@ -70,7 +70,7 @@ pub fn companion_paths(mdx: &Path) -> Vec<PathBuf> {
     let Ok(entries) = folder.read_dir() else {
         return Vec::new();
     };
-    let base = base.to_lowercase();
+    let base = crate::catalog::name_key(base);
     let mut paths: Vec<_> = entries
         .flatten()
         .map(|entry| entry.path())
@@ -79,17 +79,10 @@ pub fn companion_paths(mdx: &Path) -> Vec<PathBuf> {
             let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
                 return false;
             };
-            let name = name.to_lowercase();
+            let name = crate::catalog::name_key(name);
             extension.eq_ignore_ascii_case("mdd")
                 && path.is_file()
-                && (name == base
-                    || name
-                        .strip_prefix(&base)
-                        .and_then(|tail| tail.strip_prefix('.'))
-                        .is_some_and(|digits| {
-                            (1..=3).contains(&digits.len())
-                                && digits.bytes().all(|b| b.is_ascii_digit())
-                        }))
+                && (name == base || crate::catalog::base_name(&name) == Some(base.as_str()))
         })
         .collect();
     paths.sort();

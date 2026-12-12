@@ -120,7 +120,8 @@ def verify(work):
     dest.mkdir(exist_ok=True)
     shutil.copy(HERE.parent / "src/prompts.rs", dest)
     (dest / "prompts").mkdir(exist_ok=True)
-    shutil.copy(HERE.parent / "src/prompts/examples.rs", dest / "prompts")
+    for module in ("examples.rs", "chat.rs"):
+        shutil.copy(HERE.parent / "src/prompts" / module, dest / "prompts")
     subprocess.run(["cargo", "fmt", "--manifest-path", bridge / "Cargo.toml"], check=True)
     run("build", bridge)
     run("diff", bridge)

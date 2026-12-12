@@ -1,0 +1,34 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "Easydict/Swift/Feature/HTTPServer/Vapor/configure.swift",
+  "language": "swift",
+  "kind": "ffi",
+  "crate_name": "ra-http-configure",
+  "exports": [
+    {
+      "name": "configure",
+      "file": "Easydict/Swift/Feature/HTTPServer/Vapor/configure.swift",
+      "line": 5,
+      "params": [
+        {
+          "name": "method",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "[String]",
+      "prototype": "public func configure(_ method: String) -> [String]"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

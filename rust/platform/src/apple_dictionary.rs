@@ -43,6 +43,11 @@ pub struct AppleDictionaryEntry {
     pub html: String,
 }
 
+// Dictionary Services initializes a process-wide catalog lazily. Serialize
+// queries with enumeration so the preferences and lookup workers cannot
+// initialize or access that catalog concurrently.
+static CATALOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn dictionaries(active: bool) -> Result<Vec<(String, CFType)>, String> {
     // SAFETY: The Get result is retained and the Copy result consumed. Check the container
     // type before reading it. Each dictionary is retained separately before the owner drops.
@@ -89,6 +94,7 @@ fn dictionaries(active: bool) -> Result<Vec<(String, CFType)>, String> {
 
 /// All installed names, including dictionaries which are currently disabled in Dictionary.app.
 pub fn apple_dictionary_names() -> Result<Vec<String>, String> {
+    let _guard = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
     autoreleasepool(|_| {
         let mut names: Vec<_> = dictionaries(false)?
             .into_iter()
@@ -206,6 +212,7 @@ pub fn apple_dictionary_entries(
     if word.is_empty() || names.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
     }
+    let _guard = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
     autoreleasepool(|_| {
         let mut entries = Vec::new();
         let dicts = dictionaries(names.is_none())?;
@@ -240,6 +247,7 @@ pub fn system_definition(word: &str) -> Result<Option<String>, String> {
             return Ok(None);
         }
     }
+    let _guard = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
     let value = CFString::new(word.trim());
     if value.char_len() == 0 {
         return Ok(None);

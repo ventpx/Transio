@@ -7,11 +7,11 @@ mod normalizer;
 mod ocr;
 mod ocr_geometry;
 mod qr;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod tesseract;
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod tsv;
 mod vertical;
+#[cfg(target_os = "macos")]
+mod vision;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -42,6 +42,7 @@ pub fn recognize_image_with(
 pub use ocr_geometry::Line as OcrLine;
 #[derive(Debug)]
 pub struct OcrPage {
+    pub engine: &'static str,
     pub text: String,
     /// Horizontal bands, columns and text boxes with normalized coordinates.
     pub bands: Vec<Vec<Vec<OcrLine>>>,
@@ -52,6 +53,8 @@ pub struct OcrPage {
 pub fn preview_image(path: &Path, language: &str) -> Result<OcrPage, String> {
     recognize_local(path, language, true, true, true)
 }
+
+type Observations = (Vec<OcrLine>, &'static str);
 
 fn recognize_local(
     path: &Path,
@@ -72,19 +75,24 @@ fn recognize_local(
         }
         ocr::assemble(lines, language, merge)
     };
-    let recognized = match backend::recognize(path, language) {
-        Ok(lines) if merge && lines.is_empty() && codes.is_empty() => {
-            match vertical::retry(path, language) {
-                Some(rows) => {
-                    reflowed = true;
-                    assemble(rows)
-                }
-                None => String::new(),
+    let (recognized, engine) = match backend::recognize(path, language) {
+        Ok((lines, engine)) => {
+            // Fast Latin OCR and Tesseract can return isolated noise from
+            // vertically arranged CJK glyphs, even on a well-formed column.
+            let retry = merge
+                && codes.is_empty()
+                && (lines.is_empty() || matches!(engine, "Tesseract" | "Vision Fast"));
+            if retry && let Some((rows, actual)) = vertical::retry(path, language, engine)? {
+                reflowed = true;
+                // The blank padding between synthesized rows separates
+                // columns for OCR. It does not denote a paragraph break.
+                (assemble(rows).replace("\n\n", "\n"), actual)
+            } else {
+                (assemble(lines), engine)
             }
         }
-        Ok(lines) => assemble(lines),
         Err(error) if codes.is_empty() => return Err(error),
-        Err(_) => String::new(),
+        Err(_) => (String::new(), "QR"),
     };
     let recognized = if normalize {
         normalizer::normalize(&recognized, language)
@@ -96,6 +104,7 @@ fn recognize_local(
         return Err("No text was recognized in this image.".into());
     }
     Ok(OcrPage {
+        engine,
         text,
         bands,
         reflowed,
@@ -220,6 +229,8 @@ pub use backend::{
 mod apple_dictionary;
 #[cfg(target_os = "macos")]
 mod apple_language;
+#[cfg(target_os = "macos")]
+mod apple_script;
 #[cfg(target_os = "macos")]
 mod apple_selection;
 #[cfg(target_os = "macos")]

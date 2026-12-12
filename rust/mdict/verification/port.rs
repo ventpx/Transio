@@ -20,7 +20,9 @@ pub fn lookup_sample(word: String, path: String) -> Result<Vec<String>, String> 
         return Ok(vec!["unsupported file".to_owned()]);
     }
     Ok(
-        match easydict_mdict::Dictionary::open(path).and_then(|dict| dict.lookup(&word)) {
+        match easydict_mdict::Dictionary::open(fixture_path(&path))
+            .and_then(|dict| dict.lookup(&word))
+        {
             Ok(Some(text)) => vec!["entry".to_owned(), text],
             Ok(None) => vec!["missing".to_owned()],
             Err(_) => vec!["unreadable".to_owned()],
@@ -32,9 +34,16 @@ pub fn lookup_resource_sample(key: String, path: String) -> Result<Option<Vec<i6
     if !path.ends_with(".mdx") {
         return Ok(None);
     }
-    Ok(easydict_mdict::Dictionary::open(path)
+    Ok(easydict_mdict::Dictionary::open(fixture_path(&path))
         .and_then(|dict| dict.resource(&key))
         .ok()
         .flatten()
         .map(|bytes| bytes.into_iter().map(i64::from).collect()))
+}
+
+fn fixture_path(path: &str) -> std::path::PathBuf {
+    std::env::var_os("EASYDICT_MDICT_FIXTURES").map_or_else(
+        || path.into(),
+        |root| std::path::PathBuf::from(root).join(path),
+    )
 }
