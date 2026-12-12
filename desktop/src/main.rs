@@ -42,7 +42,7 @@ use iced::{
     window,
 };
 use settings::{Credentials, Preferences};
-use transio_services::{LANGUAGES, PROFILES, Provider, Translation};
+use transio_services::{LANGUAGES, PROFILES, Provider, ServiceError, Translation};
 
 fn main() -> iced::Result {
     let _instance = match instance::start(std::env::args().nth(1)) {
@@ -181,6 +181,23 @@ enum Outcome {
     Error(String),
     Stopped,
 }
+
+fn provider_result(
+    result: Result<Translation, ServiceError>,
+    chinese: bool,
+) -> Result<Option<Translation>, String> {
+    match result {
+        Ok(translation) => Ok(Some(translation)),
+        Err(ServiceError::NoDictionaryEntry) => Ok(None),
+        Err(ServiceError::Status(reqwest::StatusCode::TOO_MANY_REQUESTS)) => Err(if chinese {
+            "请求过于频繁，请稍后重试。".into()
+        } else {
+            "Too many requests. Please try again later.".into()
+        }),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 struct Card {
     service: Service,
     model: Option<String>,
@@ -1085,11 +1102,12 @@ impl App {
         let names = self.preferences.apple_names.clone();
         let mode = self.current.mode;
         let answer = self.preferences.primary.clone();
+        let chinese = self.preferences.chinese;
         let (tx, rx) = async_channel::unbounded();
         let pending = Task::perform(
             async move {
                 if let Some(provider) = provider {
-                    return transio_services::translate_query_with_answer(
+                    let result = transio_services::translate_query_with_answer(
                         &provider,
                         &query.text,
                         &query.source,
@@ -1111,9 +1129,8 @@ impl App {
                                 tx.try_send(Message::Delta(generation, index, chunk.to_owned()));
                         },
                     )
-                    .await
-                    .map(Some)
-                    .map_err(|e| e.to_string());
+                    .await;
+                    return provider_result(result, chinese);
                 }
                 tokio::task::spawn_blocking(move || match service {
                     #[cfg(target_os = "macos")]
@@ -2232,5 +2249,29 @@ fn sort_services(p: &Preferences, services: &mut [Service]) {
                 .position(|id| *id == key)
                 .unwrap_or(usize::MAX)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dictionary_misses_are_empty_but_rate_limits_remain_retryable() {
+        assert!(matches!(
+            provider_result(Err(ServiceError::NoDictionaryEntry), true),
+            Ok(None)
+        ));
+        let limited = || Err(ServiceError::Status(reqwest::StatusCode::TOO_MANY_REQUESTS));
+        assert_eq!(
+            provider_result(limited(), true).unwrap_err(),
+            "请求过于频繁，请稍后重试。"
+        );
+        assert!(
+            provider_result(limited(), false)
+                .unwrap_err()
+                .contains("try again later")
+        );
+        assert!(provider_result(Err(ServiceError::Rejected("50".into())), true).is_err());
     }
 }

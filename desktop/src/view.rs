@@ -559,9 +559,14 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
             ]
             .spacing(5)
             .into(),
-            Outcome::NotFound => text(l("No dictionary entry found.", "词典中未找到此词条。"))
-                .size(14)
-                .into(),
+            Outcome::NotFound => text(l(
+                "No entry found. Check the spelling or try another word.",
+                "未找到词条，请检查拼写或换个词试试。",
+            ))
+            .size(13)
+            .style(theme::caption)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into(),
             Outcome::Error(s) => column![
                 text(s)
                     .size(13)

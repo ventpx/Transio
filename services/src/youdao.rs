@@ -21,18 +21,25 @@ pub(super) async fn lookup(
         dictionary(client, text, source, target),
         web::translate(client, text, source, target)
     );
-    match translation {
-        Ok(text) => Ok(Lookup {
+    combine(dictionary, translation)
+}
+
+fn combine(
+    dictionary: Result<Lookup, ServiceError>,
+    translation: Result<String, ServiceError>,
+) -> Result<Lookup, ServiceError> {
+    use ServiceError::{Invalid, NoDictionaryEntry, NoTranslation, Rejected};
+    match (dictionary, translation) {
+        (dictionary, Ok(text)) => Ok(Lookup {
             text,
             dictionary_entry: dictionary.ok().and_then(|d| d.dictionary_entry),
         }),
-        Err(error) => dictionary.map_err(|err| {
-            if matches!(err, ServiceError::Invalid(_) | ServiceError::NoTranslation) {
-                error
-            } else {
-                err
-            }
-        }),
+        // Web translation can reject unknown names with code 50. Only the
+        // dictionary can confirm a miss, and a skipped lookup doesn't count.
+        (Err(NoDictionaryEntry), Err(Rejected(code))) if code == "50" => Err(NoDictionaryEntry),
+        (Err(NoDictionaryEntry), Err(NoTranslation)) => Err(NoDictionaryEntry),
+        (Err(Invalid(_) | NoTranslation | NoDictionaryEntry), Err(error)) => Err(error),
+        (dictionary, Err(_)) => dictionary,
     }
 }
 
@@ -88,8 +95,27 @@ pub(super) async fn dictionary(
             ("dicts", dictionaries.as_str()),
         ])
         .timeout(Duration::from_secs(15));
-    let mut response: std::collections::HashMap<String, Value> = request_json(request).await?;
-    let value = response.remove(pair).ok_or(ServiceError::NoTranslation)?;
+    parse_dictionary(request_json(request).await?, pair, text, target)
+}
+
+fn parse_dictionary(
+    mut response: Value,
+    pair: &str,
+    text: &str,
+    target: &str,
+) -> Result<Lookup, ServiceError> {
+    let Some(value) = response
+        .as_object_mut()
+        .ok_or(ServiceError::Response)?
+        .remove(pair)
+    else {
+        let flag = &response["meta"]["isHasSimpleDict"];
+        return Err(if flag == "0" || flag == 0 {
+            ServiceError::NoDictionaryEntry
+        } else {
+            ServiceError::NoTranslation
+        });
+    };
     let dictionary: Dictionary =
         serde_json::from_value(value).map_err(|_| ServiceError::Response)?;
     let entry = DictionaryEntry {
@@ -349,6 +375,42 @@ pub(super) fn cloud_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_dictionary_miss_explains_web_code_50() {
+        use ServiceError::*;
+        let miss = || {
+            parse_dictionary(
+                serde_json::json!({"meta":{"isHasSimpleDict":"0","dicts":["meta"]}}),
+                "ec",
+                "Transio",
+                "zh-CN",
+            )
+        };
+        let rejected = || Err(Rejected("50".into()));
+        assert!(matches!(
+            combine(miss(), rejected()),
+            Err(NoDictionaryEntry)
+        ));
+        assert!(matches!(
+            combine(miss(), Err(NoTranslation)),
+            Err(NoDictionaryEntry)
+        ));
+        assert!(matches!(combine(miss(), Err(Timeout)), Err(Timeout)));
+        assert!(matches!(
+            combine(Err(NoTranslation), rejected()),
+            Err(Rejected(_))
+        ));
+        assert!(matches!(
+            combine(
+                parse_dictionary(serde_json::json!({}), "ec", "test", "zh-CN"),
+                rejected()
+            ),
+            Err(Rejected(_))
+        ));
+        assert_eq!(combine(miss(), Ok("译文".into())).unwrap().text, "译文");
+    }
+
     #[tokio::test]
     #[ignore = "Calls both live Youdao services"]
     async fn live_youdao_combines_web_translation_and_dictionary() {

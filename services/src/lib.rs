@@ -94,6 +94,8 @@ pub enum ServiceError {
     Response,
     #[error("The service returned no translation.")]
     NoTranslation,
+    #[error("No dictionary entry found.")]
+    NoDictionaryEntry,
 }
 
 // Reuse connections and the TLS session across queries. A transient failure
