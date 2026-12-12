@@ -1,0 +1,10 @@
+{"name": "greeting", "method": "GET", "path": "/"}
+{"name": "missing-route", "method": "GET", "path": "/missing-route"}
+{"name": "detect-en", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"This dictionary explains the meaning of words in English.\"}"}
+{"name": "detect-zh", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"这本词典收录了常见的中文字词。\"}"}
+{"name": "detect-ja", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"これは日本語で書かれた辞書です。\"}"}
+{"name": "detect-fr", "method": "POST", "path": "/detect", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"Ce dictionnaire explique le sens de chaque mot.\"}"}
+{"name": "bad-service", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "stream-bad-service", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"MissingService\"}"}
+{"name": "missing-field", "method": "POST", "path": "/translate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\"}"}
+{"name": "stream-of-nonstream", "method": "POST", "path": "/streamTranslate", "headers": {"Content-Type": "application/json"}, "body": "{\"text\": \"dictionary\", \"sourceLanguage\": \"en\", \"targetLanguage\": \"zh-Hans\", \"serviceType\": \"Youdao\"}"}

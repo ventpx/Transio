@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/detect"
+body = '{"text": "これは日本語で書かれた辞書です。"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json; charset=utf-8"

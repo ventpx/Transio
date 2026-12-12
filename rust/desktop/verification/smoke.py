@@ -1,0 +1,66 @@
+"""Launch the native GUI, query a bundled MDX and send a second query via the running instance."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+
+def await_result(process, notebook, word, expected):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"Desktop exited early with {process.returncode}")
+        if notebook.is_file():
+            for line in notebook.read_text(encoding="utf-8").splitlines(keepends=True):
+                if not line.endswith("\n"):
+                    continue
+                row = json.loads(line)
+                if row["text"] == word:
+                    assert row["translatedText"].strip() == expected, row
+                    print(f"MDict {word} OK")
+                    return
+        time.sleep(0.2)
+    raise RuntimeError(f"Desktop did not finish {word}")
+
+
+def run(binary, work, sample):
+    env = os.environ.copy()
+    if sys.platform == "win32":
+        # Known folders are resolved through Win32, independent of environment overrides.
+        config = Path(env["APPDATA"]) / "Easydict/Easydict Rust/config"
+    elif sys.platform == "darwin":
+        env.update(HOME=str(work), CFFIXED_USER_HOME=str(work))
+        config = work / "Library/Application Support/org.Easydict.Easydict-Rust"
+    else:
+        env.update(XDG_CONFIG_HOME=str(work / "config"), XDG_RUNTIME_DIR=str(work / "runtime"))
+        Path(env["XDG_RUNTIME_DIR"]).mkdir(mode=0o700)
+        config = work / "config/easydictrust"
+    config.mkdir(parents=True, exist_ok=False)
+    settings = config / "settings.json"
+    settings.write_text(json.dumps(dict(
+        google=False, youdao=False, system_dictionary=False, dictionaries=[str(sample)],
+        notebook=str(work), source="en", target="zh-CN",
+    )), encoding="utf-8")
+    try:
+        process = subprocess.Popen([binary, "easydict://query?text=book"], env=env)
+        try:
+            await_result(process, work / "words.jsonl", "book", "书")
+            subprocess.run([binary, "easydict://query?text=dictionary"], env=env, check=True, timeout=10)
+            await_result(process, work / "words.jsonl", "dictionary", "a reference work")
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+    finally:
+        settings.unlink()
+        if sys.platform == "win32":
+            config.rmdir()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        sample = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[2] / "mdict/verification/sample.mdx"
+        run(Path(sys.argv[1]).resolve(), Path(tmp), sample.resolve(strict=True))

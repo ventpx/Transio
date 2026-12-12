@@ -1,0 +1,66 @@
+# Easydict Rust 桌面版
+
+Rust 版在一个独立进程里运行。查询窗口通过 iced 的 tiny-skia 软件后端绘制，再由 softbuffer 把像素提交给系统窗口。输入、翻译、词典和桌面集成都由这个 Cargo 工作区构建。原版 Swift/Objective-C 应用是迁移对照样本。功能验收状态见 [MAP.md](MAP.md)。
+
+## 本地运行
+
+使用当前稳定 Rust 工具链，在仓库根目录执行：
+
+```sh
+cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
+```
+
+输入词或句子，选源语言和目标语言，按 Enter 查询。Shift+Enter 换行。通过窗口右上角的快捷操作菜单进入设置，或按 ⌘+,（Windows/Linux 为 Ctrl+,）。在服务页启用翻译服务、添加本地词典并设置查询顺序。可以选择本地 MDX 词典；Ollama 需要已经启动的本地服务和已下载的模型。有道、Google 以及其他在线服务需要网络，部分提供商需要自己的密钥。
+
+## 查询与生词本
+
+- Alt+A 打开输入窗口，Alt+D 翻译选区，Alt+S 截图识别。macOS 使用 Option 键。快捷键注册结果在通用设置中显示。
+- 可在通用设置中打开划词图标。macOS、Windows 和 X11 会在系统选区变化后显示图标，点击后查询。Wayland 使用热键或托盘菜单。
+- 把 MDX、配套 MDD 拖入查询窗口可进入词典导入设置。拖入图片会启动 OCR 和查询。本地词典显示 MDX 文件名，支持同目录的 MDD 插图与词条链接。Ollama 的结果卡显示配置的模型名。要完全离线查询，请先关闭在线服务。
+- 通用设置支持历史记录和生词本目录。收藏与历史页面可以导入原版导出的 CSV，按查询文本去重。生词本按结果追加到 words.jsonl。Anki 页可配置 AnkiConnect 地址、牌组、笔记类型和字段模板，启用后在结果卡点击“添加到 Anki”。
+- API 密钥默认在当前会话中使用。通过服务页的保存、读取和移除按钮管理系统凭据库。自定义 OpenAI 密钥与目标地址绑定。
+- 内置 HTTP 服务和独立命令行服务的用法见 [HTTP 接口](server/README.md)。
+
+## 系统集成
+
+| 功能 | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| 本地词典 | MDict、系统已启用的 Apple 词典 | MDict | MDict |
+| 本地模型翻译 | Ollama | Ollama | Ollama |
+| 图片 OCR | Vision | Windows OCR 与已安装语言包；便携 .exe 可用 Tesseract 识别 | Tesseract 与对应语言包 |
+| 框选屏幕 | 系统屏幕捕捉权限 | 选择虚拟桌面上的区域 | KDE Spectacle、GNOME Screenshot、wlroots 的 slurp + grim，或 X11 的 ImageMagick import |
+| 读取选区 | 辅助功能权限、源应用提供选区 | Windows UI Automation 文本控件 | Wayland 的 wl-clipboard 或 X11 的 xclip |
+| 本地朗读 | 系统语音 | Windows SAPI 语音 | espeak-ng |
+
+macOS 的快捷指令翻译依赖原版使用的 [Easydict-Translate-V1.2.0](../docs/user-docs/zh/How-to-use-macOS-system-translation-in-Easydict.md)。Windows/Linux 的本地引擎使用各自安装的词典和模型。Linux 发行版可能还需要安装字体、桌面 portal 和与显示会话对应的库。Ubuntu X11 验证环境使用 libxcursor1、libxrandr2、libxi6、libxkbcommon-x11-0、libx11-xcb1、libxcb-shm0、fonts-noto-cjk、xclip 和 tesseract-ocr。
+
+## 复核迁移
+
+```sh
+cargo test --locked --manifest-path rust/Cargo.toml --workspace
+cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+rust-anything analyze . --lang swift --whole-app
+rust-anything obligations . --check
+```
+
+macOS 上安装 Swift 和 Rust Anything 5.3.1 后，以下命令会从仓库里的 Swift 源码重新构建参考实现，录制样例，并执行 build、diff、gate。Windows 和 Linux 的 Rust 测试可回放仓库中保留的输入和预期输出。
+
+```sh
+python3 rust/mdict/verification/verify.py
+python3 rust/platform/verification/verify_layout.py
+python3 rust/platform/verification/verify_normalizer.py
+python3 rust/services/verification/anki.py
+python3 rust/services/verification/language_tags.py
+```
+
+Windows 便携版可安装 Tesseract 和所需语言包，程序会查找标准安装目录或 PATH。系统 OCR 有独立的运行测试，测试图是一张印有 “Easy dictionary” 的图片。需要本机相应的英文识别引擎与语言包。
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p easydict-platform --test recognition -- --ignored
+```
+
+## 打包
+
+在相应系统构建 `cargo build --locked --release --workspace --manifest-path rust/Cargo.toml`，然后运行 `python rust/packaging/package.py --help`。macOS 包内包含 .app，Windows 包含 .exe，Linux 包含可执行文件、桌面入口与图标。Linux 桌面入口需将可执行文件置于 PATH，并将 desktop 文件和图标装入桌面的应用与图标目录。macOS 开发包使用本地 ad-hoc 签名。
+
+Windows 版解压后双击 easydict-desktop.exe 即可启动。要启用 easydict:// 链接，可在解压目录的 PowerShell 中运行 `./Register-Easydict.ps1`，移动或移除应用前运行 `./Register-Easydict.ps1 -Unregister`。该脚本只操作当前用户的注册项。

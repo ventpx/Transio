@@ -1,0 +1,210 @@
+use super::Message;
+use iced::Subscription;
+use std::sync::OnceLock;
+
+#[derive(Copy, Clone)]
+enum Item {
+    Show,
+    Selection,
+    Screenshot,
+    Settings,
+    Quit,
+}
+
+impl Item {
+    fn message(self) -> Message {
+        match self {
+            Self::Show => Message::Show,
+            Self::Selection => Message::Selection,
+            Self::Screenshot => Message::Capture,
+            Self::Settings => Message::TraySettings,
+            Self::Quit => Message::Quit,
+        }
+    }
+}
+
+fn items(zh: bool) -> [(Item, &'static str); 5] {
+    [
+        (
+            Item::Show,
+            if zh {
+                "输入翻译"
+            } else {
+                "Input translation"
+            },
+        ),
+        (
+            Item::Selection,
+            if zh {
+                "划词翻译"
+            } else {
+                "Translate selection"
+            },
+        ),
+        (
+            Item::Screenshot,
+            if zh { "截图翻译" } else { "Screenshot OCR" },
+        ),
+        (Item::Settings, if zh { "设置…" } else { "Preferences…" }),
+        (
+            Item::Quit,
+            if zh {
+                "退出 Easydict"
+            } else {
+                "Quit Easydict"
+            },
+        ),
+    ]
+}
+
+const ICON: &[u8] = include_bytes!(
+    "../../../Easydict/App/Assets.xcassets/menu-icon/rounded_menu_bar_icon.imageset/rounded.png"
+);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub struct Tray(Option<tray_icon::TrayIcon>);
+#[cfg(target_os = "linux")]
+pub struct Tray(bool);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Tray {
+    pub fn install(zh: bool) -> Self {
+        use tray_icon::{
+            Icon, TrayIconBuilder,
+            menu::{Menu, MenuEvent, MenuItem},
+        };
+        let build = || -> Option<tray_icon::TrayIcon> {
+            let menu = Menu::new();
+            let (tx, rx) = async_channel::bounded(16);
+            let mut actions = Vec::new();
+            for (action, label) in items(zh) {
+                let item = MenuItem::new(label, true, None);
+                menu.append(&item).ok()?;
+                actions.push((item.id().clone(), action));
+            }
+            let rgba = image::load_from_memory(ICON)
+                .ok()?
+                .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+                .to_rgba8();
+            let icon = Icon::from_rgba(rgba.into_raw(), 32, 32).ok()?;
+            let tray = TrayIconBuilder::new()
+                .with_icon(icon)
+                .with_tooltip("Easydict")
+                .with_menu(Box::new(menu))
+                .build()
+                .ok()?;
+            let _ = TRAY_EVENTS.set(rx);
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
+                if let Some((_, action)) = actions.iter().find(|(id, _)| *id == event.id) {
+                    let _ = tx.try_send(*action);
+                }
+            })));
+            Some(tray)
+        };
+        Self(build())
+    }
+    pub fn active(&self) -> bool {
+        self.0.is_some()
+    }
+    pub fn events(&self) -> Subscription<Message> {
+        if !self.active() {
+            return Subscription::none();
+        }
+        Subscription::run(|| TRAY_EVENTS.get().expect("tray was installed").clone())
+            .map(Item::message)
+    }
+}
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static TRAY_EVENTS: OnceLock<async_channel::Receiver<Item>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use iced::futures::SinkExt;
+    use ksni::TrayMethods;
+
+    struct Indicator {
+        send: async_channel::Sender<Message>,
+        zh: bool,
+    }
+
+    impl ksni::Tray for Indicator {
+        fn id(&self) -> String {
+            "org.easydict.Easydict".into()
+        }
+        fn title(&self) -> String {
+            "Easydict".into()
+        }
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            static ICON_DATA: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
+            ICON_DATA
+                .get_or_init(|| {
+                    let Ok(image) = image::load_from_memory(ICON) else {
+                        return Vec::new();
+                    };
+                    let mut data = image
+                        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+                        .to_rgba8()
+                        .into_raw();
+                    for px in data.as_chunks_mut::<4>().0 {
+                        px.rotate_right(1);
+                    }
+                    vec![ksni::Icon {
+                        width: 32,
+                        height: 32,
+                        data,
+                    }]
+                })
+                .clone()
+        }
+        fn activate(&mut self, _x: i32, _y: i32) {
+            let _ = self.send.try_send(Message::Show);
+        }
+        fn watcher_online(&self) {
+            let _ = self.send.try_send(Message::TrayActive(true));
+        }
+        fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
+            let _ = self.send.try_send(Message::TrayActive(false));
+            true
+        }
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            items(self.zh)
+                .into_iter()
+                .map(|(action, label)| {
+                    ksni::menu::StandardItem {
+                        label: label.into(),
+                        activate: Box::new(move |tray: &mut Self| {
+                            let _ = tray.send.try_send(action.message());
+                        }),
+                        ..Default::default()
+                    }
+                    .into()
+                })
+                .collect()
+        }
+    }
+    impl Tray {
+        pub fn install(zh: bool) -> Self {
+            Self(zh)
+        }
+        pub fn active(&self) -> bool {
+            false
+        }
+        pub fn events(&self) -> Subscription<Message> {
+            Subscription::run_with(self.0, |zh| {
+                let zh = *zh;
+                iced::stream::channel(8, async move |mut out| {
+                    let (send, recv) = async_channel::bounded(16);
+                    let Ok(_handle) = (Indicator { send, zh }).spawn().await else {
+                        return;
+                    };
+                    while let Ok(message) = recv.recv().await {
+                        if out.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+            })
+        }
+    }
+}

@@ -1,0 +1,58 @@
+//! Run the Easydict API independently of the desktop window.
+use easydict_server::{ServerConfig, serve};
+use easydict_services::Provider;
+use std::{env, net::Ipv4Addr, path::PathBuf};
+use tokio::net::TcpListener;
+
+const HELP: &str = "Usage: easydict-server [--port PORT] [--dictionary FILE.mdx]...\n\
+    Optional OpenAI-compatible stream: --openai-url URL --model NAME [--key-env VARIABLE]\n\
+    Listens on 127.0.0.1 only. The default port is 8080. Press Ctrl-C to stop.";
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = ServerConfig::default();
+    config.providers.insert("Google".into(), Provider::Google);
+    config.providers.insert("Youdao".into(), Provider::Youdao);
+    let mut port = 8080;
+    let (mut endpoint, mut model, mut key_var) = (None, None, None);
+    let mut args = env::args().skip(1);
+    while let Some(flag) = args.next() {
+        if matches!(flag.as_str(), "--help" | "-h") {
+            println!("{HELP}");
+            return Ok(());
+        }
+        let value = args
+            .next()
+            .ok_or_else(|| format!("Missing value for {flag}\n{HELP}"))?;
+        match flag.as_str() {
+            "--port" => port = value.parse::<u16>()?,
+            "--dictionary" => config.dictionaries.push(PathBuf::from(value)),
+            "--openai-url" => endpoint = Some(value),
+            "--model" => model = Some(value),
+            "--key-env" => key_var = Some(value),
+            _ => return Err(format!("Unknown option {flag}\n{HELP}").into()),
+        }
+    }
+    if endpoint.is_some() || model.is_some() || key_var.is_some() {
+        let key = key_var.map(env::var).transpose()?.unwrap_or_default();
+        let provider = Provider::OpenAi {
+            endpoint: endpoint.ok_or("--openai-url is required with --model")?,
+            model: model.ok_or("--model is required with --openai-url")?,
+            api_key: key,
+        };
+        config
+            .providers
+            .insert("OpenAI".to_owned(), provider.clone());
+        config.providers.insert("CustomOpenAI".to_owned(), provider);
+    }
+    for file in &config.dictionaries {
+        easydict_mdict::Dictionary::open(file)?;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    println!("Easydict HTTP server at http://{}", listener.local_addr()?);
+    serve(listener, config, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    Ok(())
+}

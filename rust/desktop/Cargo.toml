@@ -1,0 +1,49 @@
+[package]
+name = "easydict-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+csv = "1"
+iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "tokio", "x11", "wayland", "advanced-shaping", "image-without-codecs"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+tokio = { version = "1", features = ["rt"] }
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+easydict-services = { path = "../services" }
+easydict-platform = { path = "../platform" }
+easydict-mdict = { path = "../mdict" }
+sys-locale = "0.3"
+tempfile = "3"
+html2text = "0.16"
+global-hotkey = "0.7"
+async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+easydict-server = { path = "../server" }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+ksni = "0.3"
+x11rb = "0.13"
+
+[dependencies.getrandom]
+version = "0.4"
+[dependencies.hmac]
+version = "0.12"
+[dependencies.sha2]
+version = "0.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString", "objc2-core-services"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }

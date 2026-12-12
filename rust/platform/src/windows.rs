@@ -1,0 +1,110 @@
+use std::path::Path;
+use windows::{
+    Globalization::Language,
+    Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat},
+    Media::Ocr::OcrEngine,
+    Storage::{FileAccessMode, StorageFile},
+    Win32::{
+        Foundation::RPC_E_CHANGED_MODE,
+        Globalization::LocaleNameToLCID,
+        Media::Speech::{ISpeechVoice, SVSFIsNotXML, SpVoice},
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        },
+        UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+        },
+    },
+    core::{BSTR, HSTRING},
+};
+
+#[path = "windows_capture.rs"]
+mod region;
+pub(crate) use region::capture;
+
+// Balance only successful initializations; a caller-owned STA is already initialized.
+fn with_runtime<T>(op: impl FnOnce() -> windows::core::Result<T>) -> Result<T, String> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: this guard is constructed only after RoInitialize succeeded on this thread.
+            unsafe { RoUninitialize() }
+        }
+    }
+    // SAFETY: initialization and cleanup happen synchronously on the calling thread.
+    let _apartment = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => Some(Apartment),
+        Err(e) if e.code() == RPC_E_CHANGED_MODE => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    op().map_err(|e| e.to_string())
+}
+
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
+    native_recognize(path, language).or_else(|native_error| {
+        super::tesseract::recognize(path, language).map_err(|fallback_error| {
+            format!("Windows OCR: {native_error}. Tesseract OCR: {fallback_error}")
+        })
+    })
+}
+
+fn native_recognize(path: &Path, language: &str) -> Result<String, String> {
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    with_runtime(|| {
+        let file =
+            StorageFile::GetFileFromPathAsync(&HSTRING::from(absolute.as_os_str()))?.join()?;
+        let stream = file.OpenAsync(FileAccessMode::Read)?.join()?;
+        let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+        let bitmap = decoder
+            .GetSoftwareBitmapConvertedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Premultiplied,
+            )?
+            .join()?;
+        let engine = if language == "auto" || language.is_empty() {
+            OcrEngine::TryCreateFromUserProfileLanguages()?
+        } else {
+            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(language))?)?
+        };
+        let lines = engine.RecognizeAsync(&bitmap)?.join()?.Lines()?;
+        let text: windows::core::Result<Vec<_>> = (0..lines.Size()?)
+            .map(|i| Ok(lines.GetAt(i)?.Text()?.to_string()))
+            .collect();
+        Ok(text?.join("\n"))
+    })
+}
+pub(crate) fn speak(text: &str, language: &str) -> Result<(), String> {
+    with_runtime(|| {
+        // SAFETY: the apartment is initialized; strings and interfaces are live for each call.
+        unsafe {
+            let speaker: ISpeechVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+            if !language.is_empty() && language != "auto" {
+                let locale = LocaleNameToLCID(&HSTRING::from(language), 0);
+                let attr = BSTR::from(format!("Language={:x}", locale & 0xffff));
+                let voices = speaker.GetVoices(&attr, &BSTR::new())?;
+                speaker.putref_Voice(&voices.Item(0)?)?;
+            }
+            speaker.Speak(&BSTR::from(text), SVSFIsNotXML)?;
+            Ok(())
+        }
+    })
+}
+
+pub(crate) fn selection() -> Result<String, String> {
+    with_runtime(|| {
+        // SAFETY: UI Automation objects stay in their calling apartment.
+        unsafe {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let focused = automation.GetFocusedElement()?;
+            let pattern: IUIAutomationTextPattern =
+                focused.GetCurrentPatternAs(UIA_TextPatternId)?;
+            let ranges = pattern.GetSelection()?;
+            let strings: windows::core::Result<Vec<_>> = (0..ranges.Length()?)
+                .map(|i| Ok(ranges.GetElement(i)?.GetText(-1)?.to_string()))
+                .collect();
+            Ok(strings?.join("\n"))
+        }
+    })
+}

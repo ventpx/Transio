@@ -1,0 +1,29 @@
+use easydict_mdict::Dictionary;
+use std::path::Path;
+
+#[test]
+fn lookup_keeps_duplicates_and_follows_only_exact_link_targets() {
+    fn assert_thread_safe<T: Send + Sync>() {}
+    assert_thread_safe::<Dictionary>();
+
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/sample.mdx");
+    let dictionary = Dictionary::open(file).unwrap();
+    assert_eq!(dictionary.title(), Some("Easydict Test"));
+    for (word, expected) in [
+        ("book", Some("<p>书</p>")),
+        (" BOOKS ", Some("<p>书</p>\n<p>Volume</p>")),
+        ("orphan", Some("@@@LINK=boook")),
+        ("cycle", Some("@@@LINK=cycle")),
+        ("jogging", Some("to run")),
+        ("ctionar", Some("a reference work")),
+        ("语言", Some("language")),
+        ("", None),
+        ("unrelated word", None),
+    ] {
+        assert_eq!(
+            dictionary.lookup(word).unwrap().as_deref(),
+            expected,
+            "{word}"
+        );
+    }
+}

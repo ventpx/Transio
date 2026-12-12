@@ -1,0 +1,3 @@
+# The project root contains a Gemfile for developer tools and Swift/Objective-C app sources.
+# The desktop is a GUI; inventory its surfaces and Objective-C actions separately in MAP.md.
+lang = "swift"

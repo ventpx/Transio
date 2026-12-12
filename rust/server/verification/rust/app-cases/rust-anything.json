@@ -1,0 +1,26 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "forward",
+  "run": [
+    "python3",
+    "forward.py",
+    "{port}"
+  ],
+  "normalize": [
+    "key-order"
+  ],
+  "timeout_secs": 30,
+  "http": {},
+  "recorded": [
+    "bad-service",
+    "detect-en",
+    "detect-fr",
+    "detect-ja",
+    "detect-zh",
+    "greeting",
+    "missing-field",
+    "missing-route",
+    "stream-bad-service",
+    "stream-of-nonstream"
+  ]
+}
