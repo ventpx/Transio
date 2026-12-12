@@ -189,19 +189,33 @@ impl App {
                 );
             }
             #[cfg(target_os = "macos")]
-            Message::PrivacyPanel(screen) => {
-                let name = if screen {
-                    "Privacy_ScreenCapture"
-                } else {
-                    "Privacy_Accessibility"
+            Message::PrivacyPanel(panel) => {
+                use objc2_app_kit::NSWorkspace;
+                use objc2_foundation::{NSString, NSURL};
+                let (name, fallback) = match panel {
+                    PrivacyPanel::Accessibility => (
+                        "Privacy_Accessibility",
+                        self.label(
+                            "Open System Settings → Privacy & Security → Accessibility.",
+                            "请前往「系统设置 → 隐私与安全性 → 辅助功能」。",
+                        ),
+                    ),
+                    PrivacyPanel::ScreenRecording => (
+                        "Privacy_ScreenCapture",
+                        self.label(
+                            "Open System Settings → Privacy & Security → Screen Recording.",
+                            "请前往「系统设置 → 隐私与安全性 → 屏幕录制」。",
+                        ),
+                    ),
                 };
-                if let Err(error) = std::process::Command::new("/usr/bin/open")
-                    .arg(format!(
-                        "x-apple.systempreferences:com.apple.preference.security?{name}"
-                    ))
-                    .spawn()
+                let address = NSString::from_str(&format!(
+                    "x-apple.systempreferences:com.apple.preference.security?{name}"
+                ));
+                if !NSURL::URLWithString(&address)
+                    .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
                 {
-                    self.current.notice = Some(error.to_string());
+                    self.current.selection_error = None;
+                    self.current.notice = Some(fallback.into());
                 }
             }
             #[cfg(target_os = "macos")]

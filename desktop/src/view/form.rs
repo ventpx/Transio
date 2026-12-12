@@ -653,21 +653,27 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             {
                 let access = transio_platform::accessibility_allowed();
                 let screen = transio_platform::screen_recording_allowed();
-                let permission = |ok: bool, screen| {
+                let permission = |ok: bool, panel| {
                     subtle(
                         if ok {
                             l("Allowed", "已允许")
                         } else {
                             l("Open System Settings…", "打开系统设置…")
                         },
-                        Some(Message::PrivacyPanel(screen)),
+                        Some(Message::PrivacyPanel(panel)),
                     )
                 };
                 out = out.push(group(
                     l("Permissions", "系统权限"),
                     column![
-                        line(l("Accessibility", "辅助功能"), permission(access, false)),
-                        line(l("Screen Recording", "屏幕录制"), permission(screen, true))
+                        line(
+                            l("Accessibility", "辅助功能"),
+                            permission(access, crate::PrivacyPanel::Accessibility)
+                        ),
+                        line(
+                            l("Screen Recording", "屏幕录制"),
+                            permission(screen, crate::PrivacyPanel::ScreenRecording)
+                        )
                     ],
                 ))
             }

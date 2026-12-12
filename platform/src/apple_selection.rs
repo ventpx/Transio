@@ -1,5 +1,6 @@
 //! Read only the selected range via the macOS Accessibility API. Automatic polling
 //! never presses keys, changes the clipboard, prompts for permission or reads AXValue.
+use crate::SelectionError;
 use accessibility::{AXAttribute, AXUIElement};
 use accessibility_sys::{
     AXUIElementCopyParameterizedAttributeValue, AXUIElementGetPid, AXValueGetTypeID,
@@ -68,44 +69,44 @@ fn selected_range_text(element: &AXUIElement) -> Option<String> {
     }
 }
 
-fn focused_control(blocked: &[String]) -> Result<AXUIElement, String> {
+fn focused_control(blocked: &[String]) -> Result<AXUIElement, SelectionError> {
     let excluded = |id: Option<String>| {
         id.is_none_or(|id| blocked.iter().any(|s| s.eq_ignore_ascii_case(&id)))
     };
     if !blocked.is_empty() && excluded(super::frontmost_bundle_id()) {
-        return Err("Selection is disabled in this app.".into());
+        return Err(SelectionError::Blocked);
     }
     if !super::accessibility_allowed() {
-        return Err("Allow Accessibility access for Transio in System Settings.".into());
+        return Err(SelectionError::AccessibilityRequired);
     }
     let system = AXUIElement::system_wide();
     let focused = attribute(&system, kAXFocusedUIElementAttribute)
         .and_then(CFType::downcast_into::<AXUIElement>)
-        .ok_or("The system returned no focused control.")?;
+        .ok_or(SelectionError::NoSelection)?;
     if !blocked.is_empty() && excluded(owner(&focused)) {
-        return Err("Selection is disabled in this app.".into());
+        return Err(SelectionError::Blocked);
     }
     if attribute(&focused, kAXSubroleAttribute)
         .and_then(CFType::downcast_into::<CFString>)
         .is_some_and(|role| role == kAXSecureTextFieldSubrole)
     {
-        return Err("Cannot read a secure text field.".into());
+        return Err(SelectionError::SecureField);
     }
     Ok(focused)
 }
 
-pub(crate) fn selection(blocked: &[String]) -> Result<String, String> {
+pub(crate) fn selection(blocked: &[String]) -> Result<String, SelectionError> {
     let focused = focused_control(blocked)?;
     selected(&focused)
 }
 
-fn selected(focused: &AXUIElement) -> Result<String, String> {
+fn selected(focused: &AXUIElement) -> Result<String, SelectionError> {
     attribute(focused, kAXSelectedTextAttribute)
         .and_then(CFType::downcast_into::<CFString>)
         .map(|value| value.to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| selected_range_text(focused))
-        .ok_or_else(|| "The focused control does not provide selected text.".into())
+        .ok_or(SelectionError::NoSelection)
 }
 
 /// Called only by explicit replacement shortcuts. Keep the AX handle on one
@@ -114,25 +115,24 @@ fn selected(focused: &AXUIElement) -> Result<String, String> {
 pub fn replace_selection(
     blocked: &[String],
     transform: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<(), String> {
+) -> Result<(), SelectionError> {
     let original = focused_control(blocked)?;
     let field = AXAttribute::new(&CFString::from_static_string(kAXSelectedTextAttribute));
     let editable = |e: &AXUIElement| e.is_settable(&field).unwrap_or(false);
     let range = |e: &AXUIElement| {
-        attribute(e, kAXSelectedTextRangeAttribute)
-            .ok_or("The editor does not provide a selected range.")
+        attribute(e, kAXSelectedTextRangeAttribute).ok_or(SelectionError::NoSelection)
     };
     if !editable(&original) {
-        return Err("Cannot edit this selection.".into());
+        return Err(SelectionError::ReadOnly);
     }
     let before = range(&original)?;
     let text = selected(&original)?;
     if text.trim().is_empty() {
-        return Err("Select some text before replacing it.".into());
+        return Err(SelectionError::NoSelection);
     }
     let output = transform(&text)?;
     if output.trim().is_empty() {
-        return Err("Received an empty replacement.".into());
+        return Err(SelectionError::EmptyReplacement);
     }
     let current = focused_control(blocked)?;
     if original != current
@@ -140,9 +140,9 @@ pub fn replace_selection(
         || text != selected(&current)?
         || before != range(&current)?
     {
-        return Err("Selection changed. No text was replaced.".into());
+        return Err(SelectionError::SelectionChanged);
     }
     current
         .set_attribute(&field, CFString::new(&output).as_CFType())
-        .map_err(|e| e.to_string())
+        .map_err(|e| SelectionError::Other(e.to_string()))
 }

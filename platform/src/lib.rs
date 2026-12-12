@@ -160,14 +160,50 @@ pub fn capture_image(path: &Path) -> Result<(), String> {
     backend::capture(path)
 }
 
+/// Keep permission failures distinct from controls that do not expose a selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectionError {
+    AccessibilityRequired,
+    Blocked,
+    SecureField,
+    NoSelection,
+    ReadOnly,
+    EmptyReplacement,
+    SelectionChanged,
+    Other(String),
+}
+
+impl From<String> for SelectionError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for SelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AccessibilityRequired => {
+                "Allow Accessibility access for Transio in System Settings."
+            }
+            Self::Blocked => "Selection is disabled in this app.",
+            Self::SecureField => "Cannot read a secure text field.",
+            Self::NoSelection => "Select text in a source window first.",
+            Self::ReadOnly => "Cannot edit this selection.",
+            Self::EmptyReplacement => "Received an empty replacement.",
+            Self::SelectionChanged => "Selection changed. No text was replaced.",
+            Self::Other(message) => message,
+        })
+    }
+}
+
 /// Read the active selection provided by the desktop or the focused accessible element.
 pub fn selected_text() -> Result<String, String> {
-    selected_text_excluding(&[])
+    selected_text_excluding(&[]).map_err(|e| e.to_string())
 }
 
 /// Skip macOS applications on the automatic selection exclusion list. The actual
 /// owner of the focused control is checked before accessing any selected text.
-pub fn selected_text_excluding(blocked_bundle_ids: &[String]) -> Result<String, String> {
+pub fn selected_text_excluding(blocked_bundle_ids: &[String]) -> Result<String, SelectionError> {
     #[cfg(target_os = "macos")]
     let text = backend::selection(blocked_bundle_ids)?;
     #[cfg(not(target_os = "macos"))]
@@ -176,7 +212,7 @@ pub fn selected_text_excluding(blocked_bundle_ids: &[String]) -> Result<String, 
         backend::selection()?
     };
     if text.trim().is_empty() {
-        Err("Select text in a source window first.".into())
+        Err(SelectionError::NoSelection)
     } else {
         Ok(text)
     }

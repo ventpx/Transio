@@ -81,6 +81,7 @@ pub(super) struct Pane {
     pub growth: transio_platform::GrowthStage,
     pub query_size: iced::Size,
     pub notice: Option<String>,
+    pub selection_error: Option<SelectionError>,
     pub auto_copy: bool,
     pub empty_clipboard: bool,
     pub copied: Option<(std::time::Instant, Option<usize>)>,
@@ -109,6 +110,7 @@ impl Pane {
             growth: Default::default(),
             query_size: size,
             notice: None,
+            selection_error: None,
             auto_copy: false,
             empty_clipboard: false,
             copied: None,
@@ -130,6 +132,13 @@ impl Pane {
         if let Some((_, handle)) = self.detecting.take() {
             handle.abort();
             self.notice = None;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn refresh_accessibility(&mut self, allowed: impl FnOnce() -> bool) {
+        if self.selection_error == Some(SelectionError::AccessibilityRequired) && allowed() {
+            self.selection_error = None;
         }
     }
 
@@ -255,6 +264,10 @@ impl App {
                 return Task::none();
             }
             Message::Focus(id, focused) => {
+                #[cfg(target_os = "macos")]
+                if focused && let Some(pane) = self.pane_mut(id) {
+                    pane.refresh_accessibility(transio_platform::accessibility_allowed);
+                }
                 if !focused && let Some(pane) = self.pane_mut(id) {
                     pane.composing = false;
                     pane.actions_open = false;
@@ -488,6 +501,7 @@ impl App {
             self.current.editor = text_editor::Content::with_text(&text);
             self.current.editor_version += 1;
             self.current.notice = None;
+            self.current.selection_error = None;
             self.current.mode = Mode::Standard;
             if OptionKey::QuerySelection.enabled(p) {
                 return show.chain(Task::batch([copy, self.query()]));
@@ -540,7 +554,28 @@ fn selected_input(text: &str, p: &Preferences) -> String {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::TitleBar;
+    use super::*;
+
+    #[test]
+    fn returning_from_settings_only_clears_a_granted_permission() {
+        let mut pane = Pane::new(
+            window::Id::unique(),
+            WindowKind::Main,
+            &Preferences::default(),
+            iced::Size::new(360., 302.),
+        );
+        pane.selection_error = Some(SelectionError::AccessibilityRequired);
+        pane.refresh_accessibility(|| false);
+        assert_eq!(
+            pane.selection_error,
+            Some(SelectionError::AccessibilityRequired)
+        );
+        pane.refresh_accessibility(|| true);
+        assert!(pane.selection_error.is_none());
+        pane.selection_error = Some(SelectionError::NoSelection);
+        pane.refresh_accessibility(|| panic!("no permission check needed"));
+        assert_eq!(pane.selection_error, Some(SelectionError::NoSelection));
+    }
 
     #[test]
     fn title_controls_share_native_axis_and_clear_zoom_button() {

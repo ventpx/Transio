@@ -42,6 +42,7 @@ use iced::{
     window,
 };
 use settings::{Credentials, Preferences};
+use transio_platform::SelectionError;
 use transio_services::{LANGUAGES, PROFILES, Provider, ServiceError, Translation};
 
 fn main() -> iced::Result {
@@ -290,14 +291,23 @@ enum Section {
     Privacy,
     About,
 }
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy)]
+enum PrivacyPanel {
+    Accessibility,
+    ScreenRecording,
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     In(window::Id, Box<Message>),
     HideIfInactive(window::Id),
     Window(WindowKind, Option<String>),
     Present(Option<String>),
-    SelectionReady(WindowKind, Option<u64>, Result<String, String>),
-    SelectionError(u64, String),
+    SelectionReady(WindowKind, Option<u64>, Result<String, SelectionError>),
+    SelectionError(u64, SelectionError),
+    #[cfg(target_os = "macos")]
+    DismissSelectionError,
     Clipboard,
     Favorites,
     CaptureOnly,
@@ -305,7 +315,7 @@ enum Message {
     #[cfg(target_os = "macos")]
     Replace(bool),
     #[cfg(target_os = "macos")]
-    Replaced(Result<(), String>),
+    Replaced(Result<(), SelectionError>),
     #[cfg(target_os = "macos")]
     ReplacementModel(usize, String),
     ClipboardOcr,
@@ -371,7 +381,7 @@ enum Message {
     News(Result<String, String>),
     Project,
     #[cfg(target_os = "macos")]
-    PrivacyPanel(bool),
+    PrivacyPanel(PrivacyPanel),
 
     Focus(window::Id, bool),
     #[cfg(target_os = "macos")]
@@ -973,6 +983,7 @@ impl App {
         }
         self.cancel_queries();
         self.current.notice = None;
+        self.current.selection_error = None;
         let source = if self.current.source == "auto" {
             transio_services::detect_language(&input)
                 .unwrap_or("auto")
@@ -1266,9 +1277,12 @@ impl App {
                 } else {
                     Task::none()
                 };
-                self.current.notice = Some(e);
+                self.current.notice = None;
+                self.current.selection_error = Some(e);
                 return clear.chain(self.present(None));
             }
+            #[cfg(target_os = "macos")]
+            Message::DismissSelectionError => self.current.selection_error = None,
             Message::Present(value) => return self.present(value),
             Message::ToggleInput => {
                 self.current.show_input = !self.current.show_input;
@@ -1289,6 +1303,7 @@ impl App {
                 );
                 self.current.editor.perform(action);
                 if edited {
+                    self.current.selection_error = None;
                     self.current.copied = None;
                     self.current.empty_clipboard = false;
                     self.current.stop_detection();
@@ -1425,6 +1440,7 @@ impl App {
                 self.current.editor_version = self.current.editor_version.wrapping_add(1);
                 self.current.cards.clear();
                 self.current.notice = None;
+                self.current.selection_error = None;
                 self.current.request = None;
                 return window::resize(self.current.id, self.current.query_size)
                     .chain(operation::focus(self.current.input_id()));
@@ -1993,8 +2009,9 @@ impl App {
             #[cfg(target_os = "macos")]
             Message::Replaced(result) => {
                 self.replacing = false;
-                if let Err(error) = result {
-                    self.current.notice = Some(error);
+                self.current.selection_error = result.err();
+                if self.current.selection_error.is_some() {
+                    self.current.notice = None;
                     return self.activate();
                 }
             }

@@ -15,6 +15,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Fill, keyboard};
 use std::sync::LazyLock;
+use transio_platform::SelectionError;
 use transio_services::PROFILES;
 
 pub(super) const TITLE_HEIGHT: f32 = 38.;
@@ -178,6 +179,60 @@ pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
             .into();
     }
     space().into()
+}
+
+fn selection_notice<'a>(app: &App, error: &'a SelectionError) -> Ui<'a> {
+    let l = |en, zh| app.label(en, zh);
+    let message = match error {
+        SelectionError::AccessibilityRequired => l(
+            "To read selected text, turn on Transio in Accessibility settings.",
+            "要读取所选文字，请在「辅助功能」中开启 Transio。",
+        ),
+        SelectionError::Blocked => l(
+            "Selection is disabled in this app.",
+            "已在此应用中停用划词翻译。",
+        ),
+        SelectionError::SecureField => l(
+            "Transio can’t read text in a secure field.",
+            "无法读取安全输入框中的文字。",
+        ),
+        SelectionError::NoSelection => l(
+            "Select text in another app, then try again.",
+            "请先在其他应用中选中文字，再试一次。",
+        ),
+        SelectionError::ReadOnly => l("This selection is read-only.", "所选文字无法编辑。"),
+        SelectionError::EmptyReplacement => l(
+            "The result was empty. No text was replaced.",
+            "返回内容为空，未替换原文。",
+        ),
+        SelectionError::SelectionChanged => l(
+            "The selection changed. No text was replaced.",
+            "所选文字已更改，未替换原文。",
+        ),
+        SelectionError::Other(message) => message,
+    };
+    #[cfg(target_os = "macos")]
+    if *error == SelectionError::AccessibilityRequired {
+        let settings = button(
+            text(l("Open System Settings…", "打开系统设置…"))
+                .size(13)
+                .font(STRONG),
+        )
+        .style(theme::selected)
+        .padding([6, 11])
+        .on_press(Message::PrivacyPanel(crate::PrivacyPanel::Accessibility));
+        let actions = row![
+            space::horizontal(),
+            subtle(l("Not Now", "稍后"), Some(Message::DismissSelectionError)),
+            settings
+        ]
+        .align_y(Alignment::Center)
+        .spacing(6);
+        return section_card(column![reading_text(message, 13), actions].spacing(7))
+            .padding([10, 12])
+            .into();
+    }
+    reading_text(message, 13).style(theme::caption).into()
 }
 
 fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
@@ -389,6 +444,9 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     if let Some(notice) = &pane.notice {
         content = content.push(text(notice).size(13).wrapping(text::Wrapping::WordOrGlyph));
     }
+    if let Some(error) = &pane.selection_error {
+        content = content.push(selection_notice(app, error));
+    }
     if pane.cards.is_empty() && pane.detecting.is_none() {
         let services = App::services_for(&app.preferences, pane.kind);
         let mut summary = row![].spacing(7).align_y(Alignment::Center);
@@ -410,7 +468,12 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
                 .style(theme::quiet)
                 .on_press(Message::ManageServices),
         ));
-        if pane.show_input && !typed && !pane.empty_clipboard && pane.notice.is_none() {
+        if pane.show_input
+            && !typed
+            && !pane.empty_clipboard
+            && pane.notice.is_none()
+            && pane.selection_error.is_none()
+        {
             content = content.push(
                 text(l(
                     "Enter to query  ·  Shift + Enter for a new line",
