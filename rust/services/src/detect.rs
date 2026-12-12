@@ -38,6 +38,13 @@ pub fn detect_language(text: &str) -> Option<&'static str> {
             "zh-CN"
         });
     }
+    #[cfg(target_os = "macos")]
+    if sample.split_whitespace().take(3).count() > 2
+        && let Some(code) = easydict_platform::apple_language(sample)
+        && crate::languages::language_name(code).is_some()
+    {
+        return Some(code);
+    }
     let info = whatlang::detect(sample);
     let short_ascii = sample.is_ascii() && sample.split_whitespace().count() <= 2;
     if short_ascii && !info.as_ref().is_some_and(whatlang::Info::is_reliable) {

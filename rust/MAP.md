@@ -1,35 +1,40 @@
 # Easydict 桌面迁移验收表
 
-参考版本为 Git `26769069`。目标是三端独立 Rust 桌面应用，界面默认 CPU 绘制。原版使用 Swift 和 Objective-C，不能按单一语言扫描行数推算应用完成率。
+参考版本为 [tisfeng/Easydict 26769069](https://github.com/tisfeng/Easydict/tree/26769069d631e93e16e55145f4f6dc96a4149404)。桌面和本地服务均由 Rust 独立构建。原版 Swift 和 Objective-C 工程用于复核。以下记录截至 2026-12-12。
 
 ## 用户路径
 
-| 路径 | 当前实现与验证 | 仍需验收 |
+| 路径 | 已实现和已验证 | 待处理或待验收 |
 | --- | --- | --- |
-| 查询窗口、语言、并发结果与取消 | iced + tiny-skia。macOS 中文深色和 Ubuntu X11 英文浅色实际键盘查询。支持置顶、语言交换和逐块显示 | 主窗口之外的设置页、迷你窗口、各缩放和输入法、Windows 桌面 |
-| 本地词典 | MDX 词形和重定向、启停、排序、MDD 插图与内部链接、macOS 系统词典 | 商业大型词典、MDD 音频和词典特定 HTML/CSS |
-| 在线翻译 | Google、有道、Ollama、自定义 OpenAI、DeepL 和 [其他服务](services/src/catalog.rs)。有道词条实测可用，Google 测试中出现 HTTP 429 | 原版有道网页翻译与词条合并、未覆盖的 CLI 服务、付费接口实测 |
-| 本地翻译 | Ollama 卡片标明模型，macOS 支持快捷指令 | 本地模型端到端、macOS Translation.framework 和离线语言包 |
-| 截图、图片 OCR 与朗读 | macOS Vision 和 Ubuntu Tesseract 均识别测试图。WinRT OCR 带 Tesseract 回退。各端有选区截图和系统语音接口 | 分栏、诗词、竖排合并、多屏缩放和系统权限 |
-| 划词与系统入口 | X11 选区图标、焦点保持与点击查询通过。macOS 在运行中打开 URL，macOS/Linux 冷启动与二次进程转发通过 | Windows 桌面、macOS 划词权限、Wayland 合成器、托盘兼容性 |
-| 设置、历史、收藏、生词本、Anki | 独立数据目录，历史和收藏兼容原版 CSV 列，JSONL 生词本。Linux 点击 Anki 后，本地测试接收端验证了 v6 请求 | 原版偏好和数据自动迁移、真实 Anki 客户端、完整字段预览与设置布局 |
-| 本地 HTTP | 原版 Vapor 十条请求回放通过。另有本机词典、语言识别、翻译、OCR 和测试上游 SSE 验证 | 真实 LLM SSE、句子分析模式、具名系统词典 |
-| 安装、更新与发布 | macOS ARM64、Windows x64、Linux x64 和 ARM64 开发包。三系统原生 CI 定义 | Windows 原生运行、自动更新、发行签名和安装卸载验收 |
+| 查询与设置 | iced、tiny-skia、softbuffer。macOS 打包版打开主窗口、迷你窗口、固定窗口和八个设置页。独立编辑、分窗口服务顺序、取消、置顶、失焦隐藏、增长和主题切换 | 每一页与原版的像素对照、输入法组合文字、多屏和各种缩放 |
+| 本地词典 | MDX 词形与重定向、MDD 图片、音频、锚点和内部链接，部分 HTML 与样式。macOS 可选具名系统词典，测试缺失词典不会错误回退 | 不执行词典 JavaScript。复杂样式、商业词库及全部音频格式仍需逐个核对 |
+| 在线翻译 | Google、有道网页翻译与词典实测通过。[服务目录](services/src/catalog.rs) 支持额外 API 和命令行模型，CLI 消息及提示词有独立对照 | DeepL 网页返回 HTTP 429。需凭据的服务、已登录 CLI 和全部错误路径未逐一实测 |
+| 本地翻译 | 本地 Ollama 真实文本模型完成桌面查询和 HTTP 流式响应。卡片标出实际模型或词典 | 本机没有安装原版翻译快捷指令。尚未在 Rust 直接调用 Translation.framework 或验证离线语言包 |
+| 截图与 OCR | macOS Vision 实测英文、中文竖排。布局与清理对照通过。支持图片、剪贴板、截图、静默复制、二维码、列与行合并。Linux 用 Tesseract，Windows 用 WinRT 或 Tesseract | 有道匿名 OCR 返回 401。智云图片服务和视觉模型需有效凭据或模型。原版独立 OCR 预览交互未完整复现 |
+| 划词及替换 | macOS 辅助功能读取测试窗口的两次选区变化。独立测试编辑器中写入选区成功，选区中途改变会取消写入。支持排除应用、托盘、快捷键和链接 | 替换限支持写入的 macOS 选区，不模拟粘贴，全局快捷键到真实模型再写回的完整路径待验。其他应用和 Wayland 合成器须在目标环境验收 |
+| 数据与集成 | 独立配置目录。隔离的二进制 plist 偏好和收藏导入实测通过。支持 CSV、JSONL、Anki 模板与预览。临时 Anki 客户端实测字段读取、制卡与重复拒绝 | 未触碰现用资料库。旧配置按允许清单导入。不可从 plist 迁入密钥和服务地址 |
+| 本地 HTTP | 原版 Vapor 十条请求回放通过。具名 Apple 词典和 Ollama SSE 另有实测，支持句子分析等模式 | 全路由、失败分支、生产负载及全部上游待验 |
+| 系统与打包 | macOS ARM64 开发包签名及启动通过。Windows x64、Linux x64 交叉编译和三端 Clippy 通过。可手动检查新版本，支持 macOS 登录启动 | 这版尚未在 Windows/Linux 原生桌面复验。发行签名、公证、自动安装更新和真实安装卸载未完成 |
 
 ## Rust Anything
 
-以原应用源码和可重复请求为对照，当前四个独立行为 gate 均通过。下表按各自范围计数。验证脚本见 [运行说明](README.md)。
+下表各组按独立的输入和比较范围计数。前九组共 6,615 个录制用例，均通过精确比较。另有两组应用回放。复查步骤见 [运行说明](README.md)。
 
-| 对照范围 | 结果 |
+| 对照范围 | 匹配数 |
 | --- | --- |
-| Swift MDict 摘要、词形、查询和 MDD 资源 | 934 / 934 |
-| Swift 流式查询窗口的增长阶段和高度 | 919 / 919 |
-| Swift OCR 文本清理，含网址、小数、混合标点 | 407 / 407 |
-| Swift Anki 字段替换与 HTML 转义 | 364 / 364 |
-| 4 个服务的语言标签，按输入语言比较 | 54 / 54 |
-| 原版中文 HTTP 录制的状态码、响应头与内容 | 10 / 10 |
+| MDict 摘要、词形、查询和 MDD 资源 | 948 / 948 |
+| 流式查询窗口的增长阶段和高度 | 919 / 919 |
+| OCR 文本清理，含网址、小数、混合标点 | 407 / 407 |
+| OCR 几何、行列和诗词判定 | 1,117 / 1,117 |
+| Apple 语言标签与识别语言顺序 | 1,024 / 1,024 |
+| 窗口和翻译服务配置键 | 560 / 560 |
+| Anki 字段替换与 HTML 转义 | 364 / 364 |
+| CLI 消息和线程隔离 | 837 / 837 |
+| 聊天与视觉提示词 | 439 / 439 |
+| 四个服务的语言标签回放 | 54 / 54 |
+| 原版中文 HTTP 的状态码、响应头与内容 | 10 / 10 |
 
-根目录的 `rust-anything obligations . --check` 仍报告 38 个阻塞项。其中 32 个条目未在工具的整应用清单中关联录制（含 7 个用于录制的 Swift 适配器导出），另有 6 个类别待人工确认。单独脚本在临时目录中构建与回放，未对整应用清单作豁免。工具自动扫描覆盖 Swift 的部分导出，未统计完整 Objective-C 与窗口行为。
+在包含原版工程的迁移工作树运行 `rust-anything obligations . --check` 仍有 **38 个阻塞项**。27 个顶层导出（含 7 个验证适配器导出）与 5 个错误路径尚未在根清单关联录制，另外 6 个类别需要人工确认。临时目录中运行的独立检查不会自动更新根清单。没有添加豁免、人工绑定或完成声明。Swift 扫描不能枚举全部方法、Objective-C 入口或 GUI 交互。5.3.1 的默认 `map` 在这个混合工程中没有列出可迁移单元，所以保留下方显式 Swift 扫描结果。以上用例数不能换算成完成百分比。
 
 ## Swift 单元清单
 
@@ -37,9 +42,9 @@
 
 | 参考单元 | 工具评估 | 整单元验收 |
 | --- | --- | --- |
-| `Feature/ActionManager/` | keep | 待验 |
-| `Feature/AnkiConnect/` | caution | 模板已对照，真实制卡待验 |
-| `Feature/Configuration/` | caution | 待验 |
+| `Feature/ActionManager/` | keep | 原选区写入与变更取消已验，真实模型全流程待验 |
+| `Feature/AnkiConnect/` | caution | 模板、预览和真实 AnkiConnect 制卡已验 |
+| `Feature/Configuration/` | caution | 键名和隔离样例导入已验 |
 | `Feature/DefaultAPIKeys/` | ready | 待验 |
 | `Feature/HTTPServer/QueryService+Extension/` | caution | 待验 |
 | `Feature/HTTPServer/Vapor/` | blocked | 十条 HTTP 录制已回放，完整路由行为待验 |
@@ -56,8 +61,8 @@
 | `Service/Ali/` | keep | 待验 |
 | `Service/Antigravity/` | caution | 待验 |
 | `Service/Apple/` | keep | 待验 |
-| `Service/Apple/AppleLanguageDetector/` | caution | 待验 |
-| `Service/Apple/AppleOCREngine/` | keep | 文本清理已对照，版面分析待验 |
+| `Service/Apple/AppleLanguageDetector/` | caution | 英文和法文样本已验 |
+| `Service/Apple/AppleOCREngine/` | keep | 清理、布局规则、竖排样例已验，完整预览待验 |
 | `Service/Apple/AppleOCREngine/Model/` | caution | 待验 |
 | `Service/Apple/AppleOCREngine/View/` | keep | 待验 |
 | `Service/Apple/AppleOCREngine/ViewModel/` | ready | 待验 |
@@ -71,18 +76,18 @@
 | `Service/ClaudeCode/` | caution | 待验 |
 | `Service/Codex/` | caution | 待验 |
 | `Service/CustomOpenAI/` | ready | 待验 |
-| `Service/DeepL/` | keep | 待验 |
+| `Service/DeepL/` | keep | 网页限流，付费服务未实测 |
 | `Service/DeepSeek/` | ready | 待验 |
-| `Service/Dictionary/AppleDictionary/` | keep | 待验 |
+| `Service/Dictionary/AppleDictionary/` | keep | 具名查询和空结果已验 |
 | `Service/Dictionary/DictionaryRendering/` | keep | 待验 |
 | `Service/Dictionary/MDict/` | keep | MDict 的选定行为已通过 gate，其他路径待验 |
 | `Service/Dictionary/MDict/MDictReader/` | caution | MDict 的选定行为已通过 gate，其他路径待验 |
 | `Service/Doubao/` | keep | 待验 |
 | `Service/Gemini/` | ready | 待验 |
 | `Service/GitHubCopilot/` | caution | 待验 |
-| `Service/Google/` | caution | 待验 |
+| `Service/Google/` | caution | 实时样例通过 |
 | `Service/Groq/` | keep | 待验 |
-| `Service/LLMCLI/` | caution | 待验 |
+| `Service/LLMCLI/` | caution | 消息与隔离已对照，真实账户待验 |
 | `Service/MiniMax/` | ready | 待验 |
 | `Service/Model/` | keep | 待验 |
 | `Service/Model/Storage/` | caution | 待验 |
@@ -143,9 +148,9 @@
 | `View/` | keep | 待验 |
 | `View/AcknowListView/` | keep | 待验 |
 | `View/MenuView/` | keep | 待验 |
-| `View/SettingView/` | keep | 待验 |
+| `View/SettingView/` | keep | 八个设置页已打开，完整视觉与交互对照待验 |
 | `View/SettingView/Tabs/Model/` | ready | 待验 |
 | `View/SettingView/Tabs/ServiceConfigurationView/` | keep | 待验 |
 | `View/SettingView/Tabs/TabView/` | keep | 待验 |
 | `View/SettingView/Tabs/View/` | keep | 待验 |
-| `View/Window/` | keep | 待验 |
+| `View/Window/` | keep | 主、迷你与固定窗口已打开，多屏和缩放待验 |

@@ -1,41 +1,63 @@
+use crate::{apple_tags, ocr_geometry::Line};
 use objc2::{AnyThread, rc::autoreleasepool};
-use objc2_foundation::{NSArray, NSDictionary, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSLocale, NSURL};
 use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest};
 use std::{path::Path, process::Command};
 
-pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
-    let language = match language {
-        "zh-CN" | "zh-SG" => "zh-Hans",
-        "zh-TW" | "zh-HK" => "zh-Hant",
-        "iw" => "he",
-        other => other,
-    };
+fn picker_tag(tag: &str) -> &str {
+    if tag.starts_with("zh-Hant") || matches!(tag, "zh-TW" | "zh-HK") {
+        return "zh-TW";
+    }
+    if tag.starts_with("zh-Hans") || matches!(tag, "zh" | "zh-CN" | "zh-SG") {
+        return "zh-CN";
+    }
+    match tag {
+        "pt-BR" => "pt",
+        "pt-PT" => tag,
+        "he" => "iw",
+        _ => tag.split('-').next().unwrap_or(tag),
+    }
+}
+
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
+    let language = picker_tag(language);
     let url = NSURL::from_file_path(path).ok_or("Cannot make a file URL for this image.")?;
     autoreleasepool(|_| {
         // SAFETY: The request and handler are created, performed and read synchronously on this
         // thread. The NSArray owns its single request for the lifetime of performRequests.
         unsafe {
             let request = VNRecognizeTextRequest::new();
-            if language.is_empty() || language == "auto" {
-                request.setAutomaticallyDetectsLanguage(true);
-            } else {
-                let available = request
-                    .supportedRecognitionLanguagesAndReturnError()
-                    .map_err(|e| e.to_string())?;
-                let preferred = available
+            request.setUsesLanguageCorrection(true);
+            let available = request
+                .supportedRecognitionLanguagesAndReturnError()
+                .map_err(|e| e.to_string())?;
+            let preferences = NSLocale::preferredLanguages()
+                .iter()
+                .map(|s| picker_tag(&s.to_string()).to_owned())
+                .collect::<Vec<_>>();
+            // Preserve the original multilingual ordering. Retain only supported
+            // identifiers and send duplicate Chinese variants to Vision once.
+            let ordered = apple_tags::vision(language, &preferences, true);
+            let mut identifiers = Vec::new();
+            for tag in ordered {
+                if let Some(supported) = available
                     .iter()
-                    .find(|s| s.to_string().eq_ignore_ascii_case(language))
-                    .or_else(|| {
-                        available.iter().find(|s| {
-                            !language.starts_with("zh-")
-                                && s.to_string().split('-').next() == language.split('-').next()
-                        })
-                    })
-                    .ok_or_else(|| {
-                        format!("Vision does not support the requested language: {language}")
-                    })?;
-                request.setRecognitionLanguages(&NSArray::from_slice(&[&*preferred]));
+                    .find(|s| s.to_string().eq_ignore_ascii_case(tag))
+                    && !identifiers.contains(&supported)
+                {
+                    identifiers.push(supported);
+                }
             }
+            let valid = identifiers.iter().any(|s| {
+                let tag = s.to_string();
+                picker_tag(&tag) == language
+                    || (language == "lzh" && tag == "zh-Hans")
+                    || (language == "pt-PT" && tag == "pt-BR")
+            });
+            if !identifiers.is_empty() {
+                request.setRecognitionLanguages(&NSArray::from_retained_slice(&identifiers));
+            }
+            request.setAutomaticallyDetectsLanguage(!valid);
             let handler = VNImageRequestHandler::initWithURL_options(
                 VNImageRequestHandler::alloc(),
                 &url,
@@ -50,45 +72,83 @@ pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
             if let Some(observations) = request.results() {
                 for observation in observations.iter() {
                     if let Some(candidate) = observation.topCandidates(1).firstObject() {
-                        lines.push(candidate.string().to_string());
+                        let rect = observation.boundingBox();
+                        lines.push(Line {
+                            text: candidate.string().to_string(),
+                            x: rect.origin.x,
+                            y: rect.origin.y,
+                            width: rect.size.width,
+                            height: rect.size.height,
+                        });
                     }
                 }
             }
-            Ok(lines.join("\n"))
+            Ok(lines)
         }
     })
 }
 
-pub(crate) fn speak(text: &str, language: &str) -> Result<(), String> {
-    let mut cmd = Command::new("/usr/bin/say");
-    if !language.is_empty() && language != "auto" {
-        let list = Command::new("/usr/bin/say")
-            .args(["-v", "?"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let list = String::from_utf8_lossy(&list.stdout);
-        let voices: Vec<_> = list
-            .lines()
-            .filter_map(|line| {
-                let entry = line.split('#').next()?.trim();
-                let (name, locale) = entry.rsplit_once(char::is_whitespace)?;
-                Some((name.trim(), locale.replace('_', "-")))
-            })
-            .collect();
-        let lang = language.split('-').next().unwrap_or(language);
-        let voice = voices
-            .iter()
-            .find(|(_, tag)| tag.eq_ignore_ascii_case(language))
-            .or_else(|| {
-                voices
-                    .iter()
-                    .find(|(_, tag)| tag.split('-').next() == Some(lang))
-            })
-            .ok_or_else(|| format!("No speech voice is installed for {language}."))?;
-        cmd.args(["-v", voice.0]);
+/// List the voices installed for `say` as (display name, BCP 47 language tag).
+pub fn system_voices() -> Result<Vec<(String, String)>, String> {
+    let list = Command::new("/usr/bin/say")
+        .args(["-v", "?"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !list.status.success() {
+        return Err(String::from_utf8_lossy(&list.stderr).trim().to_owned());
     }
-    // With no text arguments, say reads UTF-8 input from stdin.
+    Ok(String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter_map(|line| {
+            let entry = line.split('#').next()?.trim();
+            let (name, locale) = entry.rsplit_once(char::is_whitespace)?;
+            Some((name.trim().to_owned(), locale.replace('_', "-")))
+        })
+        .collect())
+}
+
+/// Use a named installed voice. Always pipe text to avoid interpreting it as an option.
+pub fn speak_with_voice(text: &str, name: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Enter some text to read aloud.".into());
+    }
+    let (_, tag) = system_voices()?
+        .into_iter()
+        .find(|(voice, _)| voice == name)
+        .ok_or_else(|| format!("No system voice named {name} is installed."))?;
+    say(text, name, &tag)
+}
+
+fn say(text: &str, voice: &str, tag: &str) -> Result<(), String> {
+    let mut cmd = Command::new("/usr/bin/say");
+    cmd.args(["-v", voice]);
+    if tag.starts_with("en-") {
+        cmd.args(["-r", "150"]);
+    }
     super::run_with_text(&mut cmd, text)
+}
+
+pub(crate) fn speak(text: &str, language: &str) -> Result<(), String> {
+    if language.is_empty() || language == "auto" {
+        return super::run_with_text(&mut Command::new("/usr/bin/say"), text);
+    }
+    let (language, preferred) = match language {
+        "en" | "en-US" => ("en-US", "Samantha"),
+        "en-GB" => ("en-GB", "Daniel"),
+        "zh-CN" | "zh-Hans" => ("zh-CN", "Tingting"),
+        "zh-TW" | "zh-Hant" => ("zh-TW", "Meijia"),
+        "ja" => ("ja-JP", "Kyoko"),
+        "pt" => ("pt-BR", ""),
+        "iw" => ("he-IL", ""),
+        tag => (tag, ""),
+    };
+    let lang = language.split('-').next();
+    let (name, tag) = system_voices()?
+        .into_iter()
+        .filter(|(_, tag)| tag.split('-').next() == lang)
+        .min_by_key(|(name, tag)| (!tag.eq_ignore_ascii_case(language), name != preferred))
+        .ok_or_else(|| format!("No speech voice is installed for {language}."))?;
+    say(text, &name, &tag)
 }
 
 pub(crate) fn capture(path: &Path) -> Result<(), String> {
@@ -102,86 +162,32 @@ pub(crate) fn capture(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn selection() -> Result<String, String> {
-    use accessibility::{AXAttribute, AXUIElement};
-    use core_foundation::string::CFString;
-    let system = AXUIElement::system_wide();
-    let focused = system.attribute(&AXAttribute::new(&CFString::from_static_string("AXFocusedUIElement")))
-        .map_err(|e| format!("Cannot access the focused control. Allow Accessibility access for Easydict in System Settings. {e}"))?
-        .downcast_into::<AXUIElement>().ok_or("The system returned no focused control.")?;
-    let text = focused
-        .attribute(&AXAttribute::new(&CFString::from_static_string(
-            "AXSelectedText",
-        )))
-        .map_err(|e| format!("The focused control does not provide selected text: {e}"))?
-        .downcast_into::<CFString>()
-        .ok_or("The focused control did not return a text selection.")?;
-    Ok(text.to_string())
+pub(crate) use super::apple_selection::selection;
+
+/// Check macOS permissions without showing a prompt or changing the user's settings.
+pub fn accessibility_allowed() -> bool {
+    // SAFETY: This query takes no arguments and has no retained return value.
+    unsafe { accessibility_sys::AXIsProcessTrusted() }
 }
 
-/// Query the user's active macOS dictionaries using the public Dictionary Services API.
-pub fn system_definition(word: &str) -> Result<Option<String>, String> {
-    use core_foundation::{
-        base::{CFRange, TCFType},
-        string::{CFString, CFStringRef},
-    };
-    #[link(name = "CoreServices", kind = "framework")]
-    unsafe extern "C" {
-        fn DCSCopyTextDefinition(
-            dictionary: *const std::ffi::c_void,
-            text: CFStringRef,
-            range: CFRange,
-        ) -> CFStringRef;
-    }
-    let value = CFString::new(word.trim());
-    if value.char_len() == 0 {
-        return Ok(None);
-    }
-    // SAFETY: range is expressed in the NSString's UTF-16 units. Passing null selects the
-    // user's system dictionary set. A non-null Copy result is owned by this call.
-    let result = unsafe {
-        let raw = DCSCopyTextDefinition(
-            std::ptr::null(),
-            value.as_concrete_TypeRef(),
-            CFRange::init(0, value.char_len()),
-        );
-        if raw.is_null() {
-            return Ok(None);
-        }
-        CFString::wrap_under_create_rule(raw)
-    };
-    Ok(Some(result.to_string()))
+/// Check Screen Recording access without requesting it.
+pub fn screen_recording_allowed() -> bool {
+    core_graphics::access::ScreenCaptureAccess.preflight()
+}
+
+/// Source application identifier for the automatic selection exclusion list.
+pub fn frontmost_bundle_id() -> Option<String> {
+    autoreleasepool(|_| {
+        objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .frontmostApplication()?
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+    })
 }
 
 fn shortcut_locale(tag: &str) -> Result<&'static str, String> {
-    Ok(match tag {
-        "auto" => "auto",
-        "zh-Hans" | "zh-CN" | "zh" => "zh_CN",
-        "zh-Hant" | "zh-TW" => "zh_TW",
-        "en" => "en_US",
-        "ja" => "ja_JP",
-        "ko" => "ko_KR",
-        "fr" => "fr_FR",
-        "es" => "es_ES",
-        "pt" | "pt-PT" | "pt-BR" => "pt_BR",
-        "it" => "it_IT",
-        "de" => "de_DE",
-        "ru" => "ru_RU",
-        "ar" => "ar_AE",
-        "th" => "th_TH",
-        "pl" => "pl_PL",
-        "tr" => "tr_TR",
-        "id" => "id_ID",
-        "vi" => "vi_VN",
-        "nl" => "nl_NL",
-        "uk" => "uk_UA",
-        "hi" => "hi_IN",
-        _ => {
-            return Err(format!(
-                "The Easydict Apple Translation shortcut does not support {tag}."
-            ));
-        }
-    })
+    apple_tags::shortcut(picker_tag(tag))
+        .ok_or_else(|| format!("The Easydict Apple Translation shortcut does not support {tag}."))
 }
 
 /// Run the original Easydict shortcut, passing encoded text as data to the Shortcuts CLI.
@@ -197,18 +203,42 @@ pub fn apple_translate(text: &str, source: &str, target: &str) -> Result<String,
     let input = dir.path().join("query.txt");
     let output = dir.path().join("translation.txt");
     std::fs::write(&input, query).map_err(|e| e.to_string())?;
-    let result = Command::new("/usr/bin/shortcuts")
+    let errors = dir.path().join("shortcut-errors.txt");
+    let stderr = std::fs::File::create(&errors).map_err(|e| e.to_string())?;
+    let mut child = Command::new("/usr/bin/shortcuts")
         .args(["run", "Easydict-Translate-V1.2.0", "--input-path"])
         .arg(input)
         .arg("--output-path")
         .arg(&output)
         .args(["--output-type", "public.plain-text"])
-        .output()
+        .stderr(stderr)
+        .stdout(std::process::Stdio::null())
+        .spawn()
         .map_err(|e| e.to_string())?;
-    if !result.status.success() {
+    // Match AppleScriptTask's ten-second deadline. The command may otherwise
+    // wait indefinitely for an uninstalled shortcut or an interactive prompt.
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed().as_secs() < 10 => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(result.err().map_or_else(
+                    || "Apple Translation shortcut timed out.".to_owned(),
+                    |e| e.to_string(),
+                ));
+            }
+        }
+    };
+    if !status.success() {
+        let detail = std::fs::read_to_string(errors).map_err(|e| e.to_string())?;
         return Err(format!(
-            "Easydict-Translate-V1.2.0: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
+            "Easydict-Translate-V1.2.0 ({status}): {}",
+            detail.trim()
         ));
     }
     let translation = std::fs::read_to_string(output).map_err(|e| e.to_string())?;

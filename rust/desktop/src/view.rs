@@ -1,4 +1,6 @@
-use super::{App, Card, Message, Outcome, Section, Service};
+use super::{
+    App, Card, Message, Mode, OptionKey as O, Outcome, Pane, Section, Service, WindowKind,
+};
 use crate::keychain::{Action as KeyAction, Secret, Slot};
 use easydict_services::PROFILES;
 use iced::widget::{
@@ -211,6 +213,9 @@ fn subtle<'a>(label: &'a str, message: Option<Message>) -> Ui<'a> {
 
 fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
     if let text_editor::Status::Focused { .. } = event.status {
+        if let Some(msg) = crate::shortcuts::local(event.key.as_ref(), event.modifiers) {
+            return Some(text_editor::Binding::Custom(msg));
+        }
         match event.key.as_ref() {
             keyboard::Key::Named(keyboard::key::Named::Enter) if !event.modifiers.shift() => {
                 return Some(text_editor::Binding::Custom(Message::Submit));
@@ -218,13 +223,7 @@ fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Messa
             keyboard::Key::Named(keyboard::key::Named::Escape) => {
                 return Some(text_editor::Binding::Custom(Message::Escape));
             }
-            keyboard::Key::Character("t") if event.modifiers.command() => {
-                return Some(text_editor::Binding::Custom(Message::Swap));
-            }
-            keyboard::Key::Character(",") if event.modifiers.command() => {
-                return Some(text_editor::Binding::Custom(Message::OpenPreferences));
-            }
-            _ => {}
+            _ => (),
         }
     }
     text_editor::Binding::from_key_press(event)
@@ -232,29 +231,31 @@ fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Messa
 
 asset!(APP_ICON, "white-black-icon.appiconset/icon_32x32.png");
 pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
-    if id != app.main_window {
+    if app.settings_id == Some(id) && app.editing.is_some() {
+        return preferences(app);
+    }
+    if let Some(pane) = app.pane(id) {
+        return query(app, pane).map(move |msg| Message::In(id, Box::new(msg)));
+    }
+    if app.icon.as_ref().is_some_and(|i| i.0 == id) {
         return button(image(APP_ICON.clone()).width(28).height(28))
             .padding(2)
             .style(button::text)
             .on_press(Message::QuerySelection(id))
             .into();
     }
-    if app.editing.is_some() {
-        preferences(app)
-    } else {
-        query(app)
-    }
+    space().into()
 }
 
-fn query(app: &App) -> Ui<'_> {
+fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
-    let input = app.editor.text();
+    let input = pane.editor.text();
     let typed = !input.trim().is_empty();
-    let editor = text_editor(&app.editor)
-        .id("query")
+    let editor = text_editor(&pane.editor)
+        .id(pane.input_id())
         .size(15)
-        .padding([7, 9])
-        .height(73)
+        .padding([5, 5])
+        .height((73.0 + input.lines().count().saturating_sub(3) as f32 * 19.).min(174.))
         .placeholder(l(
             "`Enter` to query, `Shift + Enter` to newline",
             "输入内容，Enter 查询，Shift + Enter 换行",
@@ -264,6 +265,7 @@ fn query(app: &App) -> Ui<'_> {
         .style(|theme, status| {
             let mut s = text_editor::default(theme, status);
             s.border = Border::default();
+            s.placeholder = original_color(theme, 0x858585, 0xb2b2b2);
             s.background = Color::TRANSPARENT.into();
             s
         });
@@ -275,7 +277,7 @@ fn query(app: &App) -> Ui<'_> {
         tool(
             speak,
             l("Speak", "朗读"),
-            typed.then(|| Message::Speak(input.clone(), app.preferences.source.clone()))
+            typed.then(|| Message::Speak(input.clone(), pane.source.clone()))
         ),
         tool(
             copy,
@@ -285,9 +287,9 @@ fn query(app: &App) -> Ui<'_> {
     ]
     .spacing(2)
     .align_y(Alignment::Center);
-    if let Some(q) = &app.request
+    if let Some(q) = &pane.request
         && q.text == input.trim()
-        && app.preferences.source == "auto"
+        && pane.source == "auto"
     {
         let name = app
             .languages
@@ -316,34 +318,44 @@ fn query(app: &App) -> Ui<'_> {
     let source = app
         .source_languages
         .iter()
-        .find(|l| l.code == app.preferences.source)
+        .find(|l| l.code == pane.source)
         .copied();
     let target = app
         .target_languages
         .iter()
-        .find(|l| l.code == app.preferences.target)
+        .find(|l| l.code == pane.target)
         .copied();
     let languages = container(
         row![
             container(
-                pick_list(app.source_languages.as_slice(), source, Message::Source)
-                    .width(Fill)
-                    .text_size(12)
-                    .padding([3, 5])
-                    .style(language_menu)
+                row![
+                    text("▾").size(14),
+                    pick_list(app.source_languages.as_slice(), source, Message::Source)
+                        .handle(pick_list::Handle::None)
+                        .width(if app.preferences.chinese { 95 } else { 121 })
+                        .text_size(13)
+                        .padding([3, 5])
+                        .style(language_menu)
+                ]
+                .align_y(Alignment::Center)
             )
             .center_x(Fill),
             tool(
                 swap,
                 l("Swap languages", "交换翻译语言"),
-                (typed || app.preferences.source != "auto").then_some(Message::Swap)
+                (typed || pane.source != "auto").then_some(Message::Swap)
             ),
             container(
-                pick_list(app.target_languages.as_slice(), target, Message::Target)
-                    .width(Fill)
-                    .text_size(12)
-                    .padding([3, 5])
-                    .style(language_menu)
+                row![
+                    text("▾").size(14),
+                    pick_list(app.target_languages.as_slice(), target, Message::Target)
+                        .handle(pick_list::Handle::None)
+                        .width(if app.preferences.chinese { 95 } else { 121 })
+                        .text_size(13)
+                        .padding([3, 5])
+                        .style(language_menu)
+                ]
+                .align_y(Alignment::Center)
             )
             .center_x(Fill)
         ]
@@ -355,51 +367,88 @@ fn query(app: &App) -> Ui<'_> {
     let tools = row![
         space().width(if cfg!(target_os = "macos") { 68 } else { 0 }),
         tool(
-            if app.pinned { &PINNED } else { &PIN },
+            if pane.pinned { &PINNED } else { &PIN },
             l("Pin window", "窗口置顶"),
             Some(Message::Pin)
         ),
         space::horizontal(),
-        tool(
+        O::EudicLink.enabled(&app.preferences).then(|| tool(
             &EUDIC,
             l("Open in Eudic", "在欧路词典中打开"),
             Some(Message::Link(QuickLink::Eudic))
-        ),
+        )),
     ];
     #[cfg(target_os = "macos")]
-    let tools = tools.push(tool(
-        &ICON_APPLEDICTIONARY,
-        l("Open in Dictionary", "在系统词典中打开"),
-        Some(Message::Link(QuickLink::Dictionary)),
-    ));
+    let tools = tools.push(O::AppleLink.enabled(&app.preferences).then(|| {
+        tool(
+            &ICON_APPLEDICTIONARY,
+            l("Open in Dictionary", "在系统词典中打开"),
+            Some(Message::Link(QuickLink::Dictionary)),
+        )
+    }));
     let tools = tools
-        .push(tool(
-            &BROWSER,
-            l("Search in browser", "在浏览器中搜索"),
-            Some(Message::Link(QuickLink::Search)),
-        ))
-        .push(if app.actions_open {
-            Ui::from(
-                button(image(SETTINGS.clone()).width(15).height(15))
-                    .padding([3, 4])
-                    .style(button::text)
-                    .on_press(Message::Actions),
-            )
-        } else {
+        .push(O::GoogleLink.enabled(&app.preferences).then(|| {
             tool(
-                &SETTINGS,
-                l("Quick actions", "快捷操作"),
-                Some(Message::Actions),
+                &BROWSER,
+                l("Search in browser", "在浏览器中搜索"),
+                Some(Message::Link(QuickLink::Search)),
             )
-        })
+        }))
+        .push((pane.kind != WindowKind::Main).then(|| {
+            glyph(
+                if pane.show_input { "−" } else { "+" },
+                l("Toggle input", "显示或隐藏输入框"),
+                Some(Message::ToggleInput),
+            )
+        }))
+        .push(O::ActionLink.enabled(&app.preferences).then(|| {
+            if pane.actions_open {
+                Ui::from(
+                    button(image(SETTINGS.clone()).width(15).height(15))
+                        .padding([3, 4])
+                        .style(button::text)
+                        .on_press(Message::Actions),
+                )
+            } else {
+                tool(
+                    &SETTINGS,
+                    l("Quick actions", "快捷操作"),
+                    Some(Message::Actions),
+                )
+            }
+        }))
         .align_y(Alignment::Center)
         .spacing(5);
-    let mut content = column![box_view, languages].spacing(7).padding([4, 10]);
-    if let Some(notice) = &app.notice {
+    let mut content = column![].spacing(7).padding([5, 10]);
+    if pane.show_input {
+        content = content.push(box_view);
+    } else if let Some(q) = &pane.request {
+        content = content.push(
+            row![
+                text(&q.text).size(16).width(Fill),
+                tool(copy, l("Copy", "复制"), Some(Message::Copy(q.text.clone())))
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    if pane.show_languages {
+        content = content.push(languages);
+    }
+    if pane.mode != Mode::Standard {
+        content = content.push(row![
+            text(pane.mode.label(app)).size(12),
+            space::horizontal(),
+            subtle(
+                l("Translation", "返回翻译"),
+                Some(Message::SetMode(Mode::Standard))
+            )
+        ]);
+    }
+    if let Some(notice) = &pane.notice {
         content = content.push(text(notice).size(13));
     }
-    if app.cards.is_empty() {
-        for s in app.active_services() {
+    if pane.cards.is_empty() {
+        for s in App::services_for(&app.preferences, pane.kind) {
             let name = service_title(app, &s).to_owned();
             content = content.push(
                 container(
@@ -418,8 +467,8 @@ fn query(app: &App) -> Ui<'_> {
             );
         }
     } else {
-        for (i, card) in app.cards.iter().enumerate() {
-            content = content.push(result(app, i, card));
+        for (i, card) in pane.cards.iter().enumerate() {
+            content = content.push(result(app, pane, i, card));
         }
     }
     let page = column![
@@ -430,9 +479,10 @@ fn query(app: &App) -> Ui<'_> {
                 .on_show(Message::ContentHeight)
                 .on_resize(Message::ContentHeight)
         )
+        .id(format!("results-{:?}", pane.id))
         .height(Fill)
     ];
-    if !app.actions_open {
+    if !pane.actions_open {
         return page.into();
     }
     let action = |label, msg| {
@@ -442,28 +492,70 @@ fn query(app: &App) -> Ui<'_> {
             .on_press(msg)
             .style(button::text)
     };
-    let menu = container(column![
+    let mut menu_items = column![
         action(l("Translate selection", "划词翻译"), Message::Selection),
+        action(l("Translate clipboard", "剪贴板翻译"), Message::Clipboard),
         action(l("Screenshot OCR", "截图 OCR"), Message::Capture),
         action(l("Open image…", "打开图片…"), Message::PickImage),
+        action(l("Clipboard OCR", "剪贴板图片识别"), Message::ClipboardOcr),
         action(l("Preferences…", "设置…"), Message::OpenPreferences),
-        action(l("Quit", "退出 Easydict"), Message::Quit),
-    ])
-    .width(172)
-    .padding(5)
-    .style(|theme| container::Style {
-        border: Border {
-            color: original_color(theme, 0xc2c2c5, 0x646468),
-            width: 1.,
-            radius: 8.into(),
-        },
-        ..surface(theme, 0xf9f9fa, 0x37373a)
-    });
+        action(l("Favorites", "收藏"), Message::Favorites)
+    ];
+    for (kind, en, zh) in [
+        (WindowKind::Main, "Main window    ⌘1", "主窗口    ⌘1"),
+        (WindowKind::Mini, "Mini window    ⌘2", "迷你窗口    ⌘2"),
+        (WindowKind::Fixed, "Fixed window    ⌘3", "固定窗口    ⌘3"),
+    ] {
+        if pane.kind != kind {
+            menu_items = menu_items.push(action(
+                l(en, zh),
+                Message::Window(kind, typed.then(|| input.clone())),
+            ))
+        }
+    }
+    if pane.kind != WindowKind::Main {
+        menu_items = menu_items.push(action(
+            l("Show/hide language bar", "显示或隐藏语言栏"),
+            Message::ToggleLanguages,
+        ))
+    }
+    if typed {
+        for mode in [
+            Mode::Dictionary,
+            Mode::Sentence,
+            Mode::Polishing,
+            Mode::Summary,
+            Mode::Explain,
+        ] {
+            menu_items = menu_items.push(action(mode.label(app), Message::SetMode(mode)));
+        }
+        menu_items = menu_items.push(action(
+            l("Copy first result", "复制首条结果"),
+            Message::CopyFirst,
+        ))
+    }
+    menu_items = menu_items.push(action(l("Quit", "退出 Easydict"), Message::Quit));
+    let menu = container(scrollable(menu_items))
+        .width(172)
+        .padding(5)
+        .style(|theme| container::Style {
+            border: Border {
+                color: original_color(theme, 0xc2c2c5, 0x646468),
+                width: 1.,
+                radius: 8.into(),
+            },
+            ..surface(theme, 0xf9f9fa, 0x37373a)
+        });
     iced::widget::stack![
         page,
         iced::widget::mouse_area(space().width(Fill).height(Fill)).on_press(Message::Actions),
         container(iced::widget::opaque(menu))
-            .padding([30, 8])
+            .padding(iced::Padding {
+                top: 30.,
+                right: 8.,
+                bottom: 6.,
+                left: 8.
+            })
             .align_right(Fill),
     ]
     .into()
@@ -486,7 +578,7 @@ fn icon(service: &Service) -> iced::widget::Image {
     image((**handle).clone()).width(16).height(16)
 }
 
-fn result<'a>(app: &'a App, i: usize, card: &'a Card) -> Ui<'a> {
+fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
     let arrow = if card.expanded { "⌄" } else { "›" };
     let heading = button(
@@ -520,25 +612,23 @@ fn result<'a>(app: &'a App, i: usize, card: &'a Card) -> Ui<'a> {
             .align_y(Alignment::Center)
             .into(),
             Outcome::Text(s) => column![
-                definition(s, card.dictionary.as_ref()),
-                column(card.media.illustrations.iter().map(|handle| {
-                    image(handle.clone())
-                        .content_fit(iced::ContentFit::ScaleDown)
-                        .into()
-                })),
-                row(card
-                    .media
-                    .links
-                    .iter()
-                    .map(|word| subtle(word, Some(Message::EntryLink(word.clone())))))
-                .wrap(),
+                card.media.view(app.is_dark()).unwrap_or_else(|| {
+                    if card.dictionary.is_none()
+                        && card.model.is_some()
+                        && O::Markdown.enabled(&app.preferences)
+                    {
+                        markdown::render(s, app.preferences.font_size)
+                    } else {
+                        definition(s, card.dictionary.as_ref(), app.preferences.font_size)
+                    }
+                }),
                 row![
                     tool(
                         if app.is_dark() { &AUDIO_DARK } else { &AUDIO },
                         l("Speak", "朗读"),
                         Some(Message::Speak(
                             s.clone(),
-                            app.request
+                            pane.request
                                 .as_ref()
                                 .map_or_else(String::new, |q| q.target.clone())
                         ))
@@ -548,16 +638,17 @@ fn result<'a>(app: &'a App, i: usize, card: &'a Card) -> Ui<'a> {
                         l("Copy", "拷贝文本"),
                         Some(Message::Copy(s.clone()))
                     ),
-                    glyph(
-                        "☆",
-                        l("Favorite", "收藏"),
-                        (!app
-                            .records
-                            .favorites
-                            .iter()
-                            .any(|r| app.request.as_ref().is_some_and(|q| q.text == r.text)))
-                        .then_some(Message::Favorite(i))
-                    ),
+                    if let Some(q) = &pane.request
+                        && app.records.favorites.iter().any(|r| r.text == q.text)
+                    {
+                        glyph(
+                            "★",
+                            l("Remove favorite", "取消收藏"),
+                            Some(Message::DeleteRecord(false, q.text.clone())),
+                        )
+                    } else {
+                        glyph("☆", l("Favorite", "收藏"), Some(Message::Favorite(i)))
+                    },
                     app.preferences.anki.enabled.then(|| subtle(
                         l("Add to Anki", "添加到 Anki"),
                         (!app.adding_note).then_some(Message::AddNote(i))
@@ -594,9 +685,10 @@ fn result<'a>(app: &'a App, i: usize, card: &'a Card) -> Ui<'a> {
 fn definition<'a>(
     text_value: &'a str,
     entry: Option<&'a easydict_services::DictionaryEntry>,
+    size: u8,
 ) -> Ui<'a> {
     let Some(entry) = entry else {
-        return text(text_value).size(14).into();
+        return text(text_value).size(f32::from(size)).into();
     };
     let mut content = column![].spacing(4);
     if !entry.phonetics.is_empty() {
@@ -612,8 +704,14 @@ fn definition<'a>(
             .size(13),
         );
     }
-    if entry.parts.is_empty() {
-        content = content.push(text(text_value).size(14));
+    if entry.parts.is_empty()
+        || entry
+            .parts
+            .iter()
+            .flat_map(|p| &p.means)
+            .all(|m| !text_value.contains(m))
+    {
+        content = content.push(text(text_value).size(f32::from(size)));
     }
     for part in &entry.parts {
         content = content.push(
@@ -626,12 +724,40 @@ fn definition<'a>(
                 .trim()
                 .to_owned(),
             )
-            .size(14),
+            .size(f32::from(size)),
         );
     }
     for exchange in &entry.exchanges {
         content = content
             .push(text(format!("{}  {}", exchange.name, exchange.words.join(" / "))).size(12));
+    }
+    for item in entry.simple_words.iter().take(4) {
+        content = content.push(
+            row![
+                subtle(&item.word, Some(Message::EntryLink(item.word.clone()))),
+                text(item.means.join("；")).size(13)
+            ]
+            .align_y(Alignment::Center),
+        )
+    }
+    for (heading, parts) in [
+        ("≈", &entry.synonyms),
+        ("≠", &entry.antonyms),
+        ("·", &entry.collocation),
+    ] {
+        for part in parts.iter().take(3) {
+            content = content.push(
+                text(format!(
+                    "{heading} {} {}",
+                    part.part.as_deref().unwrap_or(""),
+                    part.means.join("；")
+                ))
+                .size(12),
+            );
+        }
+    }
+    if let Some(value) = &entry.etymology {
+        content = content.push(text(value).size(12))
     }
     if !entry.tags.is_empty() {
         content = content.push(text(entry.tags.join("   ")).size(11));
@@ -663,131 +789,163 @@ fn key_buttons<'a>(app: &App, slot: Slot, can_save: bool) -> Ui<'a> {
     .spacing(4)
     .into()
 }
+mod form;
+mod markdown;
+mod services;
+use form::*;
+impl Mode {
+    fn label(self, app: &App) -> &'static str {
+        let (en, zh) = match self {
+            Mode::Standard => ("Translation", "翻译"),
+            Mode::Dictionary => ("AI dictionary", "AI 词典"),
+            Mode::Sentence => ("Sentence analysis", "句子分析"),
+            Mode::Summary => ("Summary", "总结"),
+            Mode::Polishing => ("Polish", "润色"),
+            Mode::Explain => ("Explain", "解释"),
+        };
+        app.label(en, zh)
+    }
+}
 fn preferences(app: &App) -> Ui<'_> {
     let (p, keys) = app
         .editing
         .as_ref()
         .expect("preferences are only shown while editing");
     let l = |en, zh| app.label(en, zh);
-    let toggle = |s: Service, checked| {
-        checkbox(checked)
-            .label(s.name().to_owned())
-            .on_toggle(move |v| Message::Enable(s.clone(), v))
-    };
-    let mut contents = column![
-        toggle(Service::Google, p.google),
-        toggle(Service::Youdao, p.youdao)
-    ]
-    .spacing(9);
-    #[cfg(target_os = "macos")]
-    {
-        contents = contents
-            .push(toggle(Service::AppleDictionary, p.system_dictionary))
-            .push(toggle(Service::AppleTranslation, p.apple_translation));
-    }
-    contents = contents.push(toggle(Service::Ollama, p.ollama));
-    if p.ollama {
-        contents = contents
-            .push(text(l("Server URL", "服务器地址")).size(12))
-            .push(text_input("http://localhost:11434", &p.ollama_url).on_input(Message::OllamaUrl))
-            .push(text(l("Model", "模型")).size(12))
-            .push(text_input("llama3.2", &p.ollama_model).on_input(Message::OllamaModel));
-    }
-    contents = contents.push(toggle(Service::OpenAi, p.openai));
-    if p.openai {
-        contents = contents
-            .push(text(l("Chat completions URL", "聊天补全地址")).size(12))
-            .push(
-                text_input("https://api.openai.com/v1/chat/completions", &p.openai_url)
-                    .on_input(Message::OpenAiUrl),
-            )
-            .push(text(l("Model", "模型")).size(12))
-            .push(text_input("gpt-4o-mini", &p.openai_model).on_input(Message::OpenAiModel))
-            .push(text(l("API key", "API 密钥")).size(12))
-            .push(
-                text_input("OpenAI API key", &keys.openai)
+    let mut contents = column![].spacing(9);
+    if app.section == Section::Services {
+        let matches = |s: &Service| app.service_detail.as_ref() == Some(s);
+        #[cfg(target_os = "macos")]
+        {
+            if matches(&Service::AppleDictionary) {
+                let mut list = column![
+                    text(l(
+                        "Empty selection uses system defaults.",
+                        "不勾选时使用系统默认词典。"
+                    ))
+                    .size(12)
+                ]
+                .spacing(6);
+                for name in &app.apple_names {
+                    list = list.push(
+                        checkbox(p.apple_names.contains(name))
+                            .label(name)
+                            .text_size(13)
+                            .on_toggle(move |v| Message::AppleName(name.clone(), v)),
+                    )
+                }
+                contents = contents.push(group(l("Apple Dictionary", "系统词典"), list))
+            }
+        }
+        if matches(&Service::Ollama) {
+            contents = contents
+                .push(text(l("Server URL", "服务器地址")).size(12))
+                .push(
+                    text_input("http://localhost:11434", &p.ollama_url)
+                        .on_input(Message::OllamaUrl),
+                )
+                .push(text(l("Model", "模型")).size(12))
+                .push(text_input("llama3.2", &p.ollama_model).on_input(Message::OllamaModel));
+        }
+        if matches(&Service::OpenAi) {
+            contents = contents
+                .push(text(l("Chat completions URL", "聊天补全地址")).size(12))
+                .push(
+                    text_input("https://api.openai.com/v1/chat/completions", &p.openai_url)
+                        .on_input(Message::OpenAiUrl),
+                )
+                .push(text(l("Model", "模型")).size(12))
+                .push(text_input("gpt-4o-mini", &p.openai_model).on_input(Message::OpenAiModel))
+                .push(text(l("API key", "API 密钥")).size(12))
+                .push(
+                    text_input("OpenAI API key", &keys.openai)
+                        .secure(true)
+                        .on_input(|v| Message::OpenAiKey(Secret(v))),
+                );
+        }
+        if matches(&Service::OpenAi) {
+            contents = contents.push(key_buttons(app, Slot::OpenAi, !keys.openai.is_empty()));
+        }
+        if matches(&Service::DeepL) {
+            contents = contents
+                .push(text(l("API key (optional)", "API 密钥（可选）")).size(12))
+                .push(
+                    text_input("DeepL API key", &keys.deepl)
+                        .secure(true)
+                        .on_input(|v| Message::DeepLKey(Secret(v))),
+                );
+        }
+        if matches(&Service::DeepL) {
+            contents = contents.push(key_buttons(app, Slot::DeepL, !keys.deepl.is_empty()));
+        }
+        for (i, profile) in PROFILES.iter().enumerate() {
+            if !matches(&Service::Named(i)) {
+                continue;
+            }
+            let config = p.profiles.get(profile.id);
+
+            if let Some(default) = profile.default_model {
+                contents = contents.push(text(l("Model", "模型")).size(12)).push(
+                    text_input(default, config.map_or("", |c| c.model.as_str()))
+                        .on_input(move |v| Message::ProfileModel(i, v)),
+                );
+            }
+            if let Some(label) = profile.account_label {
+                contents = contents.push(text(label).size(12)).push(
+                    text_input(label, config.map_or("", |c| c.account.as_str()))
+                        .on_input(move |v| Message::ProfileAccount(i, v)),
+                );
+            }
+            if profile.needs_key {
+                contents = contents.push(text(l("API key", "API 密钥")).size(12)).push(
+                    text_input(
+                        "API Key",
+                        keys.profiles.get(profile.id).map_or("", String::as_str),
+                    )
                     .secure(true)
-                    .on_input(|v| Message::OpenAiKey(Secret(v))),
-            );
-    }
-    if p.openai {
-        contents = contents.push(key_buttons(app, Slot::OpenAi, !keys.openai.is_empty()));
-    }
-    contents = contents.push(toggle(Service::DeepL, p.deepl));
-    if p.deepl {
-        contents = contents.push(text(l("API key", "API 密钥")).size(12)).push(
-            text_input("DeepL API key", &keys.deepl)
-                .secure(true)
-                .on_input(|v| Message::DeepLKey(Secret(v))),
-        );
-    }
-    if p.deepl {
-        contents = contents.push(key_buttons(app, Slot::DeepL, !keys.deepl.is_empty()));
-    }
-    for (i, profile) in PROFILES.iter().enumerate() {
-        let config = p.profiles.get(profile.id);
-        let enabled = config.is_some_and(|c| c.enabled);
-        contents = contents.push(toggle(Service::Named(i), enabled));
-        if !enabled {
-            continue;
+                    .on_input(move |v| Message::ProfileKey(i, Secret(v))),
+                );
+                contents = contents.push(key_buttons(
+                    app,
+                    Slot::Profile(i),
+                    !Slot::Profile(i).current(keys).is_empty(),
+                ));
+            }
         }
-        if let Some(default) = profile.default_model {
-            contents = contents.push(text(l("Model", "模型")).size(12)).push(
-                text_input(default, config.map_or("", |c| c.model.as_str()))
-                    .on_input(move |v| Message::ProfileModel(i, v)),
+        if matches!(app.service_detail, Some(Service::Dictionary(_))) {
+            for (i, path) in p.dictionaries.iter().enumerate() {
+                let path_label = path.to_string_lossy().into_owned();
+                contents = contents.push(
+                    row![
+                        checkbox(!p.disabled_dictionaries.contains(path)).on_toggle(
+                            move |enabled| Message::EnableDictionary(path.clone(), enabled)
+                        ),
+                        text(path_label).size(13).width(Fill),
+                        subtle("↑", i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))),
+                        subtle(
+                            "↓",
+                            (i + 1 < p.dictionaries.len())
+                                .then_some(Message::MoveDictionary(i, i + 1))
+                        ),
+                        subtle(
+                            l("Remove", "移除"),
+                            Some(Message::RemoveDictionary(path.clone()))
+                        )
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+            contents = contents.push(
+                button(text(l("Add MDict dictionary…", "添加 MDict 词典…")).size(13))
+                    .on_press(Message::PickDictionary)
+                    .style(button::secondary),
             );
-        }
-        if let Some(label) = profile.account_label {
-            contents = contents.push(text(label).size(12)).push(
-                text_input(label, config.map_or("", |c| c.account.as_str()))
-                    .on_input(move |v| Message::ProfileAccount(i, v)),
-            );
-        }
-        if profile.needs_key {
-            contents = contents.push(text(l("API key", "API 密钥")).size(12)).push(
-                text_input(
-                    "API Key",
-                    keys.profiles.get(profile.id).map_or("", String::as_str),
-                )
-                .secure(true)
-                .on_input(move |v| Message::ProfileKey(i, Secret(v))),
-            );
-            contents = contents.push(key_buttons(
-                app,
-                Slot::Profile(i),
-                !Slot::Profile(i).current(keys).is_empty(),
-            ));
         }
     }
-    contents = contents.push(text(l("Dictionaries", "词典")).size(19));
-    for (i, path) in p.dictionaries.iter().enumerate() {
-        let path_label = path.to_string_lossy().into_owned();
-        contents = contents.push(
-            row![
-                checkbox(!p.disabled_dictionaries.contains(path))
-                    .on_toggle(move |enabled| Message::EnableDictionary(path.clone(), enabled)),
-                text(path_label).size(13).width(Fill),
-                subtle("↑", i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))),
-                subtle(
-                    "↓",
-                    (i + 1 < p.dictionaries.len()).then_some(Message::MoveDictionary(i, i + 1))
-                ),
-                subtle(
-                    l("Remove", "移除"),
-                    Some(Message::RemoveDictionary(path.clone()))
-                )
-            ]
-            .align_y(Alignment::Center),
-        );
-    }
-    contents = contents.push(
-        button(text(l("Add MDict dictionary…", "添加 MDict 词典…")).size(13))
-            .on_press(Message::PickDictionary)
-            .style(button::secondary),
-    );
     if app.section == Section::Anki {
         let config = &p.anki;
         contents = column![
+            subtle(l("‹ Advanced","‹ 高级"),Some(Message::Section(Section::Advanced))),
             checkbox(config.enabled).label(l("Enable AnkiConnect","启用 AnkiConnect")).on_toggle(Message::AnkiEnabled),
             text(l("AnkiConnect URL","AnkiConnect 地址")).size(13),
             text_input("http://127.0.0.1:8765",&config.endpoint).on_input(Message::AnkiUrl),
@@ -798,6 +956,27 @@ fn preferences(app: &App) -> Ui<'_> {
             text(l("Field names and templates","字段名与模板")).size(15),
             text("{Word}  {FullResult}  {Phonetic}  {Definition}  {Translation}  {Exchange}  {DictionaryText}  {DictionaryHTML}").size(12),
         ].spacing(8);
+        contents = contents.push(subtle(
+            l("Connect and load fields", "连接并读取字段"),
+            Some(Message::RefreshAnki),
+        ));
+        if let Some(data) = &app.metadata {
+            contents = contents
+                .push(
+                    row![
+                        pick_list(data.decks.as_slice(), Some(&config.deck), Message::AnkiDeck)
+                            .text_size(13),
+                        pick_list(
+                            data.models.as_slice(),
+                            Some(&config.model),
+                            Message::AnkiModel
+                        )
+                        .text_size(13)
+                    ]
+                    .spacing(8),
+                )
+                .push(text(data.fields.join("  ·  ")).size(12))
+        }
         for (index, (name, template)) in config.fields.iter().enumerate() {
             contents = contents.push(
                 row![
@@ -813,97 +992,45 @@ fn preferences(app: &App) -> Ui<'_> {
             );
         }
         contents = contents.push(subtle(l("Add field", "添加字段"), Some(Message::AddField)));
-    }
-    if app.section == Section::General {
-        contents = column![
-            row![
-                text(l("Appearance", "外观")).width(Fill),
-                subtle(
-                    l("System", "跟随系统"),
-                    p.dark_mode.is_some().then_some(Message::Appearance(None))
-                ),
-                subtle(
-                    l("Light", "浅色"),
-                    (p.dark_mode != Some(false)).then_some(Message::Appearance(Some(false)))
-                ),
-                subtle(
-                    l("Dark", "深色"),
-                    (p.dark_mode != Some(true)).then_some(Message::Appearance(Some(true)))
-                ),
-            ]
-            .align_y(Alignment::Center),
-            checkbox(p.chinese)
-                .label("简体中文")
-                .on_toggle(Message::Chinese),
-            checkbox(p.selection_icon)
-                .label(l(
-                    "Show a lookup icon after selecting text (macOS, Windows, X11)",
-                    "选中文字后显示划词图标（macOS、Windows、X11）"
-                ))
-                .on_toggle(Message::SelectionIcon),
-            checkbox(p.history_enabled)
-                .label(l("Save query history", "保存查询历史"))
-                .on_toggle(Message::HistoryEnabled),
-            text(l("Vocabulary notebook", "生词本")).size(18),
-            button(text(l("Choose notebook folder…", "选择生词本目录…")).size(13))
-                .on_press(Message::ChooseNotebook)
-                .style(button::secondary)
-        ]
-        .spacing(10);
-        contents = contents.push(
-            checkbox(p.http_enabled)
-                .label(l("Local HTTP server", "本地 HTTP 服务"))
-                .on_toggle(Message::HttpEnabled),
-        );
-        let primary = app.languages.iter().find(|l| l.code == p.primary).copied();
-        let secondary = app
-            .languages
+        let card = app
+            .current
+            .cards
             .iter()
-            .find(|l| l.code == p.secondary)
-            .copied();
-        contents = contents
-            .push(
-                row![
-                    text(l("First language", "第一语言")).width(Fill),
-                    pick_list(app.languages.as_slice(), primary, Message::Primary)
-                ]
-                .align_y(Alignment::Center),
-            )
-            .push(
-                row![
-                    text(l("Second language", "第二语言")).width(Fill),
-                    pick_list(app.languages.as_slice(), secondary, Message::Secondary)
-                ]
-                .align_y(Alignment::Center),
-            );
-        if p.http_enabled {
-            contents = contents
-                .push(text(l("Loopback port", "本机端口")).size(12))
-                .push(text_input("8080", &p.http_port).on_input(Message::HttpPort));
-            if !app.listener_status.is_empty() {
-                contents = contents.push(text(&app.listener_status).size(12));
-            }
-        }
-        if let Some(dir) = &p.notebook {
-            contents = contents.push(row![
-                text(dir.to_string_lossy().into_owned())
-                    .size(12)
-                    .width(Fill),
-                subtle(l("Disable", "停用"), Some(Message::DisableNotebook))
-            ]);
-        }
-        contents = contents
-            .push(text(l("Global shortcuts", "全局快捷键")).size(19))
-            .push(
-                text(l(
-                    "Alt+A   Input     Alt+D   Selection     Alt+S   Screenshot",
-                    "Alt+A   输入翻译    Alt+D   划词翻译    Alt+S   截图翻译",
-                ))
-                .size(13),
-            );
-        for e in &app.shortcuts.unavailable {
-            contents = contents.push(text(e).size(12));
-        }
+            .find(|c| matches!(c.outcome, Outcome::Text(_)));
+        let value = card
+            .and_then(|c| {
+                if let Outcome::Text(v) = &c.outcome {
+                    Some(v.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("n. 书；书籍");
+        let word = app
+            .current
+            .request
+            .as_ref()
+            .map_or("book", |q| q.text.as_str());
+        let preview = config.preview(
+            word,
+            value,
+            card.is_none_or(|c| app.provider(&c.service).is_none()),
+            card.and_then(|c| c.dictionary.as_ref()),
+        );
+        contents = contents.push(group(
+            l("Field preview", "字段预览"),
+            column(
+                preview
+                    .into_iter()
+                    .map(|(k, v)| line(k, text(v).size(13).width(Fill).into())),
+            ),
+        ));
+    }
+    if !matches!(
+        app.section,
+        Section::Records | Section::Services | Section::Anki
+    ) {
+        contents = form::sections(app, p);
     }
     if app.section == Section::Records {
         contents = column![
@@ -940,7 +1067,19 @@ fn preferences(app: &App) -> Ui<'_> {
         if records.is_empty() {
             contents = contents.push(text(l("No records", "暂无记录")).size(14));
         }
-        for r in records {
+        contents = contents.push(
+            text_input(l("Search", "搜索"), &app.record_search)
+                .on_input(Message::RecordSearch)
+                .size(13),
+        );
+        let needle = app.record_search.to_lowercase();
+        for r in records.iter().filter(|r| {
+            needle.is_empty()
+                || r.text.to_lowercase().contains(&needle)
+                || r.translation
+                    .as_ref()
+                    .is_some_and(|v| v.to_lowercase().contains(&needle))
+        }) {
             let head = button(text(&r.text).size(15))
                 .on_press(Message::OpenRecord(r.clone()))
                 .style(button::text);
@@ -963,40 +1102,6 @@ fn preferences(app: &App) -> Ui<'_> {
             contents = contents.push(container(entry).padding(7).width(Fill).style(panel));
         }
     }
-    if let Some(e) = &app.notice {
-        contents = contents.push(text(e).size(13));
-    }
-    let footer = row![
-        space::horizontal(),
-        button(text(l("Cancel", "取消")))
-            .on_press(Message::ClosePreferences)
-            .style(button::secondary),
-        button(text(l("Save", "保存"))).on_press(Message::SavePreferences)
-    ]
-    .spacing(7);
-    let mut tabs = row![space().width(if cfg!(target_os = "macos") { 60 } else { 0 })].spacing(6);
-    for (section, name) in [
-        (Section::General, l("General", "通用")),
-        (Section::Services, l("Services", "服务")),
-        (Section::Records, l("Favorites & History", "收藏与历史")),
-        (Section::Anki, "Anki"),
-    ] {
-        let tab = button(text(name).size(13))
-            .on_press(Message::Section(section))
-            .padding([5, 10])
-            .style(if section == app.section {
-                button::primary
-            } else {
-                button::secondary
-            });
-        tabs = tabs.push(tab);
-    }
-    column![
-        container(tabs).padding(9),
-        scrollable(contents.width(Fill).padding(12))
-            .width(Fill)
-            .height(Fill),
-        container(footer).padding(10)
-    ]
-    .into()
+
+    frame(app, contents)
 }

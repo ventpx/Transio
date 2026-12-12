@@ -8,16 +8,18 @@ pub(crate) struct Candidate {
     pub position: Option<Point>,
 }
 
-pub(crate) fn events() -> Subscription<super::Message> {
-    Subscription::run(|| {
-        iced::stream::channel(2, async |mut out| {
+pub(crate) fn events(blocked: Vec<String>) -> Subscription<super::Message> {
+    Subscription::run_with(blocked, |blocked| {
+        let blocked = std::sync::Arc::new(blocked.clone());
+        iced::stream::channel(2, async move |mut out| {
             let mut previous: Option<Option<String>> = None;
             let mut pointer = Pointer::new();
             loop {
                 let (pressed, position) = pointer.read();
                 if !pressed {
-                    let current = tokio::task::spawn_blocking(|| {
-                        easydict_platform::selected_text()
+                    let skip = blocked.clone();
+                    let current = tokio::task::spawn_blocking(move || {
+                        easydict_platform::selected_text_excluding(&skip)
                             .ok()
                             .filter(|text| text.len() <= 256 * 1024 && !text.trim().is_empty())
                     })
@@ -204,4 +206,8 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
         super::Message::DismissIcon(id)
     });
     (id, open.discard().chain(timeout))
+}
+
+pub fn cursor() -> Option<Point> {
+    Pointer::new().read().1
 }

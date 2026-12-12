@@ -43,7 +43,7 @@ impl Resources {
     }
 }
 
-fn decode_key(key: &str) -> Cow<'_, str> {
+pub(crate) fn decode_key(key: &str) -> Cow<'_, str> {
     let bytes = key.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         if *byte == b'%'
@@ -59,7 +59,7 @@ fn decode_key(key: &str) -> Cow<'_, str> {
         .unwrap_or(Cow::Borrowed(key))
 }
 
-fn companion_paths(mdx: &Path) -> Vec<PathBuf> {
+pub fn companion_paths(mdx: &Path) -> Vec<PathBuf> {
     let Some(base) = mdx.file_stem().and_then(|s| s.to_str()) else {
         return Vec::new();
     };
@@ -81,6 +81,7 @@ fn companion_paths(mdx: &Path) -> Vec<PathBuf> {
             };
             let name = name.to_lowercase();
             extension.eq_ignore_ascii_case("mdd")
+                && path.is_file()
                 && (name == base
                     || name
                         .strip_prefix(&base)

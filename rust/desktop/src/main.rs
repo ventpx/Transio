@@ -2,15 +2,33 @@
 
 mod dictionaries;
 mod instance;
+mod integration;
 mod keychain;
 mod languages;
 mod listener;
+mod migration;
+mod recognition;
 mod records;
+#[cfg(target_os = "macos")]
+mod replacement;
 mod selection;
 mod settings;
 mod shortcuts;
 mod tray;
 mod view;
+mod windows;
+use settings::{OptionKey, Position, WindowKind};
+use windows::Pane;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Standard,
+    Dictionary,
+    Sentence,
+    Polishing,
+    Summary,
+    Explain,
+}
 
 use std::{fmt, path::PathBuf};
 
@@ -31,17 +49,20 @@ fn main() -> iced::Result {
             std::process::exit(1);
         }
     };
-    iced::daemon(App::new, App::update, view::view)
+    iced::daemon(App::new, App::route, view::view)
         .title(|app: &App, id| {
-            if id != app.main_window {
-                return "Easydict Selection".to_owned();
-            }
-            if app.editing.is_some() {
-                app.label("Easydict Preferences", "Easydict 设置")
+            if app.settings_id == Some(id) {
+                app.section.name(app).to_owned()
+            } else if let Some(pane) = app.pane(id) {
+                match pane.kind {
+                    WindowKind::Main => "Easydict",
+                    WindowKind::Mini => "Easydict Mini",
+                    WindowKind::Fixed => "Easydict Fixed",
+                }
+                .to_owned()
             } else {
-                "Easydict"
+                "Easydict Selection".to_owned()
             }
-            .to_owned()
         })
         .theme(|app: &App, _| {
             if app.is_dark() {
@@ -117,6 +138,13 @@ enum Service {
 }
 
 impl Service {
+    fn key(&self) -> String {
+        match self {
+            Self::Named(i) => PROFILES[*i].id.into(),
+            Self::Dictionary(_) => "MDict".into(),
+            _ => self.name().to_owned(),
+        }
+    }
     fn name(&self) -> &str {
         match self {
             Self::Google => "Google",
@@ -161,16 +189,33 @@ struct Query {
 
 struct App {
     main_window: window::Id,
-    focused: bool,
+    focused: Option<window::Id>,
+    current: Pane,
+    others: Vec<Pane>,
+    settings_id: Option<window::Id>,
+    record_search: String,
+    service_search: String,
+    service_kind: WindowKind,
+    service_detail: Option<Service>,
+    blocked_input: String,
+    pending_import: Option<Box<migration::Import>>,
+    metadata: Option<easydict_services::anki::Metadata>,
+    capture_only: bool,
+    #[cfg(target_os = "macos")]
+    replacing: bool,
+    #[cfg(target_os = "macos")]
+    apple_names: Vec<String>,
+    #[cfg(target_os = "macos")]
+    voices: Vec<(String, String)>,
+    checking_update: bool,
+    update_news: Option<String>,
+
     icon: Option<(window::Id, String)>,
-    growth: easydict_platform::GrowthStage,
-    layout_version: u64,
-    query_size: iced::Size,
+
     preferences: Preferences,
     tray: tray::Tray,
     tray_active: bool,
-    pinned: bool,
-    actions_open: bool,
+
     dark: bool,
     adding_note: bool,
     dictionaries: dictionaries::Cache,
@@ -183,16 +228,14 @@ struct App {
     pending_keys: std::collections::HashSet<String>,
     credentials: Credentials,
     editing: Option<(Preferences, Credentials)>,
-    editor: text_editor::Content,
+
     languages: Vec<Language>,
     source_languages: Vec<Language>,
     target_languages: Vec<Language>,
-    request: Option<Query>,
+
     generation: u64,
-    cards: Vec<Card>,
-    notice: Option<String>,
+
     ocr_running: bool,
-    editor_version: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,9 +244,92 @@ enum Section {
     Services,
     Records,
     Anki,
+    Disabled,
+    Shortcut,
+    Advanced,
+    Privacy,
+    About,
 }
 #[derive(Debug, Clone)]
 enum Message {
+    In(window::Id, Box<Message>),
+    HideIfInactive(window::Id),
+    Window(WindowKind, Option<String>),
+    Present(Option<String>),
+    SelectionReady(WindowKind, Option<u64>, Result<String, String>),
+    SelectionError(u64, String),
+    Clipboard,
+    Favorites,
+    CaptureOnly,
+    #[cfg(target_os = "macos")]
+    Replace(bool),
+    #[cfg(target_os = "macos")]
+    Replaced(Result<(), String>),
+    #[cfg(target_os = "macos")]
+    ReplacementModel(usize, String),
+    ClipboardOcr,
+    ToggleSelection,
+    ToggleInput,
+    ToggleLanguages,
+    SetMode(Mode),
+    Debounced(u64),
+    CopyFirst,
+    Number(usize),
+    HidePane,
+    FocusInput,
+    CopyInput,
+    SpeakInput,
+    ClearInput,
+    FontStep(i8),
+    AnkiFirst,
+    DictionaryAnchor(iced::widget::Id),
+    DictionaryAudio(dictionaries::Audio),
+    OcrEngine(settings::OcrEngine),
+    SetOption(OptionKey, bool),
+    Shortcut(usize, String),
+    ResetShortcuts,
+    SelectionWindow(bool, WindowKind),
+    Position(bool, Position),
+    MaxHeight(u8),
+    FontSize(u8),
+    RecordSearch(String),
+    ServiceSearch(String),
+    ServiceKind(WindowKind),
+    ServiceDetail(Option<Service>),
+    Inherit,
+    BlockedInput(String),
+    AddBlocked,
+    RemoveBlocked(String),
+    Minimum(usize),
+    Excluded(String),
+    Pronunciation(String),
+    ServiceMove(String, bool),
+    #[cfg(target_os = "macos")]
+    AppleName(String, bool),
+    #[cfg(target_os = "macos")]
+    Voice(String),
+    #[cfg(target_os = "macos")]
+    AppleNames(Result<Vec<String>, String>),
+    #[cfg(target_os = "macos")]
+    Voices(Result<Vec<(String, String)>, String>),
+    RefreshAnki,
+    Metadata(
+        String,
+        String,
+        Result<easydict_services::anki::Metadata, String>,
+    ),
+    Migrate(bool),
+    Migrated(
+        Option<window::Id>,
+        Option<Vec<u8>>,
+        Result<Option<Box<migration::Import>>, String>,
+    ),
+    CheckUpdate,
+    News(Result<String, String>),
+    Project,
+    #[cfg(target_os = "macos")]
+    PrivacyPanel(bool),
+
     Focus(window::Id, bool),
     Actions,
     Link(easydict_platform::QuickLink),
@@ -282,7 +408,8 @@ enum Message {
     OpenAiKey(keychain::Secret),
     DeepLKey(keychain::Secret),
     PickDictionary,
-    DictionaryPicked(Option<PathBuf>),
+    DictionaryPicked(Option<window::Id>, Option<PathBuf>),
+    DictionaryChecked(Option<window::Id>, WindowKind, Result<PathBuf, String>),
     RemoveDictionary(PathBuf),
     Copy(String),
     Speak(String, String),
@@ -293,6 +420,7 @@ enum Message {
     ContentHeight(iced::Size),
     Theme(iced::theme::Mode),
     Drag,
+    DragPreferences,
     TraySettings,
     Quit,
     CloseWindow(window::Id),
@@ -318,20 +446,45 @@ impl App {
         };
         let (listener, run_listener) = listener::Listener::new();
         let tray = tray::Tray::install(preferences.chinese);
-        let settings = main_settings();
+        let mut settings = main_settings();
+        settings.visible = !(OptionKey::HideMain.enabled(&preferences) && tray.active());
+        if OptionKey::Pinned.enabled(&preferences) {
+            settings.level = window::Level::AlwaysOnTop;
+        }
+        let shortcuts = shortcuts::Shortcuts::install(&preferences.keys);
+        let check = OptionKey::AutoUpdate.enabled(&preferences);
         let query_size = settings.size;
         let (main_window, open) = window::open(settings);
         let mut app = Self {
             main_window,
-            focused: true,
+            focused: Some(main_window),
+            current: Pane {
+                notice,
+                ..Pane::new(main_window, WindowKind::Main, &preferences, query_size)
+            },
+            others: vec![],
+            settings_id: None,
+            record_search: String::new(),
+            service_search: String::new(),
+            service_kind: WindowKind::Fixed,
+            service_detail: None,
+            blocked_input: String::new(),
+            pending_import: None,
+            metadata: None,
+            capture_only: false,
+            #[cfg(target_os = "macos")]
+            replacing: false,
+            checking_update: false,
+            update_news: None,
+            #[cfg(target_os = "macos")]
+            apple_names: vec![],
+            #[cfg(target_os = "macos")]
+            voices: vec![],
             icon: None,
-            query_size,
-            growth: Default::default(),
-            layout_version: 0,
+
             tray_active: tray.active(),
             tray,
-            pinned: false,
-            actions_open: false,
+
             dark: false,
             adding_note: false,
             dictionaries: dictionaries::Cache::default(),
@@ -341,20 +494,18 @@ impl App {
             section: Section::General,
             history_tab: false,
             preferences,
-            shortcuts: shortcuts::Shortcuts::install(),
+            shortcuts,
             pending_keys: Default::default(),
             credentials: Credentials::default(),
             editing: None,
-            editor: text_editor::Content::new(),
+
             languages: Vec::new(),
             source_languages: vec![],
             target_languages: vec![],
-            request: None,
+
             generation: 0,
-            cards: vec![],
-            notice,
+
             ocr_running: false,
-            editor_version: 0,
         };
         app.set_source_languages();
         app.configure_listener();
@@ -367,6 +518,11 @@ impl App {
             open.discard().chain(Task::batch([
                 operation::focus("query"),
                 initial,
+                if check {
+                    Task::done(Message::CheckUpdate)
+                } else {
+                    Task::none()
+                },
                 run_listener,
                 iced::system::theme().map(Message::Theme),
             ])),
@@ -401,8 +557,8 @@ impl App {
 
     fn target_for(&self, source: &str) -> String {
         let p = &self.preferences;
-        if p.target != "auto" {
-            return p.target.clone();
+        if self.current.target != "auto" {
+            return self.current.target.clone();
         }
         if source.split('-').next() == p.primary.split('-').next() {
             p.secondary.clone()
@@ -425,12 +581,12 @@ impl App {
                 _ => None,
             }),
             if self.preferences.selection_icon
-                && !self.focused
+                && self.focused.is_none()
                 && self.editing.is_none()
                 && !self.ocr_running
                 && std::env::var_os("WAYLAND_DISPLAY").is_none()
             {
-                selection::events()
+                selection::events(self.preferences.blocked_apps.clone())
             } else {
                 Subscription::none()
             },
@@ -438,18 +594,22 @@ impl App {
             instance::events(),
             self.tray.events(),
             window::close_requests().map(Message::CloseWindow),
-            keyboard::listen().filter_map(|event| {
+            iced::event::listen_with(|event, status, id| {
+                let iced::Event::Keyboard(event) = event else {
+                    return None;
+                };
+                if status == iced::event::Status::Captured {
+                    return None;
+                }
                 let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
                     return None;
                 };
-                match key.as_ref() {
-                    keyboard::Key::Character(",") if modifiers.command() => {
-                        Some(Message::OpenPreferences)
-                    }
-                    keyboard::Key::Character("t") if modifiers.command() => Some(Message::Swap),
-                    keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::Escape),
-                    _ => None,
-                }
+                let msg = if key == keyboard::Key::Named(keyboard::key::Named::Escape) {
+                    Message::Escape
+                } else {
+                    shortcuts::local(key.as_ref(), modifiers)?
+                };
+                Some(Message::In(id, Box::new(msg)))
             }),
         ])
     }
@@ -464,9 +624,53 @@ impl App {
     }
 
     fn active_services(&self) -> Vec<Service> {
-        let p = &self.preferences;
+        Self::services_for(&self.preferences, self.current.kind)
+    }
+    fn services_for(p: &Preferences, kind: WindowKind) -> Vec<Service> {
+        let Some(order) = p.window_services.get(&kind) else {
+            return Self::enabled(p);
+        };
+        let mut result = Vec::new();
+        for key in order {
+            if key == "MDict" {
+                result.extend(p.active_dictionaries().cloned().map(Service::Dictionary));
+            } else if let Some(service) = Self::catalog().into_iter().find(|s| s.key() == *key) {
+                result.push(service)
+            }
+        }
+        result
+    }
+    fn service_keys(p: &Preferences, kind: WindowKind) -> Vec<String> {
+        if let Some(order) = p.window_services.get(&kind) {
+            return order.clone();
+        }
+        let mut list = Self::enabled(p)
+            .into_iter()
+            .map(|s| s.key())
+            .collect::<Vec<_>>();
+        list.dedup();
+        list
+    }
+    fn catalog() -> Vec<Service> {
+        let mut list = vec![
+            Service::Youdao,
+            Service::Google,
+            Service::DeepL,
+            Service::Ollama,
+            Service::OpenAi,
+            #[cfg(target_os = "macos")]
+            Service::AppleDictionary,
+            #[cfg(target_os = "macos")]
+            Service::AppleTranslation,
+            Service::Dictionary(PathBuf::new()),
+        ];
+        list.extend((0..PROFILES.len()).map(Service::Named));
+        list
+    }
+    fn enabled(p: &Preferences) -> Vec<Service> {
         let mut result: Vec<_> = p
             .active_dictionaries()
+            .filter(|_| !p.mute_mdict)
             .cloned()
             .map(Service::Dictionary)
             .collect();
@@ -498,6 +702,7 @@ impl App {
                 result.push(Service::Named(i));
             }
         }
+        sort_services(p, &mut result);
         result
     }
 
@@ -564,7 +769,12 @@ impl App {
             return;
         };
         let mut config = easydict_server::ServerConfig {
-            dictionaries: p.active_dictionaries().cloned().collect(),
+            first_language: Some(p.primary.clone()),
+            dictionaries: p
+                .active_dictionaries()
+                .filter(|_| !p.mute_mdict)
+                .cloned()
+                .collect(),
             ..Default::default()
         };
         #[cfg(target_os = "macos")]
@@ -601,9 +811,26 @@ impl App {
         self.listener.configure(Some((port, config)));
     }
 
+    fn copy_ready(&mut self) -> Task<Message> {
+        if self.current.auto_copy {
+            for card in &self.current.cards {
+                match &card.outcome {
+                    Outcome::Pending => break,
+                    Outcome::Text(value) if !value.is_empty() => {
+                        self.current.auto_copy = false;
+                        return iced::clipboard::write(value.clone());
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn cancel_queries(&mut self) {
+        self.current.auto_copy = false;
         self.generation = self.generation.wrapping_add(1);
-        for card in &mut self.cards {
+        for card in &mut self.current.cards {
             if let Some(handle) = card.handle.take() {
                 handle.abort();
                 card.outcome = Outcome::Stopped;
@@ -612,35 +839,36 @@ impl App {
     }
 
     fn query(&mut self) -> Task<Message> {
-        let input = self.editor.text().trim().to_owned();
-        if input.is_empty() || self.editing.is_some() {
+        let input = self.current.editor.text().trim().to_owned();
+        if input.is_empty() {
             return Task::none();
         }
         self.cancel_queries();
-        self.notice = None;
-        let source = if self.preferences.source == "auto" {
+        self.current.notice = None;
+        let source = if self.current.source == "auto" {
             easydict_services::detect_language(&input)
                 .unwrap_or("auto")
                 .to_owned()
         } else {
-            self.preferences.source.clone()
+            self.current.source.clone()
         };
         let target = self.target_for(&source);
-        self.growth = Default::default();
-        self.request = Some(Query {
+        self.current.auto_copy = OptionKey::CopyResult.enabled(&self.preferences);
+        self.current.growth = Default::default();
+        self.current.request = Some(Query {
             text: input,
             source,
             target,
         });
         if self.preferences.history_enabled
-            && let Some(query) = &self.request
+            && let Some(query) = &self.current.request
         {
             let record = records::Record::from_query(query, None);
             if let Err(e) = self.records.update(|r| r.remember(record)) {
-                self.notice = Some(e);
+                self.current.notice = Some(e);
             }
         }
-        self.cards = self
+        self.current.cards = self
             .active_services()
             .into_iter()
             .map(|service| Card {
@@ -655,8 +883,8 @@ impl App {
                 handle: None,
             })
             .collect();
-        if self.cards.is_empty() {
-            self.notice = Some(
+        if self.current.cards.is_empty() {
+            self.current.notice = Some(
                 self.label(
                     "Enable a service or add a dictionary in Preferences.",
                     "请在设置中启用服务或添加词典。",
@@ -664,14 +892,29 @@ impl App {
                 .to_owned(),
             );
         }
-        Task::batch((0..self.cards.len()).map(|i| self.lookup(i)))
+        let speak = if OptionKey::PlayAudio.enabled(&self.preferences)
+            && let Some(q) = &self.current.request
+            && q.source == "en"
+            && q.text.split_whitespace().count() == 1
+        {
+            Task::done(Message::Speak(
+                q.text.clone(),
+                self.preferences.pronunciation.clone(),
+            ))
+        } else {
+            Task::none()
+        };
+        Task::batch([
+            speak,
+            Task::batch((0..self.current.cards.len()).map(|i| self.lookup(i))),
+        ])
     }
 
     fn lookup(&mut self, index: usize) -> Task<Message> {
-        let Some(query) = self.request.clone() else {
+        let Some(query) = self.current.request.clone() else {
             return Task::none();
         };
-        let Some(card) = self.cards.get(index) else {
+        let Some(card) = self.current.cards.get(index) else {
             return Task::none();
         };
         if card.handle.is_some() {
@@ -679,7 +922,7 @@ impl App {
         }
         let service = card.service.clone();
         let provider = self.provider(&service);
-        let card = &mut self.cards[index];
+        let card = &mut self.current.cards[index];
         card.outcome = Outcome::Pending;
         card.expanded = true;
         card.partial.clear();
@@ -702,15 +945,31 @@ impl App {
             card.handle = Some(handle);
             return task;
         }
+        #[cfg(target_os = "macos")]
+        let names = self.preferences.apple_names.clone();
+        let mode = self.current.mode;
+        let answer = self.preferences.primary.clone();
         let (tx, rx) = async_channel::unbounded();
         let pending = Task::perform(
             async move {
                 if let Some(provider) = provider {
-                    return easydict_services::translate_progressively(
+                    return easydict_services::translate_query_with_answer(
                         &provider,
                         &query.text,
                         &query.source,
                         &query.target,
+                        &answer,
+                        {
+                            use easydict_services::QueryMode as Q;
+                            match mode {
+                                Mode::Standard => Q::Translation,
+                                Mode::Dictionary => Q::Dictionary,
+                                Mode::Sentence => Q::Sentence,
+                                Mode::Polishing => Q::Polishing,
+                                Mode::Summary => Q::Summary,
+                                Mode::Explain => Q::Explain,
+                            }
+                        },
                         |chunk| {
                             let _ =
                                 tx.try_send(Message::Delta(generation, index, chunk.to_owned()));
@@ -721,6 +980,20 @@ impl App {
                     .map_err(|e| e.to_string());
                 }
                 tokio::task::spawn_blocking(move || match service {
+                    #[cfg(target_os = "macos")]
+                    Service::AppleDictionary if !names.is_empty() => {
+                        easydict_platform::apple_dictionary_entries(&query.text, Some(&names)).map(
+                            |entries| {
+                                (!entries.is_empty()).then(|| {
+                                    entries
+                                        .iter()
+                                        .map(|v| format!("{}\n{}", v.dictionary, v.text))
+                                        .collect::<Vec<_>>()
+                                        .join("\n\n")
+                                })
+                            },
+                        )
+                    }
                     #[cfg(target_os = "macos")]
                     Service::AppleDictionary => easydict_platform::system_definition(&query.text),
                     #[cfg(target_os = "macos")]
@@ -756,7 +1029,7 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        if self.actions_open
+        if self.current.actions_open
             && !matches!(
                 message,
                 Message::Actions
@@ -767,15 +1040,15 @@ impl App {
                     | Message::Complete(..)
             )
         {
-            self.actions_open = false;
+            self.current.actions_open = false;
             if matches!(message, Message::Escape) {
                 return Task::none();
             }
         }
         match message {
-            Message::Actions => self.actions_open = !self.actions_open,
+            Message::Actions => self.current.actions_open = !self.current.actions_open,
             Message::Link(link) => {
-                let query = self.editor.text();
+                let query = self.current.editor.text();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || link.open(&query))
@@ -785,23 +1058,25 @@ impl App {
                     Message::ActionFinished,
                 );
             }
-            Message::Focus(id, focused) if id == self.main_window => {
-                self.focused = focused;
-                if focused {
-                    return self.dismiss_icon();
-                }
-            }
             Message::SelectionChanged(candidate) => {
                 let close = self.dismiss_icon();
                 if let Some(selection::Candidate {
                     position: Some(position),
                     text,
                 }) = candidate
-                    && !self.focused
+                    && self.focused.is_none()
                     && self.preferences.selection_icon
                     && self.editing.is_none()
                     && !self.ocr_running
                 {
+                    let p = &self.preferences;
+                    if text.chars().count() < p.selection_min
+                        || (!p.excluded_language.is_empty()
+                            && easydict_services::detect_language(&text)
+                                == Some(p.excluded_language.as_str()))
+                    {
+                        return close;
+                    }
                     let (id, open) = selection::popup(position);
                     self.icon = Some((id, text));
                     return close.chain(open);
@@ -817,45 +1092,149 @@ impl App {
                 let Some((_, text)) = self.icon.take() else {
                     return Task::none();
                 };
-                self.editor = text_editor::Content::with_text(&text);
-                self.editor_version = self.editor_version.wrapping_add(1);
-                return window::close(id)
-                    .chain(Task::batch([self.update(Message::Show), self.query()]));
+                return window::close(id).chain(Task::done(Message::Window(
+                    self.preferences.selection_window,
+                    Some(text),
+                )));
+            }
+            Message::SelectionError(version, e) if version == self.current.editor_version => {
+                let clear = if !OptionKey::KeepPrevious.enabled(&self.preferences) {
+                    self.update(Message::Clear)
+                } else {
+                    Task::none()
+                };
+                self.current.notice = Some(e);
+                return clear.chain(self.present(None));
+            }
+            Message::Present(value) => return self.present(value),
+            Message::ToggleInput => self.current.show_input = !self.current.show_input,
+            Message::ToggleLanguages => self.current.show_languages = !self.current.show_languages,
+            Message::SetMode(mode) => {
+                self.current.mode = mode;
+                return self.query();
             }
             Message::Edit(action) => {
-                if action.is_edit() {
-                    self.editor_version = self.editor_version.wrapping_add(1);
+                let edited = action.is_edit();
+                let paste = matches!(
+                    action,
+                    text_editor::Action::Edit(text_editor::Edit::Paste(_))
+                );
+                self.current.editor.perform(action);
+                if edited {
+                    self.current.editor_version += 1;
+                    if (paste && OptionKey::QueryPaste.enabled(&self.preferences))
+                        || OptionKey::QueryTyping.enabled(&self.preferences)
+                    {
+                        let version = self.current.editor_version;
+                        return Task::perform(
+                            tokio::time::sleep(std::time::Duration::from_millis(if paste {
+                                40
+                            } else {
+                                450
+                            })),
+                            move |_| Message::Debounced(version),
+                        );
+                    }
                 }
-                self.editor.perform(action);
             }
-            Message::Submit => return self.query(),
+            Message::Debounced(version) if self.current.editor_version == version => {
+                return self.query();
+            }
+            Message::FocusInput => {
+                self.current.show_input = true;
+                return operation::focus(self.current.input_id());
+            }
+            Message::ClearInput => {
+                self.current.editor = text_editor::Content::new();
+                self.current.editor_version += 1;
+                return operation::focus(self.current.input_id());
+            }
+            Message::CopyInput => return iced::clipboard::write(self.current.editor.text()),
+            Message::SpeakInput => {
+                return self.update(Message::Speak(
+                    self.current.editor.text(),
+                    self.current.source.clone(),
+                ));
+            }
+            Message::HidePane => return self.update(Message::CloseWindow(self.current.id)),
+            Message::AnkiFirst if self.preferences.anki.enabled => {
+                if let Some(i) = self
+                    .current
+                    .cards
+                    .iter()
+                    .position(|c| matches!(c.outcome, Outcome::Text(_)))
+                {
+                    return self.update(Message::AddNote(i));
+                }
+            }
+            Message::FontStep(n) => {
+                self.preferences.font_size = self
+                    .preferences
+                    .font_size
+                    .saturating_add_signed(n)
+                    .clamp(11, 24);
+                self.current.notice = self.preferences.save().err();
+            }
+            Message::CopyFirst => {
+                if let Some(text) = self.current.cards.iter().find_map(|c| {
+                    if let Outcome::Text(s) = &c.outcome {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                }) {
+                    return iced::clipboard::write(text);
+                }
+            }
+            Message::DictionaryAnchor(id) => return dictionaries::jump(id),
+            Message::DictionaryAudio(audio) => {
+                return Task::perform(dictionaries::play(audio), Message::ActionFinished);
+            }
+            Message::Submit => {
+                self.current.editor_version += 1;
+                return self.query();
+            }
             Message::Clear => {
                 self.cancel_queries();
-                self.editor = text_editor::Content::new();
-                self.editor_version = self.editor_version.wrapping_add(1);
-                self.cards.clear();
-                self.notice = None;
-                self.request = None;
-                return window::resize(self.main_window, self.query_size)
-                    .chain(operation::focus("query"));
+                self.current.editor = text_editor::Content::new();
+                self.current.editor_version = self.current.editor_version.wrapping_add(1);
+                self.current.cards.clear();
+                self.current.notice = None;
+                self.current.request = None;
+                return window::resize(self.current.id, self.current.query_size)
+                    .chain(operation::focus(self.current.input_id()));
             }
-            Message::Source(lang) => self.preferences.source = lang.code.into(),
-            Message::Target(lang) => self.preferences.target = lang.code.into(),
-            Message::Swap if self.editing.is_none() => {
-                let previous = if self.preferences.source == "auto" {
-                    easydict_services::detect_language(&self.editor.text()).map(str::to_owned)
+            Message::Source(lang) => {
+                self.current.source = lang.code.into();
+                if !self.current.cards.is_empty() {
+                    return self.query();
+                }
+            }
+            Message::Target(lang) => {
+                self.current.target = lang.code.into();
+                if !self.current.cards.is_empty() {
+                    return self.query();
+                }
+            }
+            Message::Swap => {
+                let previous = if self.current.source == "auto" {
+                    easydict_services::detect_language(&self.current.editor.text())
+                        .map(str::to_owned)
                 } else {
-                    Some(self.preferences.source.clone())
+                    Some(self.current.source.clone())
                 };
                 if let Some(previous) = previous {
                     let next = self.target_for(&previous);
-                    self.preferences.target = previous;
-                    self.preferences.source = next;
+                    self.current.target = previous;
+                    self.current.source = next;
+                    if !self.current.cards.is_empty() {
+                        return self.query();
+                    }
                 }
             }
-            Message::Swap => {}
+
             Message::Delta(token, index, chunk) => {
-                if let Some(card) = self.cards.get_mut(index)
+                if let Some(card) = self.current.cards.get_mut(index)
                     && card.token == token
                     && card.handle.is_some()
                 {
@@ -863,12 +1242,12 @@ impl App {
                 }
             }
             Message::EntryLink(word) => {
-                self.editor = text_editor::Content::with_text(&word);
-                self.editor_version = self.editor_version.wrapping_add(1);
+                self.current.editor = text_editor::Content::with_text(&word);
+                self.current.editor_version = self.current.editor_version.wrapping_add(1);
                 return self.query();
             }
             Message::Local(token, i, result) => {
-                if let Some(card) = self.cards.get_mut(i)
+                if let Some(card) = self.current.cards.get_mut(i)
                     && card.token == token
                     && card.handle.is_some()
                 {
@@ -885,12 +1264,12 @@ impl App {
                 }
             }
             Message::Complete(generation, i, result) => {
-                if let Some(card) = self.cards.get_mut(i)
+                if let Some(card) = self.current.cards.get_mut(i)
                     && card.token == generation
                     && card.handle.take().is_some()
                 {
                     if let (Ok(Some(translation)), Some(dir), Some(query)) =
-                        (&result, &self.preferences.notebook, &self.request)
+                        (&result, &self.preferences.notebook, &self.current.request)
                         && let Err(e) = records::append_vocabulary(
                             dir,
                             query,
@@ -898,29 +1277,49 @@ impl App {
                             translation.dictionary_entry.as_ref(),
                         )
                     {
-                        self.notice = Some(e);
+                        self.current.notice = Some(e);
                     }
                     card.outcome = match result {
                         Ok(Some(s)) => {
+                            if self.preferences.history_enabled
+                                && let Some(q) = &self.current.request
+                                && self
+                                    .records
+                                    .history
+                                    .iter()
+                                    .any(|r| r.text == q.text && r.translation.is_none())
+                            {
+                                let _ = self.records.update(|records| {
+                                    if let Some(r) = records
+                                        .history
+                                        .iter_mut()
+                                        .find(|r| r.text == q.text && r.translation.is_none())
+                                    {
+                                        r.translation = Some(s.text.clone());
+                                    }
+                                });
+                            }
                             card.dictionary = s.dictionary_entry;
                             Outcome::Text(s.text)
                         }
                         Ok(None) => Outcome::NotFound,
                         Err(e) => Outcome::Error(e),
                     };
+                    return self.copy_ready();
                 }
             }
 
             Message::Stop(i) => {
-                if let Some(card) = self.cards.get_mut(i)
+                if let Some(card) = self.current.cards.get_mut(i)
                     && let Some(handle) = card.handle.take()
                 {
                     handle.abort();
                     card.outcome = Outcome::Stopped;
+                    return self.copy_ready();
                 }
             }
             Message::Toggle(i) => {
-                if let Some(card) = self.cards.get_mut(i) {
+                if let Some(card) = self.current.cards.get_mut(i) {
                     card.expanded = !card.expanded;
                 }
             }
@@ -934,7 +1333,7 @@ impl App {
                             return keychain::run(slot, id, action, slot.current(keys).into());
                         }
                         Ok(_) => {}
-                        Err(e) => self.notice = Some(e),
+                        Err(e) => self.current.notice = Some(e),
                     }
                 }
             }
@@ -953,7 +1352,7 @@ impl App {
                     match result {
                         Ok(Some(value)) => {
                             slot.set(keys, value.0);
-                            self.notice = Some(
+                            self.current.notice = Some(
                                 self.label(
                                     "Loaded from the system key store.",
                                     "已从系统密钥库读取。",
@@ -964,7 +1363,7 @@ impl App {
                         Ok(None) if matches!(action, keychain::Action::Forget) => {
                             slot.set(keys, String::new());
 
-                            self.notice = Some(
+                            self.current.notice = Some(
                                 self.label(
                                     "Removed from the system key store.",
                                     "已从系统密钥库移除。",
@@ -973,34 +1372,34 @@ impl App {
                             );
                         }
                         Ok(None) if matches!(action, keychain::Action::Save) => {
-                            self.notice = Some(
+                            self.current.notice = Some(
                                 self.label("Saved in the system key store.", "已存入系统密钥库。")
                                     .into(),
                             )
                         }
                         Ok(None) => {
-                            self.notice = Some(
+                            self.current.notice = Some(
                                 self.label("No saved key.", "系统密钥库中没有此密钥。")
                                     .into(),
                             )
                         }
-                        Err(e) => self.notice = Some(e),
+                        Err(e) => self.current.notice = Some(e),
                     }
                 }
             }
             Message::ListenerStatus(s) => self.listener_status = s,
             Message::Url(url) => match easydict_platform::query_from_url(&url) {
                 Ok(value) => {
-                    self.editor = text_editor::Content::with_text(&value);
-                    self.editor_version = self.editor_version.wrapping_add(1);
-                    self.editing = None;
-                    let show = self.update(Message::Show);
+                    self.current.editor = text_editor::Content::with_text(&value);
+                    self.current.editor_version = self.current.editor_version.wrapping_add(1);
+                    let show = self.present(None);
                     return Task::batch([show, self.query()]);
                 }
-                Err(e) => self.notice = Some(e),
+                Err(e) => self.current.notice = Some(e),
             },
             Message::AddNote(i) if self.preferences.anki.enabled && !self.adding_note => {
-                let (Some(query), Some(card)) = (&self.request, self.cards.get(i)) else {
+                let (Some(query), Some(card)) = (&self.current.request, self.current.cards.get(i))
+                else {
                     return Task::none();
                 };
                 let Outcome::Text(value) = &card.outcome else {
@@ -1017,18 +1416,19 @@ impl App {
                             Message::NoteResult,
                         );
                     }
-                    Err(error) => self.notice = Some(error),
+                    Err(error) => self.current.notice = Some(error),
                 }
             }
             Message::NoteResult(result) => {
                 self.adding_note = false;
-                self.notice = Some(match result {
+                self.current.notice = Some(match result {
                     Ok(()) => self.label("Added to Anki.", "已添加到 Anki。").to_owned(),
                     Err(error) => format!("Anki: {error}"),
                 });
             }
             Message::Favorite(i) => {
-                if let (Some(query), Some(card)) = (&self.request, self.cards.get(i))
+                if let (Some(query), Some(card)) =
+                    (&self.current.request, self.current.cards.get(i))
                     && let Outcome::Text(value) = &card.outcome
                 {
                     let record = records::Record::from_query(query, Some(value.clone()));
@@ -1037,7 +1437,7 @@ impl App {
                             r.favorites.insert(0, record);
                         }
                     }) {
-                        self.notice = Some(e);
+                        self.current.notice = Some(e);
                     }
                 }
             }
@@ -1050,16 +1450,15 @@ impl App {
                     })
                     .retain(|q| q.text != term)
                 }) {
-                    self.notice = Some(e);
+                    self.current.notice = Some(e);
                 }
             }
             Message::OpenRecord(record) => {
-                self.editing = None;
-                self.editor = text_editor::Content::with_text(&record.text);
-                self.editor_version = self.editor_version.wrapping_add(1);
-                self.preferences.source = record.source;
-                self.preferences.target = record.target;
-                return self.query();
+                self.current.editor = text_editor::Content::with_text(&record.text);
+                self.current.editor_version = self.current.editor_version.wrapping_add(1);
+                self.current.source = record.source;
+                self.current.target = record.target;
+                return self.present(None).chain(self.query());
             }
             Message::ExportCsv => {
                 let history = self.history_tab;
@@ -1115,7 +1514,7 @@ impl App {
             }
             Message::Imported(history, result) => match result {
                 Ok(rows) if !rows.is_empty() => {
-                    self.notice = self
+                    self.current.notice = self
                         .records
                         .update(|records| {
                             let list = if history {
@@ -1129,7 +1528,7 @@ impl App {
                         })
                         .err();
                 }
-                Err(error) => self.notice = Some(error),
+                Err(error) => self.current.notice = Some(error),
                 _ => {}
             },
             Message::ClearRecords => {
@@ -1155,7 +1554,7 @@ impl App {
                 .and_then(Task::done);
             }
             Message::ConfirmClear(history) => {
-                self.notice = self
+                self.current.notice = self
                     .records
                     .update(|records| {
                         if history {
@@ -1167,7 +1566,16 @@ impl App {
                     .err()
             }
             Message::HistoryTab(history) => self.history_tab = history,
-            Message::Section(s) => self.section = s,
+            Message::Section(s) => {
+                self.section = s;
+                self.current.notice = None;
+                if let Some(id) = self.settings_id {
+                    return window::resize(id, s.size()).chain(operation::snap_to(
+                        "prefs-scroll",
+                        iced::widget::scrollable::RelativeOffset::START,
+                    ));
+                }
+            }
             Message::ChooseNotebook => {
                 return Task::perform(
                     async {
@@ -1179,53 +1587,9 @@ impl App {
                     Message::NotebookDir,
                 );
             }
-            Message::OpenPreferences => {
-                if self.editing.is_none() {
-                    self.editing = Some((self.preferences.clone(), self.credentials.clone()));
-                    self.notice = None;
-                    return Task::batch([
-                        self.dismiss_icon(),
-                        window::resize(self.main_window, iced::Size::new(580., 550.)),
-                    ]);
-                }
-            }
-            Message::ClosePreferences => {
-                self.editing = None;
-                self.notice = None;
-                return window::resize(self.main_window, self.query_size)
-                    .chain(operation::focus("query"));
-            }
-            Message::SavePreferences => {
-                if let Some((p, keys)) = &self.editing {
-                    if p.http_enabled && !matches!(p.http_port.parse::<u16>(), Ok(1..=65535)) {
-                        self.notice = Some(
-                            self.label("Choose a port from 1 to 65535.", "端口应为 1 至 65535。")
-                                .into(),
-                        );
-                        return Task::none();
-                    }
-                    if let Err(e) = p.save() {
-                        self.notice = Some(e);
-                        return Task::none();
-                    }
-                    let changed = p.dictionaries != self.preferences.dictionaries
-                        || p.disabled_dictionaries != self.preferences.disabled_dictionaries;
-                    self.preferences = p.clone();
-                    self.credentials = keys.clone();
-                    self.editing = None;
-                    if changed {
-                        self.cancel_queries();
-                        self.cards.clear();
-                        self.request = None;
-                        self.dictionaries = Default::default();
-                    }
-                    self.set_source_languages();
-                    self.configure_listener();
-                    self.notice = None;
-                    return window::resize(self.main_window, self.query_size)
-                        .chain(operation::focus("query"));
-                }
-            }
+            Message::OpenPreferences => return self.open_preferences(),
+            Message::ClosePreferences => return self.close_preferences(),
+            Message::SavePreferences => return self.save_preferences(),
             Message::Dropped(path) => {
                 let ext = path
                     .extension()
@@ -1235,9 +1599,10 @@ impl App {
                 if matches!(ext.as_str(), "mdx" | "mdd") {
                     let resize = self.update(Message::OpenPreferences);
                     self.section = Section::Services;
+                    self.service_detail = Some(Service::Dictionary(PathBuf::new()));
                     return Task::batch([
                         resize,
-                        self.update(Message::DictionaryPicked(Some(path))),
+                        self.update(Message::DictionaryPicked(self.settings_id, Some(path))),
                     ]);
                 }
                 if self.editing.is_none()
@@ -1249,7 +1614,21 @@ impl App {
                     return self.update(Message::ImagePicked(Some(path)));
                 }
             }
+            Message::DictionaryPicked(session, Some(path))
+                if self.settings_id == session && session.is_some() =>
+            {
+                let kind = self.service_kind;
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || dictionaries::headword_path(path))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    move |result| Message::DictionaryChecked(session, kind, result),
+                );
+            }
             Message::PickDictionary => {
+                let session = self.settings_id;
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
@@ -1258,25 +1637,33 @@ impl App {
                             .await
                             .map(|f| f.path().to_owned())
                     },
-                    Message::DictionaryPicked,
+                    move |path| Message::DictionaryPicked(session, path),
                 );
             }
             Message::Copy(value) => return iced::clipboard::write(value),
             Message::Speak(value, lang) => {
+                #[cfg(target_os = "macos")]
+                let voice = self.preferences.voice.clone();
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || easydict_platform::speak(&value, &lang))
-                            .await
-                            .map_err(|e| e.to_string())?
+                        tokio::task::spawn_blocking(move || {
+                            #[cfg(target_os = "macos")]
+                            if !voice.is_empty() {
+                                return easydict_platform::speak_with_voice(&value, &voice);
+                            }
+                            easydict_platform::speak(&value, &lang)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
                     },
                     Message::ActionFinished,
                 );
             }
-            Message::ActionFinished(result) => self.notice = result.err(),
-            Message::ContentHeight(size) if self.editing.is_none() => {
-                self.layout_version = self.layout_version.wrapping_add(1);
-                let version = self.layout_version;
-                let id = self.main_window;
+            Message::ActionFinished(result) => self.current.notice = result.err(),
+            Message::ContentHeight(size) => {
+                self.current.layout_version = self.current.layout_version.wrapping_add(1);
+                let version = self.current.layout_version;
+                let id = self.current.id;
                 return window::size(id).then(move |current| {
                     window::monitor_size(id).map(move |monitor| {
                         Message::Layout(
@@ -1289,13 +1676,15 @@ impl App {
                 });
             }
             Message::Layout(version, current, content, screen)
-                if version == self.layout_version && self.editing.is_none() =>
+                if version == self.current.layout_version =>
             {
-                let cap = (screen * 0.8).max(240.);
-                let height = if self.cards.is_empty() && self.notice.is_none() {
-                    302.0_f32.min(cap)
-                } else if !self.pinned
+                let cap = (screen * f32::from(self.preferences.max_height.clamp(30, 100)) / 100.)
+                    .max(self.current.minimum());
+                let height = if self.current.cards.is_empty() && self.current.notice.is_none() {
+                    self.current.minimum().min(cap)
+                } else if !self.current.pinned
                     && self
+                        .current
                         .cards
                         .iter()
                         .any(|c| c.handle.is_some() && !c.partial.is_empty())
@@ -1305,37 +1694,37 @@ impl App {
                         current.height.into(),
                         screen.into(),
                         cap.into(),
-                        self.growth,
+                        self.current.growth,
                     );
-                    self.growth = next;
+                    self.current.growth = next;
                     height as f32
                 } else {
-                    content.clamp(302.0_f32.min(cap), cap)
+                    content.clamp(self.current.minimum().min(cap), cap)
                 };
-                self.query_size = iced::Size::new(current.width, height);
+                self.current.query_size = iced::Size::new(current.width, height);
                 if (current.height - height).abs() > 1.0 {
-                    return window::resize(self.main_window, self.query_size);
+                    return window::resize(self.current.id, self.current.query_size);
                 }
             }
-            Message::ContentHeight(_) => {}
+
             Message::Theme(mode) => self.dark = matches!(mode, iced::theme::Mode::Dark),
-            Message::Drag => return window::oldest().and_then(window::drag),
+            Message::DragPreferences => {
+                return self.settings_id.map_or_else(Task::none, window::drag);
+            }
+            Message::Drag => return window::drag(self.current.id),
             Message::Pin => {
-                self.pinned = !self.pinned;
-                let level = if self.pinned {
+                self.current.pinned = !self.current.pinned;
+                let level = if self.current.pinned {
                     window::Level::AlwaysOnTop
                 } else {
                     window::Level::Normal
                 };
-                return window::oldest().and_then(move |id| window::set_level(id, level));
+                return window::set_level(self.current.id, level);
             }
-            Message::TraySettings => {
-                let s = self.update(Message::OpenPreferences);
-                return self.update(Message::Show).chain(s);
-            }
+            Message::TraySettings => return self.update(Message::OpenPreferences),
             Message::Quit => return iced::exit(),
-            Message::CloseWindow(id) if id == self.main_window => {
-                return if self.tray_active {
+            Message::CloseWindow(id) if id == self.current.id => {
+                return if self.tray_active || id != self.main_window {
                     window::set_mode(id, window::Mode::Hidden)
                 } else {
                     iced::exit()
@@ -1349,43 +1738,56 @@ impl App {
                 }
             }
             Message::Show => {
-                return window::oldest().and_then(|id| {
-                    Task::batch([
-                        window::set_mode(id, window::Mode::Windowed),
-                        window::gain_focus(id),
-                        operation::focus("query"),
-                    ])
-                });
+                if OptionKey::ClearInput.enabled(&self.preferences) {
+                    let clear = self.update(Message::Clear);
+                    return clear.chain(self.present(None));
+                }
+                return self.present(None);
             }
-            Message::Capture | Message::Selection
-                if !self.ocr_running && self.editing.is_none() =>
-            {
-                let language = self.preferences.source.clone();
-                let version = self.editor_version;
-                let capture = matches!(message, Message::Capture);
+            #[cfg(target_os = "macos")]
+            Message::Replace(polish) => return self.replace_selection(polish),
+            #[cfg(target_os = "macos")]
+            Message::Replaced(result) => {
+                self.replacing = false;
+                if let Err(error) = result {
+                    self.current.notice = Some(error);
+                    return self.activate();
+                }
+            }
+            Message::Capture | Message::CaptureOnly if !self.ocr_running => {
+                let ocr = recognition::Recognition::new(self);
+                let version = self.current.editor_version;
+                self.capture_only = matches!(message, Message::CaptureOnly);
                 self.ocr_running = true;
-                self.notice = None;
-                return window::oldest().and_then(move |id| {
-                    let language = language.clone();
+                self.current.notice = None;
+                return Task::done(self.current.id).then(move |id| {
+                    let ocr = ocr.clone();
                     window::mode(id).then(move |original_mode| {
-                        let language = language.clone();
+                        let ocr = ocr.clone();
                         window::set_mode(id, window::Mode::Hidden).chain(Task::perform(
                             async move {
                                 tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                                tokio::task::spawn_blocking(move || {
-                                    if capture {
-                                        easydict_platform::capture_text(&language)
-                                    } else {
-                                        easydict_platform::selected_text()
-                                    }
-                                })
-                                .await
-                                .map_err(|e| e.to_string())?
+                                ocr.run(recognition::Input::Selection).await
                             },
                             move |result| Message::ExternalDone(id, original_mode, version, result),
                         ))
                     })
                 });
+            }
+            Message::ExternalDone(id, mode, _, result) if self.capture_only => {
+                self.ocr_running = false;
+                self.capture_only = false;
+                let restore = window::set_mode(id, mode);
+                return match result {
+                    Ok(text) if !text.trim().is_empty() => {
+                        restore.chain(iced::clipboard::write(text))
+                    }
+                    Err(e) => {
+                        self.current.notice = Some(e);
+                        restore
+                    }
+                    _ => restore,
+                };
             }
             Message::ExternalDone(id, mode, version, result) => {
                 return window::set_mode(
@@ -1399,7 +1801,7 @@ impl App {
                 .chain(window::gain_focus(id))
                 .chain(self.update(Message::Recognized(version, result)));
             }
-            Message::Capture | Message::Selection => {}
+            Message::Capture | Message::CaptureOnly => {}
             Message::PickImage if !self.ocr_running => {
                 return Task::perform(
                     async {
@@ -1412,33 +1814,43 @@ impl App {
                     Message::ImagePicked,
                 );
             }
-            Message::ImagePicked(Some(path)) if !self.ocr_running => {
-                let language = self.preferences.source.clone();
-                let version = self.editor_version;
+            Message::ImagePicked(Some(_)) | Message::ClipboardOcr if !self.ocr_running => {
+                let input = match message {
+                    Message::ImagePicked(Some(path)) => recognition::Input::File(path),
+                    _ => recognition::Input::Clipboard,
+                };
+                let ocr = recognition::Recognition::new(self);
+                let version = self.current.editor_version;
                 self.ocr_running = true;
-                self.notice = None;
-                return Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            easydict_platform::recognize_image(&path, &language)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                    },
-                    move |r| Message::Recognized(version, r),
-                );
+                self.capture_only = false;
+                self.current.notice = None;
+                return Task::perform(ocr.run(input), move |r| Message::Recognized(version, r));
             }
-            Message::ImagePicked(_) | Message::PickImage => {}
+            Message::ImagePicked(_) | Message::ClipboardOcr | Message::PickImage => {}
             Message::Recognized(version, result) => {
                 self.ocr_running = false;
                 match result {
-                    Ok(value) if self.editor_version == version && !value.trim().is_empty() => {
-                        self.editor = text_editor::Content::with_text(&value);
-                        self.editor_version = self.editor_version.wrapping_add(1);
-                        return self.query();
+                    Ok(value)
+                        if self.current.editor_version == version && !value.trim().is_empty() =>
+                    {
+                        self.current.editor = text_editor::Content::with_text(&value);
+                        self.current.editor_version += 1;
+                        self.current.show_input = true;
+                        let copy = if OptionKey::CopyOcr.enabled(&self.preferences) {
+                            iced::clipboard::write(value)
+                        } else {
+                            Task::none()
+                        };
+                        if OptionKey::QueryOcr.enabled(&self.preferences) {
+                            return copy.chain(self.query());
+                        }
+                        self.cancel_queries();
+                        self.current.cards.clear();
+                        self.current.request = None;
+                        return copy;
                     }
-                    Ok(_) if self.editor_version != version => {
-                        self.notice = Some(
+                    Ok(_) if self.current.editor_version != version => {
+                        self.current.notice = Some(
                             self.label(
                                 "OCR finished after the input was edited.",
                                 "识别期间输入已更改。",
@@ -1447,22 +1859,31 @@ impl App {
                         )
                     }
                     Ok(_) => {
-                        self.notice =
+                        self.current.notice =
                             Some(self.label("No text recognized.", "未识别到文字。").into())
                     }
-                    Err(e) => self.notice = Some(e),
+                    Err(e) => self.current.notice = Some(e),
                 }
             }
-            Message::Escape if self.editing.is_some() => {
-                return self.update(Message::ClosePreferences);
-            }
-            Message::Escape if self.cards.iter().any(|c| c.handle.is_some()) => {
+            Message::Escape if self.current.cards.iter().any(|c| c.handle.is_some()) => {
                 self.cancel_queries()
             }
-            Message::Escape => return self.update(Message::CloseWindow(self.main_window)),
+            Message::Escape => return self.update(Message::CloseWindow(self.current.id)),
             msg => {
                 if let Some((p, keys)) = &mut self.editing {
                     match msg {
+                        Message::Enable(service, on) if self.service_kind != WindowKind::Main => {
+                            let mut order = Self::service_keys(p, self.service_kind);
+                            let key = service.key();
+                            order.retain(|v| v != &key);
+                            if on {
+                                order.push(key);
+                            }
+                            p.window_services.insert(self.service_kind, order);
+                        }
+                        Message::Enable(Service::Dictionary(_), on) => p.mute_mdict = !on,
+                        #[cfg(target_os = "macos")]
+                        Message::ReplacementModel(i, value) => p.replacement_models[i] = value,
                         Message::Enable(Service::Google, value) => p.google = value,
                         Message::Enable(Service::Youdao, value) => p.youdao = value,
                         Message::Enable(Service::Ollama, value) => p.ollama = value,
@@ -1504,20 +1925,34 @@ impl App {
                         Message::ProfileKey(i, v) => {
                             keys.profiles.insert(PROFILES[i].id.into(), v.0);
                         }
-                        Message::DictionaryPicked(Some(path)) => {
-                            match dictionaries::headword_path(path) {
+                        Message::DictionaryChecked(session, kind, result)
+                            if session == self.settings_id =>
+                        {
+                            match result {
                                 Ok(path) if !p.dictionaries.contains(&path) => {
-                                    p.dictionaries.push(path)
+                                    p.dictionaries.push(path);
+                                    p.mute_mdict = false;
+                                    if let Some(services) = p.window_services.get_mut(&kind)
+                                        && !services.iter().any(|v| v == "MDict")
+                                    {
+                                        services.push("MDict".into())
+                                    }
                                 }
                                 Ok(_) => self.dictionaries = Default::default(),
-                                Err(error) => self.notice = Some(error),
+                                Err(error) => self.current.notice = Some(error),
                             }
                         }
                         Message::Appearance(mode) => p.dark_mode = mode,
                         Message::AnkiEnabled(v) => p.anki.enabled = v,
-                        Message::AnkiUrl(v) => p.anki.endpoint = v,
+                        Message::AnkiUrl(v) => {
+                            self.metadata = None;
+                            p.anki.endpoint = v
+                        }
                         Message::AnkiDeck(v) => p.anki.deck = v,
-                        Message::AnkiModel(v) => p.anki.model = v,
+                        Message::AnkiModel(v) => {
+                            self.metadata = None;
+                            p.anki.model = v
+                        }
                         Message::AnkiField(i, is_name, value) => {
                             if let Some(field) = p.anki.fields.get_mut(i) {
                                 if is_name {
@@ -1544,14 +1979,29 @@ impl App {
                             p.dictionaries.swap(i, j)
                         }
                         Message::RemoveDictionary(path) => {
+                            self.dictionaries = Default::default();
                             p.dictionaries.retain(|p| p != &path);
                             p.disabled_dictionaries.remove(&path);
                         }
-                        _ => {}
+                        other => return self.configure(other),
                     }
+                } else {
+                    return self.configure(msg);
                 }
             }
         }
         Task::none()
+    }
+}
+
+fn sort_services(p: &Preferences, services: &mut [Service]) {
+    if !p.service_order.is_empty() {
+        services.sort_by_cached_key(|s| {
+            let key = s.key();
+            p.service_order
+                .iter()
+                .position(|id| *id == key)
+                .unwrap_or(usize::MAX)
+        });
     }
 }

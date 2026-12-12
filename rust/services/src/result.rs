@@ -18,6 +18,22 @@ pub struct DictionaryEntry {
     pub exchanges: Vec<Exchange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub simple_words: Vec<SimpleWord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etymology: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synonyms: Vec<WordPart>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub antonyms: Vec<WordPart>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collocation: Vec<WordPart>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SimpleWord {
+    pub word: String,
+    pub means: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

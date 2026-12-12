@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response, Sse, sse::Event},
 };
-use easydict_services::{ChatEvent, open_chat_stream};
+use easydict_services::{ChatEvent, query_stream};
 use futures_util::StreamExt;
 use serde_json::json;
 use std::{convert::Infallible, sync::Arc};
@@ -20,24 +20,54 @@ pub(super) async fn translate(
         .providers
         .get(&request.service_type)
         .ok_or_else(|| errors::unsupported_service(&request.service_type))?;
-    let outbound = easydict_services::stream_request(provider, &request.text, request.source(),
-        service_tag(&request.target_language)).map_err(ApiError::bad)?
-        .ok_or_else(|| errors::api(&format!("{} is not stream service, which does not support 'streamTranslate'. Please use 'translate' instead.", request.service_type)))?;
-    let mut upstream = open_chat_stream(outbound).await.map_err(ApiError::bad)?;
     let source = request.source().to_owned();
+    let target = service_tag(&request.target_language);
+    let answer = config
+        .first_language
+        .as_deref()
+        .map(service_tag)
+        .unwrap_or(target);
+    let stream = query_stream(
+        provider,
+        &request.text,
+        &source,
+        target,
+        answer,
+        request.mode()?,
+    )
+    .await
+    .map_err(ApiError::bad)?;
+    let mut upstream = stream.ok_or_else(|| {
+        errors::api(&format!(
+            "{} is not stream service, which does not support 'streamTranslate'. Please use 'translate' instead.",
+            request.service_type
+        ))
+    })?;
     let stream = async_stream::stream! {
         let mut model = String::new();
         let mut translation = String::new();
         let mut completed = false;
         while let Some(event) = upstream.next().await {
             match event {
-                Ok(ChatEvent::Chunk { raw, content, model: name, finished }) => {
-                    if let Some(name) = name { model = name; }
-                    if let Some(content) = content { translation.push_str(&content); }
+                Ok(ChatEvent::Chunk {
+                    raw,
+                    content,
+                    model: name,
+                    finished,
+                }) => {
+                    if let Some(name) = name {
+                        model = name;
+                    }
+                    if let Some(content) = content {
+                        translation.push_str(&content);
+                    }
                     completed |= finished;
                     yield Ok::<_, Infallible>(Event::default().data(raw));
                 }
-                Ok(ChatEvent::Done) => { completed = true; break; }
+                Ok(ChatEvent::Done) => {
+                    completed = true;
+                    break;
+                }
                 Ok(ChatEvent::Error { raw }) => {
                     completed = false;
                     yield Ok(Event::default().data(raw));
@@ -50,7 +80,9 @@ pub(super) async fn translate(
                 }
             }
         }
-        if completed { request.notify(&config, &source, translation); }
+        if completed {
+            request.notify(&config, &source, translation);
+        }
     };
     let mut response = Sse::new(stream).into_response();
     response

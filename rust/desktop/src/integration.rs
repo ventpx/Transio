@@ -1,0 +1,444 @@
+//! Native preferences operations and staged changes shared by query windows.
+use super::*;
+use settings::OptionKey as O;
+
+impl App {
+    pub fn open_preferences(&mut self) -> Task<Message> {
+        if let Some(id) = self.settings_id {
+            return window::gain_focus(id);
+        }
+        self.editing = Some((self.preferences.clone(), self.credentials.clone()));
+        self.current.notice = None;
+        let mut settings = main_settings();
+        settings.size = self.section.size();
+        settings.min_size = Some(iced::Size::new(570., 280.));
+        let (id, task) = window::open(settings);
+        self.settings_id = Some(id);
+        Task::batch([
+            self.dismiss_icon(),
+            task.discard().chain(window::gain_focus(id)),
+            #[cfg(target_os = "macos")]
+            Task::perform(
+                async {
+                    tokio::task::spawn_blocking(easydict_platform::apple_dictionary_names)
+                        .await
+                        .map_err(|e| e.to_string())?
+                },
+                Message::AppleNames,
+            ),
+            #[cfg(target_os = "macos")]
+            Task::perform(
+                async {
+                    tokio::task::spawn_blocking(easydict_platform::system_voices)
+                        .await
+                        .map_err(|e| e.to_string())?
+                },
+                Message::Voices,
+            ),
+        ])
+    }
+
+    pub fn close_preferences(&mut self) -> Task<Message> {
+        self.editing = None;
+        self.pending_import = None;
+        self.current.notice = None;
+        self.metadata = None;
+        self.settings_id
+            .take()
+            .map_or_else(Task::none, window::close)
+    }
+
+    pub fn save_preferences(&mut self) -> Task<Message> {
+        let Some((p, keys)) = &self.editing else {
+            return Task::none();
+        };
+        if p.http_enabled && !matches!(p.http_port.parse::<u16>(), Ok(1..=65535)) {
+            self.current.notice = Some(
+                self.label("Choose a port from 1 to 65535.", "端口应为 1 至 65535。")
+                    .into(),
+            );
+            return Task::none();
+        }
+        if p.primary == p.secondary {
+            self.current.notice = Some(
+                self.label(
+                    "Choose two different languages.",
+                    "第一语言和第二语言不能相同。",
+                )
+                .into(),
+            );
+            return Task::none();
+        }
+        let mut shortcuts_changed = false;
+        #[cfg(target_os = "macos")]
+        let mut login_changed = false;
+        let saved = (|| {
+            if p.keys != self.preferences.keys {
+                self.shortcuts.change(&p.keys)?;
+                shortcuts_changed = true;
+            }
+            #[cfg(target_os = "macos")]
+            if O::Login.enabled(p) != O::Login.enabled(&self.preferences) {
+                login(O::Login.enabled(p))?;
+                login_changed = true;
+            }
+            p.save()?;
+            if let Some(import) = &self.pending_import
+                && let Err(error) = self.records.update(|data| migration::merge(data, import))
+            {
+                self.preferences
+                    .save()
+                    .map_err(|e| format!("{error}. Rollback: {e}"))?;
+                return Err(error);
+            }
+            Ok::<(), String>(())
+        })();
+        if let Err(e) = saved {
+            if shortcuts_changed {
+                let _ = self.shortcuts.change(&self.preferences.keys);
+            }
+            #[cfg(target_os = "macos")]
+            if login_changed {
+                let _ = login(O::Login.enabled(&self.preferences));
+            }
+            self.current.notice = Some(e);
+            return Task::none();
+        }
+        let changed = Self::enabled(p) != Self::enabled(&self.preferences)
+            || p.window_services != self.preferences.window_services
+            || p.apple_names != self.preferences.apple_names
+            || self.pending_import.is_some()
+            || p.source != self.preferences.source
+            || p.target != self.preferences.target
+            || p.primary != self.preferences.primary
+            || p.secondary != self.preferences.secondary
+            || p.ollama_model != self.preferences.ollama_model
+            || p.ollama_url != self.preferences.ollama_url
+            || p.openai_model != self.preferences.openai_model
+            || p.openai_url != self.preferences.openai_url
+            || p.notebook != self.preferences.notebook
+            || p.dictionaries != self.preferences.dictionaries
+            || p.disabled_dictionaries != self.preferences.disabled_dictionaries
+            || p.profiles != self.preferences.profiles
+            || *keys != self.credentials;
+        if changed {
+            self.dictionaries = Default::default();
+        }
+        for pane in std::iter::once(&mut self.current).chain(self.others.iter_mut()) {
+            if p.source != self.preferences.source {
+                pane.source = p.source.clone()
+            }
+            if p.target != self.preferences.target {
+                pane.target = p.target.clone()
+            }
+            if pane.kind != WindowKind::Main {
+                let mini = pane.kind == WindowKind::Mini;
+                pane.show_input = if mini {
+                    O::ShowMiniInput
+                } else {
+                    O::ShowFixedInput
+                }
+                .enabled(p);
+                pane.show_languages = if mini {
+                    O::ShowMiniLanguages
+                } else {
+                    O::ShowFixedLanguages
+                }
+                .enabled(p);
+            }
+            if changed {
+                for card in pane.cards.drain(..) {
+                    if let Some(handle) = card.handle {
+                        handle.abort()
+                    }
+                }
+                pane.request = None;
+            }
+        }
+
+        self.preferences = p.clone();
+        self.credentials = keys.clone();
+        self.set_source_languages();
+        self.configure_listener();
+        self.close_preferences()
+    }
+
+    pub fn configure(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::CheckUpdate if !self.checking_update => {
+                self.checking_update = true;
+                let zh = self.preferences.chinese;
+                return Task::perform(check_latest(zh), Message::News);
+            }
+            Message::News(result) => {
+                self.checking_update = false;
+                self.update_news = Some(result.unwrap_or_else(|e| e));
+            }
+            Message::Project => {
+                return Task::perform(
+                    async {
+                        easydict_platform::QuickLink::Search
+                            .open("https://github.com/ventpx/Transio/releases")
+                    },
+                    Message::ActionFinished,
+                );
+            }
+            #[cfg(target_os = "macos")]
+            Message::PrivacyPanel(screen) => {
+                let name = if screen {
+                    "Privacy_ScreenCapture"
+                } else {
+                    "Privacy_Accessibility"
+                };
+                if let Err(error) = std::process::Command::new("/usr/bin/open")
+                    .arg(format!(
+                        "x-apple.systempreferences:com.apple.preference.security?{name}"
+                    ))
+                    .spawn()
+                {
+                    self.current.notice = Some(error.to_string());
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Message::AppleNames(Ok(names)) => self.apple_names = names,
+            #[cfg(target_os = "macos")]
+            Message::Voices(Ok(voices)) => self.voices = voices,
+            #[cfg(target_os = "macos")]
+            Message::AppleNames(Err(e)) | Message::Voices(Err(e)) => self.current.notice = Some(e),
+            Message::ServiceSearch(q) => self.service_search = q,
+            Message::ServiceKind(kind) => {
+                self.service_kind = kind;
+                self.service_detail = None;
+            }
+            Message::ServiceDetail(detail) => {
+                self.service_detail = detail;
+                return operation::snap_to(
+                    "service-detail",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
+            }
+            Message::RecordSearch(q) => self.record_search = q,
+            Message::BlockedInput(s) => self.blocked_input = s,
+            _ => {
+                let Some((p, _)) = &mut self.editing else {
+                    return Task::none();
+                };
+                match msg {
+                    Message::Migrate(local) => {
+                        let current = p.clone();
+                        let original = serde_json::to_vec(p).ok();
+                        let session = self.settings_id;
+                        return Task::perform(
+                            async move {
+                                let path = if local {
+                                    directories::BaseDirs::new()
+                                        .ok_or("No home directory")?
+                                        .home_dir()
+                                        .join("Library/Preferences/com.izual.Easydict.plist")
+                                } else {
+                                    let Some(file) = rfd::AsyncFileDialog::new()
+                                        .add_filter("Easydict", &["plist"])
+                                        .pick_file()
+                                        .await
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    file.path().to_owned()
+                                };
+                                tokio::task::spawn_blocking(move || {
+                                    migration::read(&path, current).map(Box::new).map(Some)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            },
+                            move |result| Message::Migrated(session, original.clone(), result),
+                        );
+                    }
+                    Message::Migrated(session, _, _) if session != self.settings_id => (),
+                    Message::Migrated(_, before, Ok(Some(import))) => {
+                        if before.is_none() || before != serde_json::to_vec(p).ok() {
+                            self.current.notice = Some(
+                                if p.chinese {
+                                    "设置已更改，请重新导入。"
+                                } else {
+                                    "Preferences changed. Import again."
+                                }
+                                .into(),
+                            );
+                            return Task::none();
+                        }
+                        *p = import.preferences.clone();
+                        self.current.notice = Some(if p.chinese {
+                            format!(
+                                "待导入 {} 条历史、{} 条收藏，保存时按查询内容去重。",
+                                import.history.len(),
+                                import.favorites.len()
+                            )
+                        } else {
+                            format!(
+                                "{} history entries and {} favorites. Save to merge by text.",
+                                import.history.len(),
+                                import.favorites.len()
+                            )
+                        });
+                        self.pending_import = Some(import)
+                    }
+                    Message::Migrated(_, _, Err(e)) => self.current.notice = Some(e),
+                    Message::OcrEngine(value) => p.ocr_engine = value,
+                    Message::SetOption(k, v) => {
+                        p.options.insert(k, v);
+                    }
+                    Message::Shortcut(i, s) => p.keys[i] = s,
+                    Message::ResetShortcuts => p.keys = shortcuts::defaults(),
+                    Message::SelectionWindow(true, w) => p.selection_window = w,
+                    Message::SelectionWindow(false, w) => p.shortcut_window = w,
+                    Message::Position(true, v) => p.mini_position = v,
+                    Message::Position(false, v) => p.fixed_position = v,
+                    Message::Excluded(tag) => p.excluded_language = tag,
+                    Message::Minimum(v) => p.selection_min = v,
+                    Message::MaxHeight(h) => p.max_height = h,
+                    Message::FontSize(n) => p.font_size = n,
+                    Message::Pronunciation(tag) => p.pronunciation = tag,
+                    #[cfg(target_os = "macos")]
+                    Message::Voice(v) => p.voice = v,
+                    Message::AddBlocked => {
+                        let id = self.blocked_input.trim();
+                        if !id.is_empty()
+                            && !p
+                                .blocked_apps
+                                .iter()
+                                .any(|app| app.eq_ignore_ascii_case(id))
+                        {
+                            p.blocked_apps.push(id.into())
+                        }
+                        self.blocked_input.clear()
+                    }
+                    Message::RemoveBlocked(id) => p.blocked_apps.retain(|x| x != &id),
+                    #[cfg(target_os = "macos")]
+                    Message::AppleName(name, on) => {
+                        p.apple_names.retain(|x| x != &name);
+                        if on {
+                            p.apple_names.push(name)
+                        }
+                    }
+                    Message::Inherit => {
+                        p.window_services.remove(&self.service_kind);
+                    }
+                    Message::ServiceMove(key, up) => {
+                        let mut order = Self::service_keys(p, self.service_kind);
+                        if let Some(i) = order.iter().position(|s| s == &key) {
+                            let dest = if up {
+                                i.saturating_sub(1)
+                            } else {
+                                (i + 1).min(order.len() - 1)
+                            };
+                            order.swap(i, dest);
+                            if self.service_kind == WindowKind::Main {
+                                p.service_order = order
+                            } else {
+                                p.window_services.insert(self.service_kind, order);
+                            }
+                        }
+                    }
+                    Message::RefreshAnki => {
+                        let endpoint = p.anki.endpoint.clone();
+                        let model = p.anki.model.clone();
+                        return Task::perform(
+                            async move {
+                                let result =
+                                    easydict_services::anki::metadata(&endpoint, &model).await;
+                                Message::Metadata(endpoint, model, result)
+                            },
+                            std::convert::identity,
+                        );
+                    }
+                    Message::Metadata(endpoint, model, result)
+                        if p.anki.endpoint == endpoint && p.anki.model == model =>
+                    {
+                        match result {
+                            Ok(info) => {
+                                self.metadata = Some(info);
+                                self.current.notice = None;
+                            }
+                            Err(e) => self.current.notice = Some(e),
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Task::none()
+    }
+}
+
+async fn check_latest(zh: bool) -> Result<String, String> {
+    let get = async {
+        let response = reqwest::Client::new()
+            .get("https://api.github.com/repos/ventpx/Transio/releases/latest")
+            .header("User-Agent", "Transio-Desktop")
+            .timeout(std::time::Duration::from_secs(12))
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok::<_, reqwest::Error>(None);
+        }
+        let release = response
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        Ok(release["tag_name"].as_str().map(str::to_owned))
+    };
+    let Some(tag) = get.await.map_err(|e| e.to_string())? else {
+        return Ok(if zh {
+            "尚无可用的公开发行版"
+        } else {
+            "No public release is available"
+        }
+        .into());
+    };
+    let remote = semver::Version::parse(tag.trim_start_matches('v')).map_err(|e| e.to_string())?;
+    let installed = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+    Ok(if remote > installed {
+        if zh {
+            format!("有新版本 {remote}，可前往发布页下载。")
+        } else {
+            format!("Version {remote} is available on the releases page.")
+        }
+    } else if zh {
+        "当前已是最新版本".into()
+    } else {
+        "Up to date".into()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn login(enabled: bool) -> Result<(), String> {
+    let label = "org.easydict.rust.desktop";
+    let dir = directories::BaseDirs::new()
+        .ok_or("No home folder")?
+        .home_dir()
+        .join("Library/LaunchAgents");
+    let path = dir.join(format!("{label}.plist"));
+    if !enabled {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut plist = plist::Dictionary::new();
+    plist.insert("Label".into(), label.into());
+    plist.insert("RunAtLoad".into(), true.into());
+    plist.insert(
+        "ProgramArguments".into(),
+        plist::Value::Array(vec![exe.to_string_lossy().into_owned().into()]),
+    );
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    plist::Value::Dictionary(plist)
+        .to_writer_xml(tmp.as_file())
+        .map_err(|e| e.to_string())?;
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}

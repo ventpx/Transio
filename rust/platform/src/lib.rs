@@ -4,9 +4,14 @@ use std::path::Path;
 mod links;
 pub use links::QuickLink;
 mod normalizer;
+mod ocr;
+mod ocr_geometry;
 mod qr;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod tesseract;
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+mod tsv;
+mod vertical;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -20,16 +25,38 @@ mod backend;
 
 /// Recognize an image file on the user's machine. Language is a BCP 47 tag or "auto".
 pub fn recognize_image(path: &Path, language: &str) -> Result<String, String> {
+    recognize_image_with(path, language, true, true)
+}
+
+/// Keep original recognition order when merge is off. Punctuation normalization
+/// remains separately controllable, and never changes decoded QR payloads.
+pub fn recognize_image_with(
+    path: &Path,
+    language: &str,
+    merge: bool,
+    normalize: bool,
+) -> Result<String, String> {
     if !path.is_file() {
         return Err(format!("Cannot read image: {}", path.display()));
     }
     let codes = qr::payloads(path);
     let recognized = match backend::recognize(path, language) {
-        Ok(text) => text,
+        Ok(lines) if merge && lines.is_empty() && codes.is_empty() => {
+            match vertical::retry(path, language) {
+                Some(rows) => ocr::assemble(rows, language, true),
+                None => String::new(),
+            }
+        }
+        Ok(lines) => ocr::assemble(lines, language, merge),
         Err(error) if codes.is_empty() => return Err(error),
         Err(_) => String::new(),
     };
-    let text = qr::merge(normalizer::normalize(&recognized, language), codes);
+    let recognized = if normalize {
+        normalizer::normalize(&recognized, language)
+    } else {
+        recognized
+    };
+    let text = qr::merge(recognized, codes);
     if text.trim().is_empty() {
         return Err("No text was recognized in this image.".into());
     }
@@ -69,15 +96,37 @@ fn run_with_text(cmd: &mut std::process::Command, text: &str) -> Result<(), Stri
 
 /// Let the user choose a region, recognize it locally, then discard the captured image.
 pub fn capture_text(language: &str) -> Result<String, String> {
+    capture_text_with(language, true, true)
+}
+
+/// Capture a region and apply the same layout options as file-based OCR.
+pub fn capture_text_with(language: &str, merge: bool, normalize: bool) -> Result<String, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = dir.path().join("selection.png");
     backend::capture(&path)?;
-    recognize_image(&path, language)
+    recognize_image_with(&path, language, merge, normalize)
+}
+
+/// Acquire the desktop selection in a fresh application-owned file.
+pub fn capture_image(path: &Path) -> Result<(), String> {
+    backend::capture(path)
 }
 
 /// Read the active selection provided by the desktop or the focused accessible element.
 pub fn selected_text() -> Result<String, String> {
-    let text = backend::selection()?;
+    selected_text_excluding(&[])
+}
+
+/// Skip macOS applications on the automatic selection exclusion list. The actual
+/// owner of the focused control is checked before accessing any selected text.
+pub fn selected_text_excluding(blocked_bundle_ids: &[String]) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let text = backend::selection(blocked_bundle_ids)?;
+    #[cfg(not(target_os = "macos"))]
+    let text = {
+        let _ = blocked_bundle_ids;
+        backend::selection()?
+    };
     if text.trim().is_empty() {
         Err("Select text in a source window first.".into())
     } else {
@@ -124,7 +173,26 @@ pub fn query_from_url(input: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub use backend::{apple_translate, system_definition};
+pub use backend::{
+    accessibility_allowed, apple_translate, frontmost_bundle_id, screen_recording_allowed,
+    speak_with_voice, system_voices,
+};
+#[cfg(target_os = "macos")]
+mod apple_dictionary;
+#[cfg(target_os = "macos")]
+mod apple_language;
+#[cfg(target_os = "macos")]
+mod apple_selection;
+#[cfg(target_os = "macos")]
+pub use apple_selection::replace_selection;
+#[cfg(target_os = "macos")]
+mod apple_tags;
+#[cfg(target_os = "macos")]
+pub use apple_dictionary::{
+    AppleDictionaryEntry, apple_dictionary_entries, apple_dictionary_names, system_definition,
+};
+#[cfg(target_os = "macos")]
+pub use apple_language::apple_language;
 
 #[cfg(test)]
 mod tests {

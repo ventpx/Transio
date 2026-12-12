@@ -9,6 +9,26 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub ocr_engine: OcrEngine,
+    pub options: std::collections::BTreeMap<OptionKey, bool>,
+    pub replacement_models: [String; 2],
+    #[serde(deserialize_with = "crate::shortcuts::read_keys")]
+    pub keys: [String; crate::shortcuts::COUNT],
+    pub window_services: std::collections::BTreeMap<WindowKind, Vec<String>>,
+    pub mute_mdict: bool,
+    pub service_order: Vec<String>,
+    pub blocked_apps: Vec<String>,
+    pub apple_names: Vec<String>,
+    pub selection_min: usize,
+    pub excluded_language: String,
+    pub selection_window: WindowKind,
+    pub shortcut_window: WindowKind,
+    pub mini_position: Position,
+    pub fixed_position: Position,
+    pub max_height: u8,
+    pub font_size: u8,
+    pub pronunciation: String,
+    pub voice: String,
     pub anki: easydict_services::anki::Settings,
     pub dark_mode: Option<bool>,
     pub disabled_dictionaries: std::collections::BTreeSet<PathBuf>,
@@ -41,6 +61,25 @@ impl Default for Preferences {
     fn default() -> Self {
         let chinese = sys_locale::get_locale().is_some_and(|s| s.to_lowercase().starts_with("zh"));
         Self {
+            ocr_engine: OcrEngine::Local,
+            options: Default::default(),
+            keys: crate::shortcuts::defaults(),
+            replacement_models: Default::default(),
+            window_services: Default::default(),
+            mute_mdict: false,
+            service_order: vec![],
+            blocked_apps: vec!["com.apple.keychainaccess".into()],
+            apple_names: vec![],
+            selection_min: 0,
+            excluded_language: String::new(),
+            selection_window: WindowKind::Fixed,
+            shortcut_window: WindowKind::Fixed,
+            mini_position: Position::Mouse,
+            fixed_position: Position::Right,
+            max_height: 80,
+            font_size: 14,
+            pronunciation: "en-US".into(),
+            voice: String::new(),
             anki: Default::default(),
             dark_mode: None,
             disabled_dictionaries: Default::default(),
@@ -106,17 +145,94 @@ impl Preferences {
 }
 
 // Credentials apply to the current session only, independently of saved settings.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
     pub openai: String,
     pub deepl: String,
     pub profiles: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Default, Clone, Debug, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ProfileSettings {
     pub enabled: bool,
     pub account: String,
     pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum WindowKind {
+    Main,
+    Mini,
+    #[default]
+    Fixed,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Position {
+    Right,
+    Mouse,
+    Former,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OptionKey {
+    ClearInput,
+    SelectInput,
+    KeepPrevious,
+    QuerySelection,
+    QueryOcr,
+    QueryPaste,
+    QueryTyping,
+    PlayAudio,
+    CopySelection,
+    CopyOcr,
+    CopyResult,
+    GoogleLink,
+    EudicLink,
+    AppleLink,
+    ActionLink,
+    Pinned,
+    HideMain,
+    OcrMerge,
+    OcrNormalize,
+    ReplaceNewline,
+    StripComments,
+    AutoUpdate,
+    Login,
+    ShowMiniInput,
+    ShowMiniLanguages,
+    ShowFixedInput,
+    ShowFixedLanguages,
+    Markdown,
+}
+
+impl OptionKey {
+    pub fn enabled(self, p: &Preferences) -> bool {
+        use OptionKey::*;
+        p.options.get(&self).copied().unwrap_or(matches!(
+            self,
+            OcrMerge
+                | OcrNormalize
+                | KeepPrevious
+                | QuerySelection
+                | QueryOcr
+                | GoogleLink
+                | EudicLink
+                | AppleLink
+                | ActionLink
+                | ShowFixedInput
+                | ShowFixedLanguages
+                | Markdown
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcrEngine {
+    #[default]
+    Local,
+    Youdao,
+    Ollama,
+    OpenAi,
 }

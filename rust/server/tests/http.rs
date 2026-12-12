@@ -88,3 +88,67 @@ async fn loopback_routes_share_a_dictionary_and_release_the_port_on_shutdown() {
     task.await.unwrap().unwrap();
     TcpListener::bind(address).await.unwrap();
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an active macOS dictionary with a dictionary headword"]
+async fn named_apple_dictionary_respects_the_requested_filter_and_preserves_html() {
+    let active = easydict_platform::apple_dictionary_entries("dictionary", None).unwrap();
+    let name = &active
+        .first()
+        .expect("Enable an English dictionary")
+        .dictionary;
+    let expected =
+        easydict_platform::apple_dictionary_entries("dictionary", Some(std::slice::from_ref(name)))
+            .unwrap();
+    let config = ServerConfig {
+        apple_dictionary: true,
+        ..Default::default()
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/translate", listener.local_addr().unwrap());
+    let (stop, stopped) = oneshot::channel();
+    let task = tokio::spawn(serve(listener, config, async {
+        let _ = stopped.await;
+    }));
+    let client = Client::builder().no_proxy().build().unwrap();
+    let request = |names: Value| {
+        client
+            .post(&url)
+            .json(&json!({
+                "serviceType":"AppleDictionary","text":"dictionary","sourceLanguage":"en",
+                "targetLanguage":"zh-Hans","queryType":2,"appleDictionaryNames":names
+            }))
+            .send()
+    };
+    let response = request(json!([name]))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(!expected.is_empty());
+    assert_eq!(
+        response["translatedText"],
+        expected
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert_eq!(
+        response["HTMLStrings"],
+        json!(expected.iter().map(|e| &e.html).collect::<Vec<_>>())
+    );
+    for names in [json!([]), json!(["nonexistent dictionary"])] {
+        assert_eq!(
+            request(names).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    drop(client);
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}

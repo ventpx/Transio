@@ -7,8 +7,18 @@ license = "GPL-3.0-only"
 
 [dependencies]
 csv = "1"
-iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "tokio", "x11", "wayland", "advanced-shaping", "image-without-codecs"] }
-image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+unicode-segmentation = "1"
+semver = "1"
+pulldown-cmark = {version="0.13",default-features=false}
+base64 = "0.22"
+arboard = "3.6"
+percent-encoding = "2"
+scraper = { version = "0.26", default-features = false }
+csscolorparser = "0.8"
+plist = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "tokio", "x11", "wayland", "advanced-shaping", "image-without-codecs", "advanced"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "webp", "tiff"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 tokio = { version = "1", features = ["rt"] }
 directories = "6"
@@ -16,10 +26,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 easydict-services = { path = "../services" }
 easydict-platform = { path = "../platform" }
-easydict-mdict = { path = "../mdict" }
+easydict-mdict = { path = "../mdict", features = ["audio"] }
 sys-locale = "0.3"
 tempfile = "3"
-html2text = "0.16"
 global-hotkey = "0.7"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }

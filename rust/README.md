@@ -12,9 +12,17 @@ cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 
 输入词或句子，选源语言和目标语言，按 Enter 查询。Shift+Enter 换行。通过窗口右上角的快捷操作菜单进入设置，或按 ⌘+,（Windows/Linux 为 Ctrl+,）。在服务页启用翻译服务、添加本地词典并设置查询顺序。可以选择本地 MDX 词典；Ollama 需要已经启动的本地服务和已下载的模型。有道、Google 以及其他在线服务需要网络，部分提供商需要自己的密钥。
 
+## 窗口与原版数据
+
+- 在查询窗口按 ⌘1、⌘2、⌘3 打开主窗口、迷你窗口和固定窗口。Windows/Linux 使用 Ctrl。设置的「服务」页可以分别指定三个窗口的服务及结果顺序。
+- ⌘, 打开设置。⌘1 到 ⌘8 切换设置页，⌘S 保存，Esc 放弃当前草稿。快捷键页可以修改系统热键。Option+Shift+S 静默截图识别后复制文字，不改变当前查询。
+- 要迁移原版数据，打开「设置 → 高级 → 导入原版 Easydict 数据」，选择 plist。macOS 也可点「读取本机原版」或在该页按 ⌘⇧I。确认待合并数量后保存。导入会修改支持的偏好，并按原文去重合并历史与收藏。不会改写原版文件。密钥、服务地址和可执行命令需另行配置。
+- macOS 的「翻译并替换」与「润色并替换」默认停用。先启用支持流式响应的模型，再在快捷键页为各操作选择服务、设置按键并保存。执行时所选文字会交给该服务。应用仅在原编辑器仍允许写入、焦点及选区未变时一次性写入处理结果。
+- 「高级」中的 OCR 默认在本机进行。显式切换到在线引擎后，所选图像会发送到相应服务。选择 Ollama 或 OpenAI 时请先配置支持图像输入的模型。HTTP 接口的 OCR 仍使用本机引擎。
+
 ## 查询与生词本
 
-- Alt+A 打开输入窗口，Alt+D 翻译选区，Alt+S 截图识别。macOS 使用 Option 键。快捷键注册结果在通用设置中显示。
+- Alt+A 打开输入窗口，Alt+D 翻译选区，Alt+S 截图识别。macOS 使用 Option 键。快捷键冲突在快捷键页显示。
 - 可在通用设置中打开划词图标。macOS、Windows 和 X11 会在系统选区变化后显示图标，点击后查询。Wayland 使用热键或托盘菜单。
 - 把 MDX、配套 MDD 拖入查询窗口可进入词典导入设置。拖入图片会启动 OCR 和查询。本地词典显示 MDX 文件名，支持同目录的 MDD 插图与词条链接。Ollama 的结果卡显示配置的模型名。要完全离线查询，请先关闭在线服务。
 - 通用设置支持历史记录和生词本目录。收藏与历史页面可以导入原版导出的 CSV，按查询文本去重。生词本按结果追加到 words.jsonl。Anki 页可配置 AnkiConnect 地址、牌组、笔记类型和字段模板，启用后在结果卡点击“添加到 Anki”。
@@ -36,6 +44,8 @@ macOS 的快捷指令翻译依赖原版使用的 [Easydict-Translate-V1.2.0](../
 
 ## 复核迁移
 
+普通构建只需 Rust 源码和资源。整应用检查应在含原版工程的工作树执行。Transio 独立仓库的对照脚本需先按根目录说明准备原版参考源码。
+
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml --workspace
 cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
@@ -49,6 +59,11 @@ macOS 上安装 Swift 和 Rust Anything 5.3.1 后，以下命令会从仓库里�
 python3 rust/mdict/verification/verify.py
 python3 rust/platform/verification/verify_layout.py
 python3 rust/platform/verification/verify_normalizer.py
+python3 rust/platform/verification/verify_geometry.py
+python3 rust/platform/verification/verify_apple_tags.py
+python3 rust/desktop/verification/settings.py
+python3 rust/services/verification/cli.py
+python3 rust/services/verification/prompts.py
 python3 rust/services/verification/anki.py
 python3 rust/services/verification/language_tags.py
 ```

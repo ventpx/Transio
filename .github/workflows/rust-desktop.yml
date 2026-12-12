@@ -64,6 +64,11 @@ jobs:
           python3 rust/services/verification/anki.py
           python3 rust/services/verification/language_tags.py
           python3 rust/platform/verification/verify_normalizer.py
+          python3 rust/platform/verification/verify_geometry.py
+          python3 rust/platform/verification/verify_apple_tags.py
+          python3 rust/desktop/verification/settings.py
+          python3 rust/services/verification/cli.py
+          python3 rust/services/verification/prompts.py
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml --workspace
       - if: runner.os == 'Linux'
         run: dbus-run-session -- xvfb-run -a python3 rust/desktop/verification/smoke.py rust/target/release/easydict-desktop

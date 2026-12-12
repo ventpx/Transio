@@ -19,7 +19,12 @@ func inflectedForms(_ word: String) -> [String] {
 func lookupSample(_ word: String, _ path: String) -> [String] {
     guard path.hasSuffix(".mdx") else { return ["unsupported file"] }
     do {
-        let dictionary = try MDictDictionary(mdxURL: URL(fileURLWithPath: path))
+        let url = URL(fileURLWithPath: path)
+        let stem = url.deletingPathExtension()
+        let companions = [stem.appendingPathExtension("001.mdd"), stem.appendingPathExtension("mdd")]
+        let dictionary = try MDictDictionary(mdxURL: url, mddURLs: companions.filter {
+            FileManager.default.fileExists(atPath: $0.path)
+        })
         guard let text = try dictionary.lookup(word) else { return ["missing"] }
         return ["entry", text]
     } catch {

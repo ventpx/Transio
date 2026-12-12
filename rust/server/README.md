@@ -23,11 +23,30 @@ curl -sS http://127.0.0.1:8080/translate \
 | `POST /ocr` | 接收 Base64 编码的 `imageData` 和可选的 `sourceLanguage`，返回 `ocrText`、`sourceLanguage`。JSON 请求体上限 10 MiB |
 | `GET /selectedText` | 从当前系统选区读取文本并返回 `selectedText`，需要相应系统权限 |
 
-独立服务使用 Google 和有道。可重复传 `--dictionary FILE.mdx` 启用 MDict。与 macOS 原版路由一致，MDict 找到词条后返回的 `translatedText` 为空字符串。桌面应用提供词条内容。
+独立服务默认启用 Google 和有道。有道会并行查询网页翻译和适用的词典。中英查词优先用 V4 接口，日语、韩语和法语与中文互查使用兼容接口。查到翻译和词条时，`translatedText` 返回译文，`dictionaryEntry` 返回详情。两者独立，单个接口不可用时仍显示另一项查询的结果。
 
-要测试真实流式模型，可在显式启动时传 `--openai-url http://127.0.0.1:11434/v1/chat/completions --model MODEL`，调用 `/streamTranslate` 并指定 `serviceType: "OpenAI"`。服务需要密钥时传 `--key-env VARIABLE`，由该环境变量提供密钥。桌面应用启用内置服务时使用当前会话已启用的翻译服务。
+可重复传 `--dictionary FILE.mdx` 启用 MDict。与 macOS 原版路由一致，MDict 找到词条后返回的 `translatedText` 为空字符串。桌面应用提供词条内容。
 
-语言识别使用 Rust 实现，结果可能与 macOS NaturalLanguage 有差异。指定名称的系统词典和句子分析模式仍待移植。流式传输按分块到达顺序转发，上游结束标识终止响应。自动化 HTTP 测试使用真实环回监听器和 MDX 文件。
+macOS 下可传 `--apple-dictionary` 启用 `AppleDictionary`，传 `--apple-translation` 启用 `Apple`。系统词典默认查找已启用的词典，也可在请求中用 `appleDictionaryNames` 字符串数组指定词典名称。空数组或无匹配时返回 HTTP 400。成功时 `translatedText` 返回词条文本，`HTMLStrings` 为各条目的 HTML。语言识别在 macOS 上对非中日韩长句优先使用 NaturalLanguage，短文本和跨平台回退使用 Rust。
+
+## 流式翻译、查词与句子分析
+
+在本机已运行 Ollama 并安装相应模型的情况下，启动服务并在另一个终端发出请求。
+
+```sh
+cargo run --manifest-path rust/Cargo.toml -p easydict-server -- \
+  --ollama-url http://127.0.0.1:11434 --model qwen2.5:0.5b
+```
+
+```sh
+curl -N http://127.0.0.1:8080/streamTranslate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"I love reading books in the morning.","sourceLanguage":"en","targetLanguage":"zh-Hans","serviceType":"Ollama","queryType":4}'
+```
+
+`queryType` 缺省、0 或 1 表示翻译，2 表示查词，4 表示句子分析。独立服务用目标语撰写解释。内置服务沿用桌面的第一语言偏好，可与目标语不同。
+
+使用 OpenAI 兼容接口时将启动参数改为 `--openai-url URL --model MODEL`，请求使用 `"serviceType":"OpenAI"`。URL 包含完整的聊天接口路径。需要密钥时传 `--key-env VARIABLE`，由该环境变量提供密钥。此组参数与 `--ollama-url` 互斥。桌面内置服务可调用当前会话已启用的流式服务，包括 Claude 和本机命令行客户端。流式响应逐块转发文本，上游结束标识终止响应。
 
 ## 原版行为回放
 
@@ -40,4 +59,23 @@ rust-anything app replay rust/server/verification --build "$PWD/rust/target/debu
 
 要基于另一个已启用 HTTP 的原版实例录制，设置 `EASYDICT_ORIGINAL_HTTP_PORT` 为该实例实际的环回端口。复制验证目录到临时目录后执行 `rust-anything app record . --http --no-traps --inputs inputs.jsonl --normalize key-order -- python3 forward.py '{port}'`。转发脚本只拷贝 TCP 字节，所有响应均由原版应用生成。
 
-在本机另行实测时，原版默认有道查询 `dictionary` 得到翻译“字典”，Rust 的 `Youdao` 词典服务返回详细词条。这项行为仍有差异，未计入上述 10 条回放。
+另行验证提示词生成、命令行事件解析和 macOS 词典。前两条命令需要 Swift、Rust Anything 和 Cargo。系统词典测试需要启用包含 `dictionary` 词条的英文词典。最后一条命令访问真实的有道服务。上述测试与 10 条固定 HTTP 回放分开执行。
+
+```sh
+python3 rust/services/verification/prompts.py
+python3 rust/services/verification/cli.py
+cargo test --manifest-path rust/Cargo.toml -p easydict-server --test http named_apple -- --ignored
+cargo test --manifest-path rust/Cargo.toml -p easydict-services live_youdao -- --ignored
+```
+
+## 图片识别的验证范围
+
+独立和内置 HTTP 服务的 `/ocr` 均在本机处理图片。桌面可单独选择有道、OpenAI 兼容接口或 Ollama，此时会将图片发送给所选服务。未配置有道智云时，原版有道演示接口可能返回 401。配置 App ID 与密钥时需要启用[有道智云图片翻译](https://ai.youdao.com/DOCSIRMA/html/trans/api/tpfy/index.html)。OpenAI 兼容接口及 Ollama 需选用支持图片输入的模型。
+
+以下可选测试上传仓库内生成的英文测试图。有道智云测试读取 `EASYDICT_TEST_YOUDAO_ID` 和 `EASYDICT_TEST_YOUDAO_SECRET`。Ollama 测试读取 `EASYDICT_TEST_OLLAMA_URL` 和 `EASYDICT_TEST_VISION_MODEL`。OpenAI 兼容接口测试读取 `EASYDICT_TEST_VISION_URL`、`EASYDICT_TEST_VISION_MODEL` 和 `EASYDICT_TEST_VISION_KEY`。
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p easydict-services live_cloud_ocr -- --ignored
+cargo test --manifest-path rust/Cargo.toml -p easydict-services live_vision_ocr -- --ignored
+cargo test --manifest-path rust/Cargo.toml -p easydict-services live_openai_ocr -- --ignored
+```

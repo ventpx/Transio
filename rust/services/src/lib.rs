@@ -7,19 +7,26 @@ pub mod anki;
 mod anki_template;
 mod catalog;
 pub mod credentials;
+mod deepl;
 mod detect;
 pub use detect::detect_language;
 mod cli;
 mod languages;
+mod ocr;
 mod official;
+pub use ocr::{YoudaoOcr, vision_ocr, youdao_cloud_ocr, youdao_ocr};
 mod signed;
 mod stream;
 mod tags;
 pub use catalog::{PROFILES, ServiceProfile};
-pub use stream::{ChatEvent, ChatStream, open_chat_stream, translate_progressively};
+pub use prompts::QueryMode;
+pub use stream::{
+    ChatEvent, ChatStream, open_chat_stream, query_stream, translate_progressively,
+    translate_query, translate_query_with_answer,
+};
 mod prompts;
 mod result;
-pub use result::{DictionaryEntry, Exchange, Phonetic, Translation, WordPart};
+pub use result::{DictionaryEntry, Exchange, Phonetic, SimpleWord, Translation, WordPart};
 mod youdao;
 
 pub use languages::LANGUAGES;
@@ -27,7 +34,7 @@ use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -55,6 +62,20 @@ pub enum Provider {
     },
 }
 
+impl Provider {
+    /// The transport determines which local HTTP route can serve the query.
+    pub fn is_streaming(&self) -> bool {
+        match self {
+            Self::Named { profile, .. } => matches!(
+                profile.api,
+                catalog::Api::Chat(_) | catalog::Api::Claude | catalog::Api::Cli(_)
+            ),
+            Self::OpenAi { .. } | Self::Ollama { .. } => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ServiceError {
     #[error("The translation CLI failed. Check that it is installed and signed in.")]
@@ -78,8 +99,16 @@ pub enum ServiceError {
 // Reuse connections and the TLS session across queries. A transient failure
 // during client initialization can be retried with the next request.
 fn client() -> Result<Client, ServiceError> {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
+    // Hyper's pool workers belong to the calling Tokio runtime. Never
+    // reuse a pool after its owning window or server has shut down.
+    static CLIENT: Mutex<Option<(tokio::runtime::Id, Client)>> = Mutex::new(None);
+    let runtime = tokio::runtime::Handle::try_current()
+        .ok()
+        .map(|runtime| runtime.id());
+    let mut cache = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((id, client)) = &*cache
+        && Some(*id) == runtime
+    {
         return Ok(client.clone());
     }
     let client = Client::builder()
@@ -89,7 +118,8 @@ fn client() -> Result<Client, ServiceError> {
         .user_agent("Easydict")
         .build()
         .map_err(http_error)?;
-    Ok(CLIENT.get_or_init(|| client).clone())
+    *cache = runtime.map(|id| (id, client.clone()));
+    Ok(client)
 }
 
 fn http_error(error: reqwest::Error) -> ServiceError {
@@ -137,6 +167,24 @@ pub fn stream_request(
     source: &str,
     target: &str,
 ) -> Result<Option<RequestBuilder>, ServiceError> {
+    request_for_mode(
+        provider,
+        text,
+        source,
+        target,
+        target,
+        QueryMode::Translation,
+    )
+}
+
+fn request_for_mode(
+    provider: &Provider,
+    text: &str,
+    source: &str,
+    target: &str,
+    answer: &str,
+    mode: QueryMode,
+) -> Result<Option<RequestBuilder>, ServiceError> {
     let (from, to) = validate(text, source, target)?;
     let (url, model, key) = match provider {
         Provider::Ollama { base_url, model } => (ollama_endpoint(base_url)?, model, None),
@@ -151,6 +199,19 @@ pub fn stream_request(
             key,
             ..
         } => match profile.api {
+            catalog::Api::Claude => {
+                if key.is_empty() {
+                    return Err(ServiceError::Invalid("Enter the service API key."));
+                }
+                return official::claude_request(
+                    &client()?,
+                    key,
+                    model,
+                    chat_messages(mode, text, from, to, answer),
+                    true,
+                )
+                .map(Some);
+            }
             catalog::Api::Chat(url) => {
                 if key.is_empty() {
                     return Err(ServiceError::Invalid("Enter the service API key."));
@@ -166,7 +227,7 @@ pub fn stream_request(
         url,
         model,
         key,
-        translation_messages(text, from, to),
+        chat_messages(mode, text, from, to, answer),
         true,
     )
     .map(Some)
@@ -191,6 +252,16 @@ pub async fn translate_detailed(
     text: &str,
     source: &str,
     target: &str,
+) -> Result<Translation, ServiceError> {
+    translate_mode(provider, text, source, target, QueryMode::Translation).await
+}
+
+async fn translate_mode(
+    provider: &Provider,
+    text: &str,
+    source: &str,
+    target: &str,
+    mode: QueryMode,
 ) -> Result<Translation, ServiceError> {
     let (source_name, target_name) = validate(text, source, target)?;
     let client = client()?;
@@ -226,10 +297,21 @@ pub async fn translate_detailed(
                     .await?
                 }
                 catalog::Api::Claude => {
-                    official::claude(&client, key, model, text, source_name, target_name).await?
+                    official::claude(
+                        &client,
+                        key,
+                        model,
+                        chat_messages(mode, text, source_name, target_name, target),
+                    )
+                    .await?
                 }
-                catalog::Api::ClaudeCode => {
-                    cli::claude_code(model, text, source_name, target_name).await?
+                catalog::Api::Cli(backend) => {
+                    let stream = cli::stream(
+                        backend,
+                        model,
+                        query_messages(mode, text, source_name, target_name, target),
+                    )?;
+                    return stream::collect(stream, |_| {}).await;
                 }
                 catalog::Api::YoudaoCloud => {
                     youdao::cloud_translation(&client, account, key, text, source, target).await?
@@ -279,35 +361,7 @@ pub async fn translate_detailed(
                 .collect()
         }
         Provider::DeepL { api_key } => {
-            if api_key.trim().is_empty() {
-                return Err(ServiceError::Invalid("Enter a DeepL API key."));
-            }
-            let url = if api_key.ends_with(":fx") {
-                "https://api-free.deepl.com/v2/translate"
-            } else {
-                "https://api.deepl.com/v2/translate"
-            };
-            let mut body = json!({"text": [text], "target_lang": deepl_tag(target, true)});
-            if source != "auto" {
-                body["source_lang"] = json!(deepl_tag(source, false));
-            }
-            let response: DeepLResponse = request_json(
-                client
-                    .post(url)
-                    .header(
-                        reqwest::header::AUTHORIZATION,
-                        format!("DeepL-Auth-Key {api_key}"),
-                    )
-                    .timeout(Duration::from_secs(15))
-                    .json(&body),
-            )
-            .await?;
-            response
-                .translations
-                .into_iter()
-                .next()
-                .ok_or(ServiceError::NoTranslation)?
-                .text
+            deepl::translate(&client, api_key, text, source, target).await?
         }
         Provider::Ollama { base_url, model } => {
             let endpoint = ollama_endpoint(base_url)?;
@@ -393,23 +447,68 @@ fn ollama_endpoint(base: &str) -> Result<Url, ServiceError> {
     Ok(url)
 }
 
-fn translation_prompt(text: &str, from: &str, to: &str) -> String {
-    let instruction = if from.is_empty() {
-        "Translate the following text".to_owned()
-    } else {
-        format!("Translate the following {from} text")
-    };
-    format!(r#"{instruction} into {to} text: """{text}""""#)
+fn prompt_name(name: &str) -> &str {
+    match name {
+        "Chinese (Simplified)" => "Simplified-Chinese",
+        "Chinese (Traditional)" => "Traditional-Chinese",
+        "Portuguese (Portugal)" => "Portuguese",
+        "Portuguese (Brazil)" => "Brazilian-Portuguese",
+        "" => "auto",
+        _ => name,
+    }
 }
 
-fn translation_messages(text: &str, from: &str, to: &str) -> Vec<serde_json::Value> {
-    let mut messages = Vec::with_capacity(prompts::EXAMPLES.len() * 2 + 1);
-    for (input, output) in prompts::EXAMPLES {
-        messages.push(json!({"role": "user", "content": input}));
-        messages.push(json!({"role": "assistant", "content": output}));
-    }
-    messages.push(json!({"role": "user", "content": translation_prompt(text, from, to)}));
-    messages
+fn query_messages(
+    mode: QueryMode,
+    text: &str,
+    from: &str,
+    to: &str,
+    answer: &str,
+) -> Vec<(&'static str, String)> {
+    use unicode_script::{Script, UnicodeScript};
+    let from = if from.is_empty() {
+        detect_language(text)
+            .and_then(languages::language_name)
+            .unwrap_or("auto")
+    } else {
+        from
+    };
+    let from = prompt_name(from);
+    let word = match from {
+        "English" => {
+            !text.is_empty() && text.len() <= 20 && text.bytes().all(|c| c.is_ascii_alphabetic())
+        }
+        "Simplified-Chinese" | "Traditional-Chinese" => {
+            text.chars().count() <= 4 && text.chars().all(|c| c.script() == Script::Han)
+        }
+        _ => false,
+    };
+    let phrase = from == "English"
+        && text.split_whitespace().count() == 2
+        && text.bytes().filter(|&c| c != b' ').count() <= 40
+        && text.bytes().all(|c| c.is_ascii_alphabetic() || c == b' ');
+    prompts::messages(
+        mode,
+        text,
+        from,
+        prompt_name(to),
+        prompt_name(languages::language_name(answer).unwrap_or(to)),
+        word,
+        phrase,
+    )
+}
+
+fn chat_messages(
+    mode: QueryMode,
+    text: &str,
+    from: &str,
+    to: &str,
+    answer: &str,
+) -> Vec<serde_json::Value> {
+    query_messages(mode, text, from, to, answer)
+        .into_iter()
+        .map(|(role, content)| json!({"role":role,"content":content}))
+        .collect()
 }
 
 fn chat_request(
@@ -417,13 +516,12 @@ fn chat_request(
     endpoint: Url,
     model: &str,
     key: Option<&str>,
-    mut messages: Vec<serde_json::Value>,
+    messages: Vec<serde_json::Value>,
     stream: bool,
 ) -> Result<RequestBuilder, ServiceError> {
     if model.trim().is_empty() {
         return Err(ServiceError::Invalid("Select a model before translating."));
     }
-    messages.insert(0, json!({"role": "system", "content": prompts::SYSTEM}));
     let request = client.post(endpoint).json(&json!({
         "model": model.trim(),
         "stream": stream,
@@ -450,7 +548,7 @@ async fn chat(
         endpoint,
         model,
         key,
-        translation_messages(text, from, to),
+        chat_messages(QueryMode::Translation, text, from, to, to),
         false,
     )?;
     let response: ChatResponse = request_json(request).await?;
@@ -519,9 +617,10 @@ mod tests {
             ("こんにちは", "ja", "zh-CN", "好"),
             ("안녕하세요", "ko", "zh-CN", "好"),
         ] {
-            let result = translate(&Provider::Youdao, word, source, target)
+            let result = youdao::dictionary(&client().unwrap(), word, source, target)
                 .await
-                .unwrap();
+                .unwrap()
+                .text;
             assert!(result.contains(expected), "unexpected definition: {result}");
         }
     }

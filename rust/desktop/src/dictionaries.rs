@@ -1,4 +1,12 @@
+mod appearance;
+mod audio;
+mod navigation;
+mod presentation;
+
+pub use audio::{Audio, play};
 use easydict_mdict::Dictionary;
+pub use navigation::jump;
+pub use presentation::{Definition, Media};
 use std::{
     collections::HashMap,
     fs,
@@ -7,39 +15,73 @@ use std::{
     time::SystemTime,
 };
 
-struct Entry {
+#[derive(PartialEq)]
+struct Stamp {
     size: u64,
     modified: Option<SystemTime>,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(Stamp {
+        size: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+struct Entry {
+    files: Vec<(PathBuf, Option<Stamp>)>,
     dictionary: Arc<Dictionary>,
 }
 
-/// Reuses the MDX headword index across searches and reopens files replaced on disk.
+impl Entry {
+    fn open(path: &Path) -> Result<Self, String> {
+        let files = [path.to_owned(), path.with_extension("css")]
+            .into_iter()
+            .chain(path.parent().map(Path::to_owned))
+            .chain(easydict_mdict::companion_paths(path))
+            .map(|p| {
+                let metadata = stamp(&p);
+                (p, metadata)
+            })
+            .collect();
+        let dictionary = Dictionary::open(path).map_err(|e| e.to_string())?;
+        Ok(Self {
+            files,
+            dictionary: Arc::new(dictionary),
+        })
+    }
+}
+
+type Slot = Arc<Mutex<Option<Entry>>>;
+
+/// Keep each dictionary's reader hot while serializing opens only on the
+/// same file. Reimport added/replaced MDD or CSS files on the next lookup.
 #[derive(Clone, Default)]
-pub struct Cache(Arc<Mutex<HashMap<PathBuf, Entry>>>);
+pub struct Cache(Arc<Mutex<HashMap<PathBuf, Slot>>>);
 
 impl Cache {
     pub fn lookup(&self, path: &Path, word: &str) -> Result<Option<Definition>, String> {
-        let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-        let (size, modified) = (meta.len(), meta.modified().ok());
-        let mut files = self.0.lock().map_err(|e| e.to_string())?;
-        let dictionary = match files.get(path) {
-            Some(entry) if entry.size == size && entry.modified == modified => {
+        let slot = self
+            .0
+            .lock()
+            .map_err(|e| e.to_string())?
+            .entry(path.to_owned())
+            .or_default()
+            .clone();
+        let mut current = slot.lock().map_err(|e| e.to_string())?;
+        let dictionary = match current.as_ref() {
+            Some(entry)
+                if entry
+                    .files
+                    .iter()
+                    .all(|(p, previous)| *previous == stamp(p)) =>
+            {
                 Arc::clone(&entry.dictionary)
             }
-            _ => {
-                let dict = Arc::new(Dictionary::open(path).map_err(|e| e.to_string())?);
-                files.insert(
-                    path.into(),
-                    Entry {
-                        size,
-                        modified,
-                        dictionary: dict.clone(),
-                    },
-                );
-                dict
-            }
+            _ => Arc::clone(&current.insert(Entry::open(path)?).dictionary),
         };
-        drop(files);
+        drop(current);
         dictionary
             .lookup(word)
             .map_err(|e| e.to_string())?
@@ -48,95 +90,9 @@ impl Cache {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Media {
-    pub illustrations: Vec<iced::widget::image::Handle>,
-    pub links: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Definition {
-    pub text: String,
-    pub media: Media,
-}
-
-impl Definition {
-    fn parse(dictionary: &Dictionary, html: String) -> Result<Self, String> {
-        let mut media = Media::default();
-        if !html.contains('<') {
-            return Ok(Self { text: html, media });
-        }
-        let renderer = html2text::config::plain();
-        let dom = renderer
-            .parse_html(html.as_bytes())
-            .map_err(|e| e.to_string())?;
-        let mut stack = vec![dom.document.clone()];
-        let mut pixels_left = 8_000_000;
-        while let Some(node) = stack.pop() {
-            stack.extend(node.children.borrow().iter().rev().cloned());
-            let html2text::Element { name, attrs, .. } = &node.data else {
-                continue;
-            };
-            for attr in attrs.borrow().iter() {
-                let value = attr.value.as_ref();
-                match (name.local.as_ref(), attr.name.local.as_ref()) {
-                    ("img", "src") if media.illustrations.len() < 16 && pixels_left > 0 => {
-                        if let Some(image) = illustration(dictionary, value, &mut pixels_left) {
-                            media.illustrations.push(image);
-                        }
-                    }
-                    ("a", "href") if media.links.len() < 32 => {
-                        if let Some(term) = value.strip_prefix("entry://")
-                            && !term.is_empty()
-                            && !media.links.iter().any(|s| s == term)
-                        {
-                            media.links.push(term.to_owned());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let tree = renderer
-            .dom_to_render_tree(&dom)
-            .map_err(|e| e.to_string())?;
-        let text = renderer
-            .render_to_string(tree, 100)
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            text: text.trim_end().to_owned(),
-            media,
-        })
-    }
-}
-
-// Resolve images inside the local MDD only. Keep decoded pixels bounded across the whole card.
-fn illustration(
-    dict: &Dictionary,
-    key: &str,
-    budget: &mut u64,
-) -> Option<iced::widget::image::Handle> {
-    let bytes = dict.resource(key).ok()??;
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
-    let (width, height) = (image.width(), image.height());
-    *budget = budget.checked_sub(u64::from(width) * u64::from(height))?;
-    Some(iced::widget::image::Handle::from_rgba(
-        width,
-        height,
-        image.to_rgba8().into_raw(),
-    ))
-}
-
 /// The source app accepts either the headword file or a numbered companion archive.
 pub fn headword_path(path: PathBuf) -> Result<PathBuf, String> {
+    easydict_mdict::validate_archive(&path).map_err(|e| e.to_string())?;
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mdx"))
@@ -154,38 +110,44 @@ pub fn headword_path(path: PathBuf) -> Result<PathBuf, String> {
     {
         bases.push(base);
     }
-    let dir = path.parent().ok_or("Missing MDict directory.")?;
-    let files = dir
-        .read_dir()
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| e.path())
-        .collect::<Vec<_>>();
-    for base in bases {
-        if let Some(file) = files.iter().find(|p| {
-            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
-                && p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(base))
-        }) {
-            return Ok(file.clone());
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut best: Option<(usize, PathBuf)> = None;
+    for item in dir.read_dir().map_err(|e| e.to_string())?.flatten() {
+        let candidate = item.path();
+        if candidate
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
+            && let Some(stem) = candidate.file_stem().and_then(|s| s.to_str())
+            && let Some(rank) = bases
+                .iter()
+                .position(|name| stem.eq_ignore_ascii_case(name))
+            && best.as_ref().is_none_or(|(previous, _)| rank < *previous)
+        {
+            best = Some((rank, candidate));
+            if rank == 0 {
+                break;
+            }
         }
     }
-    Err("Place the companion MDD beside its matching MDX file.".into())
+    let (_, mdx) = best.ok_or("Please import the matching MDX file first")?;
+    easydict_mdict::validate_archive(&mdx).map_err(|e| e.to_string())?;
+    Ok(mdx)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn embeds_local_mdd_images_and_keeps_internal_links() {
-        let dict = Dictionary::open(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/verification/sample.mdx"),
-        )
-        .unwrap();
-        let html = r#"<p>book</p><img src="img/pixel%20icon.gif"><img src="https://example.invalid/photo.jpg"><a href="entry://word">other</a>"#;
-        let entry = Definition::parse(&dict, html.into()).unwrap();
-        assert_eq!(entry.media.illustrations.len(), 1);
-        assert_eq!(entry.media.links, ["word"]);
-        assert!(entry.text.contains("book"));
-    }
+#[test]
+fn import_validates_companions_and_rejects_oversized_headers() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/verification");
+    let dir = tempfile::tempdir().unwrap();
+    let mdx = dir.path().join("Sample.MDX");
+    let mdd = dir.path().join("sample.001.mdd");
+    fs::copy(source.join("sample.001.mdd"), &mdd).unwrap();
+    assert!(headword_path(mdd.clone()).is_err());
+    fs::copy(source.join("sample.mdx"), &mdx).unwrap();
+    assert_eq!(headword_path(mdd.clone()).unwrap(), mdx);
+    fs::write(&mdx, u32::MAX.to_be_bytes()).unwrap();
+    assert!(headword_path(mdd).is_err());
+    assert!(headword_path(mdx).is_err());
 }

@@ -1,3 +1,4 @@
+use crate::ocr_geometry::Line;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -74,7 +75,7 @@ fn tess_lang(language: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
     let absolute = path.canonicalize().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(executable());
     cmd.arg(absolute).arg("stdout");
@@ -100,12 +101,12 @@ pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
         cmd.args(["-l", &usable.join("+")]);
     }
     let output = cmd
+        .arg("tsv")
         .output()
         .map_err(|e| format!("Install Tesseract OCR and the required language pack: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    String::from_utf8(output.stdout)
-        .map(|s| s.trim_end().to_owned())
-        .map_err(|e| e.to_string())
+    let raw = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+    super::tsv::parse(&raw)
 }

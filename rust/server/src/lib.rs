@@ -12,7 +12,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use easydict_mdict::Dictionary;
-use easydict_services::{Provider, detect_language, stream_request};
+use easydict_services::{Provider, QueryMode, detect_language};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 #[derive(Clone, Default)]
 pub struct ServerConfig {
     pub providers: HashMap<String, Provider>,
+    pub first_language: Option<String>,
     pub dictionaries: Vec<PathBuf>,
     pub apple_dictionary: bool,
     pub apple_translation: bool,
@@ -142,8 +143,8 @@ struct Translation {
     source_language: Option<String>,
     target_language: String,
     service_type: String,
-    #[serde(default)]
-    query_type: u64,
+    query_type: Option<u64>,
+    #[cfg(target_os = "macos")]
     apple_dictionary_names: Option<Vec<String>>,
 }
 
@@ -195,27 +196,20 @@ impl Translation {
         if self.text.trim().is_empty() {
             return Err(ApiError::bad("Enter text to translate."));
         }
-        let dictionary_query = self.query_type == 2
-            && matches!(
-                self.service_type.as_str(),
-                "MDict" | "AppleDictionary" | "Youdao"
-            );
-        if !matches!(self.query_type, 0 | 1) && !dictionary_query {
-            return Err(ApiError::bad(
+        self.mode().map(|_| ())
+    }
+
+    fn mode(&self) -> Result<QueryMode, ApiError> {
+        // StreamService defaults to translation unless the user explicitly
+        // selects dictionary (bit 1) or sentence analysis (bit 2).
+        match self.query_type.unwrap_or(0) {
+            0 | 1 => Ok(QueryMode::Translation),
+            2 => Ok(QueryMode::Dictionary),
+            4 => Ok(QueryMode::Sentence),
+            _ => Err(ApiError::bad(
                 "This service does not support the requested query type.",
-            ));
+            )),
         }
-        if self
-            .apple_dictionary_names
-            .as_ref()
-            .is_some_and(|v| !v.is_empty())
-            && self.service_type == "AppleDictionary"
-        {
-            return Err(ApiError::bad(
-                "Selecting named Apple dictionaries is not available in this build.",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -255,22 +249,26 @@ async fn translate(
     #[cfg(target_os = "macos")]
     if request.service_type == "AppleDictionary" && config.apple_dictionary {
         let word = request.text.clone();
-        let definition =
-            tokio::task::spawn_blocking(move || easydict_platform::system_definition(&word))
-                .await
-                .map_err(ApiError::bad)?
-                .map_err(ApiError::bad)?
-                .ok_or_else(|| ApiError::bad("No dictionary result."))?;
-        let html = format!(
-            "<p>{}</p>",
-            definition
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-        );
+        let names = request.apple_dictionary_names.clone();
+        let entries = tokio::task::spawn_blocking(move || {
+            easydict_platform::apple_dictionary_entries(&word, names.as_deref())
+        })
+        .await
+        .map_err(ApiError::bad)?
+        .map_err(ApiError::bad)?;
+        if entries.is_empty() {
+            return Err(ApiError::bad("No dictionary result."));
+        }
+        let definition = entries
+            .iter()
+            .map(|e| e.text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let html = entries.into_iter().map(|e| e.html).collect::<Vec<_>>();
         request.notify(&config, &source, definition.clone());
         return Ok(Json(
-            json!({"translatedText":definition, "sourceLanguage":wire_tag(&source), "HTMLStrings":[html]}),
+            json!({"translatedText":definition, "sourceLanguage":wire_tag(&source), "HTMLStrings":html}),
         ));
     }
     #[cfg(target_os = "macos")]
@@ -292,18 +290,22 @@ async fn translate(
             .providers
             .get(&request.service_type)
             .ok_or_else(|| errors::unsupported_service(&request.service_type))?;
-        if stream_request(provider, &request.text, &source, target)
-            .map_err(ApiError::bad)?
-            .is_some()
-        {
+        if provider.is_streaming() {
             return Err(errors::api(&format!(
                 "{} is stream service, which does not support 'translate'. Please use 'streamTranslate instead.",
                 request.service_type
             )));
         }
-        easydict_services::translate_detailed(provider, &request.text, &source, target)
-            .await
-            .map_err(ApiError::bad)?
+        easydict_services::translate_query(
+            provider,
+            &request.text,
+            &source,
+            target,
+            request.mode()?,
+            |_| {},
+        )
+        .await
+        .map_err(ApiError::bad)?
     };
     request.notify(&config, &source, result.text.clone());
     let mut response = json!({"translatedText":result.text,"sourceLanguage":wire_tag(&source)});

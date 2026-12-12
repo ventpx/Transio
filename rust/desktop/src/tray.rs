@@ -7,6 +7,14 @@ enum Item {
     Show,
     Selection,
     Screenshot,
+    Clipboard,
+    Mini,
+    Fixed,
+    Image,
+    Ocr,
+    ClipboardImage,
+    Favorites,
+    Auto,
     Settings,
     Quit,
 }
@@ -17,13 +25,21 @@ impl Item {
             Self::Show => Message::Show,
             Self::Selection => Message::Selection,
             Self::Screenshot => Message::Capture,
+            Self::Clipboard => Message::Clipboard,
+            Self::Mini => Message::Window(crate::WindowKind::Mini, None),
+            Self::Fixed => Message::Window(crate::WindowKind::Fixed, None),
+            Self::Image => Message::PickImage,
+            Self::ClipboardImage => Message::ClipboardOcr,
+            Self::Ocr => Message::CaptureOnly,
+            Self::Favorites => Message::Favorites,
+            Self::Auto => Message::ToggleSelection,
             Self::Settings => Message::TraySettings,
             Self::Quit => Message::Quit,
         }
     }
 }
 
-fn items(zh: bool) -> [(Item, &'static str); 5] {
+fn items(zh: bool) -> [(Item, &'static str); 13] {
     [
         (
             Item::Show,
@@ -45,6 +61,49 @@ fn items(zh: bool) -> [(Item, &'static str); 5] {
             Item::Screenshot,
             if zh { "截图翻译" } else { "Screenshot OCR" },
         ),
+        (
+            Item::Clipboard,
+            if zh {
+                "剪贴板翻译"
+            } else {
+                "Translate clipboard"
+            },
+        ),
+        (
+            Item::ClipboardImage,
+            if zh {
+                "剪贴板图片识别"
+            } else {
+                "Clipboard OCR"
+            },
+        ),
+        (
+            Item::Image,
+            if zh {
+                "打开图片…"
+            } else {
+                "Open image…"
+            },
+        ),
+        (
+            Item::Ocr,
+            if zh {
+                "静默截图识别"
+            } else {
+                "Silent screenshot OCR"
+            },
+        ),
+        (Item::Mini, if zh { "迷你窗口" } else { "Mini window" }),
+        (Item::Fixed, if zh { "固定窗口" } else { "Fixed window" }),
+        (
+            Item::Auto,
+            if zh {
+                "切换划词图标"
+            } else {
+                "Toggle selection icon"
+            },
+        ),
+        (Item::Favorites, if zh { "收藏" } else { "Favorites" }),
         (Item::Settings, if zh { "设置…" } else { "Preferences…" }),
         (
             Item::Quit,

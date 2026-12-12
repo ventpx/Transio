@@ -1,70 +1,170 @@
-use crate::Message;
-use global_hotkey::{
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-    hotkey::{Code, HotKey, Modifiers},
-};
+use crate::{Message, WindowKind};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use iced::Subscription;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
-#[derive(Copy, Clone)]
-enum Action {
-    Input,
-    Selection,
-    Screenshot,
+pub const COUNT: usize = if cfg!(target_os = "macos") { 11 } else { 9 };
+
+pub fn read_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; COUNT], D::Error> {
+    use serde::Deserialize;
+    let keys = Vec::<String>::deserialize(d)?;
+    if !matches!(keys.len(), 9 | 11) {
+        return Err(serde::de::Error::custom("Invalid global shortcuts"));
+    }
+    let mut result = defaults();
+    for (slot, key) in result.iter_mut().zip(keys) {
+        *slot = key;
+    }
+    Ok(result)
 }
 
-static EVENTS: OnceLock<async_channel::Receiver<Action>> = OnceLock::new();
+pub fn defaults() -> [String; COUNT] {
+    [
+        "Alt+A",
+        "Alt+D",
+        "Alt+S",
+        "",
+        "Alt+F",
+        "",
+        "",
+        "Alt+Shift+S",
+        "",
+        #[cfg(target_os = "macos")]
+        "",
+        #[cfg(target_os = "macos")]
+        "",
+    ]
+    .map(String::from)
+}
+
+pub const NAMES: [(&str, &str); COUNT] = [
+    ("Input translation", "输入翻译"),
+    ("Translate selection", "划词翻译"),
+    ("Screenshot translation", "截图翻译"),
+    ("Translate clipboard", "剪贴板翻译"),
+    ("Mini window", "迷你窗口"),
+    ("Fixed window", "固定窗口"),
+    ("Show favorites", "显示收藏"),
+    ("Silent screenshot OCR", "静默截图识别"),
+    ("Toggle lookup icon", "切换划词图标"),
+    #[cfg(target_os = "macos")]
+    ("Translate and replace", "翻译并替换"),
+    #[cfg(target_os = "macos")]
+    ("Polish and replace", "润色并替换"),
+];
+
+fn message(index: usize) -> Message {
+    match index {
+        0 => Message::Show,
+        1 => Message::Selection,
+        2 => Message::Capture,
+        3 => Message::Clipboard,
+        4 => Message::Window(WindowKind::Mini, None),
+        5 => Message::Window(WindowKind::Fixed, None),
+        6 => Message::Favorites,
+        7 => Message::CaptureOnly,
+        #[cfg(target_os = "macos")]
+        9 | 10 => Message::Replace(index == 10),
+        _ => Message::ToggleSelection,
+    }
+}
+
+static EVENTS: OnceLock<async_channel::Receiver<usize>> = OnceLock::new();
 
 pub struct Shortcuts {
-    // The native manager owns the key registrations for the lifetime of the window.
-    _manager: Option<GlobalHotKeyManager>,
+    manager: Option<GlobalHotKeyManager>,
+    active: Arc<RwLock<Vec<(HotKey, usize)>>>,
     pub unavailable: Vec<String>,
 }
 
+fn parse(keys: &[String; COUNT]) -> Result<Vec<(HotKey, usize)>, String> {
+    let mut found = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        if key.trim().is_empty() {
+            continue;
+        }
+        let hot = key.trim().parse::<HotKey>().map_err(|e| e.to_string())?;
+        if hot.mods.is_empty() {
+            return Err(format!("{key} · Modifier required / 需要修饰键"));
+        }
+        if found.iter().any(|(h, _)| *h == hot) {
+            return Err(format!("{key} · Duplicate shortcut / 快捷键重复"));
+        }
+        found.push((hot, index));
+    }
+    Ok(found)
+}
+
 impl Shortcuts {
-    pub fn install() -> Self {
+    pub fn install(keys: &[String; COUNT]) -> Self {
+        let mut owner = Self {
+            manager: None,
+            active: Default::default(),
+            unavailable: vec![],
+        };
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            return Self {
-                _manager: None,
-                unavailable: vec![],
-            };
+            return owner;
         }
         let manager = match GlobalHotKeyManager::new() {
             Ok(m) => m,
             Err(e) => {
-                return Self {
-                    _manager: None,
-                    unavailable: vec![e.to_string()],
-                };
+                owner.unavailable.push(e.to_string());
+                return owner;
             }
         };
         let (send, receive) = async_channel::bounded(16);
         let _ = EVENTS.set(receive);
-        let mut unavailable = Vec::new();
-        let mut installed = Vec::new();
-        for (key, label, action) in [
-            (Code::KeyA, "Alt+A", Action::Input),
-            (Code::KeyD, "Alt+D", Action::Selection),
-            (Code::KeyS, "Alt+S", Action::Screenshot),
-        ] {
-            let hotkey = HotKey::new(Some(Modifiers::ALT), key);
-            match manager.register(hotkey) {
-                Ok(()) => installed.push((hotkey.id(), action)),
-                Err(e) => unavailable.push(format!("{label}: {e}")),
-            }
-        }
+        let active = owner.active.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed
-                && let Some((_, action)) = installed.iter().find(|(id, _)| *id == event.id)
+                && let Ok(keys) = active.read()
+                && let Some((_, index)) = keys.iter().find(|(key, _)| key.id() == event.id)
             {
-                let _ = send.try_send(*action);
+                let _ = send.try_send(*index);
             }
         }));
-        Self {
-            _manager: Some(manager),
-            unavailable,
+        match parse(keys) {
+            Ok(keys) => {
+                for (key, index) in keys {
+                    match manager.register(key) {
+                        Ok(()) => owner.active.write().unwrap().push((key, index)),
+                        Err(e) => owner.unavailable.push(format!("{key}: {e}")),
+                    }
+                }
+            }
+            Err(e) => owner.unavailable.push(e),
         }
+        owner.manager = Some(manager);
+        owner
+    }
+
+    // Register new combinations first, preserving current hotkeys if any registration fails.
+    pub fn change(&mut self, keys: &[String; COUNT]) -> Result<(), String> {
+        let desired = parse(keys)?;
+        let Some(manager) = &self.manager else {
+            return Ok(());
+        };
+        let old = self.active.read().map_err(|e| e.to_string())?.clone();
+        let mut acquired = Vec::new();
+        for &(key, _) in &desired {
+            if old.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            if let Err(e) = manager.register(key) {
+                let _ = manager.unregister_all(&acquired);
+                return Err(format!("{key}: {e}"));
+            }
+            acquired.push(key);
+        }
+        for &(k, _) in &old {
+            if !desired.iter().any(|(key, _)| *key == k) {
+                let _ = manager.unregister(k);
+            }
+        }
+        *self.active.write().map_err(|e| e.to_string())? = desired;
+        self.unavailable.clear();
+        Ok(())
     }
 
     pub fn events(&self) -> Subscription<Message> {
@@ -72,17 +172,10 @@ impl Shortcuts {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             return wayland_events();
         }
-
-        if self._manager.is_none() {
+        if self.manager.is_none() {
             return Subscription::none();
         }
-        Subscription::run(|| EVENTS.get().expect("shortcuts are installed").clone()).map(
-            |a| match a {
-                Action::Input => Message::Show,
-                Action::Selection => Message::Selection,
-                Action::Screenshot => Message::Capture,
-            },
-        )
+        Subscription::run(|| EVENTS.get().expect("shortcuts are installed").clone()).map(message)
     }
 }
 
@@ -130,4 +223,74 @@ fn wayland_events() -> Subscription<Message> {
             }
         })
     })
+}
+
+/// Query-window actions from ShortcutManager+Default.swift.
+pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) -> Option<Message> {
+    use easydict_platform::QuickLink;
+    use iced::keyboard::{Key, key::Named};
+    if !mods.command() {
+        return None;
+    }
+    if let Key::Named(Named::Enter) = key {
+        return Some(Message::Link(if mods.shift() {
+            QuickLink::Eudic
+        } else {
+            QuickLink::Search
+        }));
+    }
+    let Key::Character(name) = key else {
+        return None;
+    };
+    let action = match (name.to_ascii_lowercase().as_str(), mods.shift()) {
+        ("k", true) => Message::Clear,
+        ("k", false) => Message::ClearInput,
+        ("c", true) => Message::CopyInput,
+        ("j", true) => Message::CopyFirst,
+        ("i", false) => Message::FocusInput,
+        ("s", _) => Message::SpeakInput,
+        ("r", _) => Message::Submit,
+        ("t", _) => Message::Swap,
+        ("p", _) => Message::Pin,
+        ("y" | "w", _) => Message::HidePane,
+        ("+" | "=", _) => Message::FontStep(1),
+        ("-", _) => Message::FontStep(-1),
+        ("a", true) => Message::AnkiFirst,
+        ("f", true) => Message::Favorites,
+        ("i", true) => Message::Migrate(true),
+        #[cfg(target_os = "macos")]
+        ("d", true) => Message::Link(QuickLink::Dictionary),
+        (",", _) => Message::OpenPreferences,
+        (n, _) if matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => {
+            Message::Number(usize::from(n.as_bytes()[0] - b'1'))
+        }
+        _ => return None,
+    };
+    Some(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migrating_shortcuts_keeps_previous_keys_and_leaves_replacement_opt_in() {
+        let mut keys = defaults()[..9].to_vec();
+        keys[0] = "Alt+M".into();
+        let p: crate::Preferences =
+            serde_json::from_value(serde_json::json!({"keys": keys})).unwrap();
+        assert_eq!(p.keys[..9], keys);
+        assert!(p.keys[9..].iter().all(String::is_empty));
+        assert!(p.replacement_models.iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn ambiguous_and_unmodified_keys_are_rejected_before_registration() {
+        let mut keys = defaults();
+        keys[4] = "Alt+KeyA".into();
+        assert!(parse(&keys).is_err());
+        keys[4] = "A".into();
+        assert!(parse(&keys).is_err());
+        keys[4] = "Ctrl+Alt+A".into();
+        assert_eq!(parse(&keys).unwrap().len(), 5);
+    }
 }

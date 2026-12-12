@@ -1,5 +1,7 @@
 //! SSE transport shared by the desktop query and the localhost API.
-use crate::{Provider, ServiceError, Translation, http_error, stream_request, translate_detailed};
+use crate::{
+    Provider, QueryMode, ServiceError, Translation, http_error, request_for_mode, translate_mode,
+};
 use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use reqwest::{RequestBuilder, header};
@@ -18,6 +20,21 @@ pub enum ChatEvent {
         raw: String,
     },
     Done,
+}
+
+impl ChatEvent {
+    /// Convert non-OpenAI text deltas to the JSON shape used by Vapor.
+    pub(crate) fn text(model: &str, delta: &str) -> Self {
+        let raw = serde_json::json!({"object":"chat.completion.chunk","model":model,
+            "choices":[{"index":0,"delta":{"content":delta}}]})
+        .to_string();
+        Self::Chunk {
+            raw,
+            content: Some(delta.to_owned()),
+            model: Some(model.to_owned()),
+            finished: false,
+        }
+    }
 }
 
 pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatEvent, ServiceError>> + Send>>;
@@ -53,6 +70,7 @@ pub async fn open_chat_stream(request: RequestBuilder) -> Result<ChatStream, Ser
         });
         let mut events = bytes.eventsource();
         let mut finished = false;
+        let mut anthropic = None;
         while let Some(event) = events.next().await {
             let event = event.map_err(|error| match error {
                 eventsource_stream::EventStreamError::Transport(error) => error,
@@ -62,7 +80,8 @@ pub async fn open_chat_stream(request: RequestBuilder) -> Result<ChatStream, Ser
                 yield ChatEvent::Done;
                 return;
             }
-            let value: Value = serde_json::from_str(&event.data).map_err(|_| ServiceError::Response)?;
+            let value: Value =
+                serde_json::from_str(&event.data).map_err(|_| ServiceError::Response)?;
             if !value.is_object() {
                 Err(ServiceError::Response)?;
             }
@@ -70,18 +89,62 @@ pub async fn open_chat_stream(request: RequestBuilder) -> Result<ChatStream, Ser
                 yield ChatEvent::Error { raw: event.data };
                 return;
             }
+            if value["type"] == "message_start" {
+                anthropic = Some(
+                    value["message"]["model"]
+                        .as_str()
+                        .ok_or(ServiceError::Response)?
+                        .to_owned(),
+                );
+                continue;
+            }
+            if let Some(model) = &anthropic {
+                match value["type"].as_str() {
+                    Some("content_block_delta") if value["delta"]["type"] == "text_delta" => {
+                        let delta = value["delta"]["text"]
+                            .as_str()
+                            .ok_or(ServiceError::Response)?;
+                        yield ChatEvent::text(model, delta);
+                    }
+                    Some("message_stop") => {
+                        yield ChatEvent::Done;
+                        return;
+                    }
+                    Some(
+                        "ping"
+                        | "content_block_start"
+                        | "content_block_stop"
+                        | "content_block_delta"
+                        | "message_delta",
+                    ) => {}
+                    _ => Err(ServiceError::Response)?,
+                }
+                continue;
+            }
+            if value["type"] == "ping" {
+                continue;
+            }
             let choices = value["choices"].as_array().ok_or(ServiceError::Response)?;
             // A usage-only chunk can follow the last choice.
-            let choice = choices.iter().find(|c| c["index"].as_u64().unwrap_or(0) == 0);
-            let content = choice.and_then(|c| c["delta"]["content"].as_str()).map(str::to_owned);
+            let choice = choices
+                .iter()
+                .find(|c| c["index"].as_u64().unwrap_or(0) == 0);
+            let content = choice
+                .and_then(|c| c["delta"]["content"].as_str())
+                .map(str::to_owned);
             let finish = choice.is_some_and(|c| c["finish_reason"].is_string());
             finished |= finish;
             yield ChatEvent::Chunk {
-                raw: event.data, model: value["model"].as_str().map(str::to_owned), content, finished: finish,
+                raw: event.data,
+                model: value["model"].as_str().map(str::to_owned),
+                content,
+                finished: finish,
             };
         }
         if !finished {
-            Err(ServiceError::Invalid("The service closed its stream before the translation finished."))?;
+            Err(ServiceError::Invalid(
+                "The service closed its stream before the translation finished.",
+            ))?;
         }
     };
     Ok(Box::pin(stream))
@@ -94,12 +157,78 @@ pub async fn translate_progressively(
     text: &str,
     source: &str,
     target: &str,
+    on_delta: impl FnMut(&str),
+) -> Result<Translation, ServiceError> {
+    translate_query(
+        provider,
+        text,
+        source,
+        target,
+        QueryMode::Translation,
+        on_delta,
+    )
+    .await
+}
+
+/// Resolve the chosen mode into a stream shared by the desktop and HTTP API.
+pub async fn query_stream(
+    provider: &Provider,
+    text: &str,
+    source: &str,
+    target: &str,
+    answer: &str,
+    mode: QueryMode,
+) -> Result<Option<ChatStream>, ServiceError> {
+    if let Provider::Named { profile, model, .. } = provider
+        && let crate::catalog::Api::Cli(backend) = profile.api
+    {
+        let (from, to) = crate::validate(text, source, target)?;
+        return crate::cli::stream(
+            backend,
+            model,
+            crate::query_messages(mode, text, from, to, answer),
+        )
+        .map(Some);
+    }
+    let Some(request) = request_for_mode(provider, text, source, target, answer, mode)? else {
+        return Ok(None);
+    };
+    open_chat_stream(request).await.map(Some)
+}
+
+pub async fn translate_query(
+    provider: &Provider,
+    text: &str,
+    source: &str,
+    target: &str,
+    mode: QueryMode,
+    on_delta: impl FnMut(&str),
+) -> Result<Translation, ServiceError> {
+    translate_query_with_answer(provider, text, source, target, target, mode, on_delta).await
+}
+
+/// The answer preference controls headings and explanations independently
+/// of the selected destination language (for example, Chinese grammar notes
+/// over an English translation).
+pub async fn translate_query_with_answer(
+    provider: &Provider,
+    text: &str,
+    source: &str,
+    target: &str,
+    answer: &str,
+    mode: QueryMode,
+    on_delta: impl FnMut(&str),
+) -> Result<Translation, ServiceError> {
+    let Some(stream) = query_stream(provider, text, source, target, answer, mode).await? else {
+        return translate_mode(provider, text, source, target, mode).await;
+    };
+    collect(stream, on_delta).await
+}
+
+pub(crate) async fn collect(
+    mut stream: ChatStream,
     mut on_delta: impl FnMut(&str),
 ) -> Result<Translation, ServiceError> {
-    let Some(request) = stream_request(provider, text, source, target)? else {
-        return translate_detailed(provider, text, source, target).await;
-    };
-    let mut stream = open_chat_stream(request).await?;
     let mut text = String::new();
     while let Some(event) = stream.next().await {
         match event? {

@@ -6,6 +6,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+sys.dont_write_bytecode = True
+from fixture import create_media_dictionary
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parent
@@ -54,6 +57,8 @@ def verify(work):
                      "img/pixel%20icon.gif#first", "img/pixel icon.gif", "img/no.gif",
                      "../style.css", "img/pixel%ZZ%20icon.gif"]
     rows += [{"fn":"lookupResourceSample", "args":[key, fixture]} for key in resource_keys]
+    media, terms = create_media_dictionary(work)
+    rows += [{"fn": "lookupSample", "args": [term, str(media)]} for term in terms]
     inputs.write_text("".join(json.dumps(r) + "\n" for r in rows))
     cli("record", bridge, "--inputs", inputs)
     shutil.copy(HERE / "port.rs", bridge / "src/port.rs")

@@ -7,9 +7,38 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 
+mod v4;
+mod web;
+
+/// Preserve either successful branch when the other transport fails.
+pub(super) async fn lookup(
+    client: &Client,
+    text: &str,
+    source: &str,
+    target: &str,
+) -> Result<Lookup, ServiceError> {
+    let (dictionary, translation) = tokio::join!(
+        dictionary(client, text, source, target),
+        web::translate(client, text, source, target)
+    );
+    match translation {
+        Ok(text) => Ok(Lookup {
+            text,
+            dictionary_entry: dictionary.ok().and_then(|d| d.dictionary_entry),
+        }),
+        Err(error) => dictionary.map_err(|err| {
+            if matches!(err, ServiceError::Invalid(_) | ServiceError::NoTranslation) {
+                error
+            } else {
+                err
+            }
+        }),
+    }
+}
+
 /// The public dictionary returns a separate record for each direction (such as
 /// `ce` for Chinese → English), even when both languages share a written word.
-pub(super) async fn lookup(
+pub(super) async fn dictionary(
     client: &Client,
     text: &str,
     source: &str,
@@ -39,6 +68,17 @@ pub(super) async fn lookup(
             ));
         }
     };
+    // Dictionary lookups are for short phrases. Do not include documents
+    // or long paragraphs in dictionary URLs.
+    if text.chars().take(201).count() > 200 {
+        return Err(ServiceError::NoTranslation);
+    }
+    if foreign == "en" {
+        match v4::lookup(client, text, pair, target).await {
+            Err(ServiceError::Response | ServiceError::NoTranslation) => {}
+            result => return result,
+        }
+    }
     let dictionaries = serde_json::json!({"count": 20, "dicts": [[pair]]}).to_string();
     let request = client
         .get("https://dict.youdao.com/jsonapi")
@@ -52,12 +92,21 @@ pub(super) async fn lookup(
     let value = response.remove(pair).ok_or(ServiceError::NoTranslation)?;
     let dictionary: Dictionary =
         serde_json::from_value(value).map_err(|_| ServiceError::Response)?;
-    let mut entry = DictionaryEntry {
+    let entry = DictionaryEntry {
         tags: dictionary.exam_type,
         ..Default::default()
     };
+    render(entry, dictionary.word, text, target)
+}
+
+fn render(
+    mut entry: DictionaryEntry,
+    words: Vec<Word>,
+    text: &str,
+    target: &str,
+) -> Result<Lookup, ServiceError> {
     let mut definitions = Vec::new();
-    for word in dictionary.word {
+    for word in words {
         for (accent, voice, value) in [("us", "2", word.usphone), ("uk", "1", word.ukphone)] {
             if let Some(value) = value.filter(|s| !s.is_empty()) {
                 let url = reqwest::Url::parse_with_params(
@@ -88,6 +137,13 @@ pub(super) async fn lookup(
             });
         }
         for sense in word.trs {
+            if let Some(key) = sense.text.filter(|s| !s.is_empty()) {
+                definitions.push(match sense.tran {
+                    Some(mean) => format!("{key}: {mean}"),
+                    None => key,
+                });
+                continue;
+            }
             let translations: Vec<String> = sense
                 .tr
                 .into_iter()
@@ -99,6 +155,7 @@ pub(super) async fn lookup(
                         .filter_map(Fragment::text)
                         .collect::<String>()
                 })
+                .chain(sense.tran)
                 .filter(|text| !text.trim().is_empty())
                 .collect();
             if !translations.is_empty() {
@@ -121,10 +178,20 @@ pub(super) async fn lookup(
     let mut result = definitions.join("\n");
     if target == "zh-TW" {
         result = zhconv::zhconv(&result, zhconv::Variant::ZhHant);
-        for part in &mut entry.parts {
-            for meaning in &mut part.means {
-                *meaning = zhconv::zhconv(meaning, zhconv::Variant::ZhHant);
-            }
+        for meaning in entry
+            .parts
+            .iter_mut()
+            .chain(&mut entry.collocation)
+            .flat_map(|part| &mut part.means)
+            .chain(
+                entry
+                    .simple_words
+                    .iter_mut()
+                    .flat_map(|word| &mut word.means),
+            )
+            .chain(entry.etymology.iter_mut())
+        {
+            *meaning = zhconv::zhconv(meaning, zhconv::Variant::ZhHant);
         }
     }
     Ok(Lookup {
@@ -150,6 +217,10 @@ struct Word {
 #[derive(Deserialize)]
 struct Sense {
     pos: Option<String>,
+    #[serde(alias = "#text")]
+    text: Option<String>,
+    #[serde(alias = "#tran")]
+    tran: Option<String>,
     #[serde(default)]
     tr: Vec<Translation>,
 }
@@ -245,14 +316,27 @@ fn cloud_tag(tag: &str) -> Result<&str, ServiceError> {
     }
 }
 
-fn cloud_signature(account: &str, key: &str, text: &str, salt: &str, time: &str) -> String {
+pub(super) fn cloud_signature(
+    account: &str,
+    key: &str,
+    text: &str,
+    salt: &str,
+    time: &str,
+) -> String {
     use sha2::{Digest, Sha256};
-    let length = text.chars().count();
+    use unicode_segmentation::UnicodeSegmentation;
+    let length = if text.is_ascii() {
+        text.len()
+    } else {
+        text.graphemes(true).count()
+    };
     let input = if length <= 20 {
         text.to_owned()
+    } else if text.is_ascii() {
+        format!("{}{length}{}", &text[..10], &text[length - 10..])
     } else {
-        let start: String = text.chars().take(10).collect();
-        let end: String = text.chars().skip(length - 10).collect();
+        let start: String = text.graphemes(true).take(10).collect();
+        let end: String = text.graphemes(true).skip(length - 10).collect();
         format!("{start}{length}{end}")
     };
     let mut hash = Sha256::new();
@@ -265,6 +349,24 @@ fn cloud_signature(account: &str, key: &str, text: &str, salt: &str, time: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "Calls both live Youdao services"]
+    async fn live_youdao_combines_web_translation_and_dictionary() {
+        let result =
+            crate::translate_detailed(&crate::Provider::Youdao, "dictionary", "en", "zh-CN")
+                .await
+                .unwrap();
+        assert!(result.text.contains('典'));
+        let entry = result.dictionary_entry.unwrap();
+        assert!(!entry.phonetics.is_empty());
+        assert!(
+            entry
+                .parts
+                .iter()
+                .any(|p| p.means.iter().any(|m| m.contains("词典")))
+        );
+    }
+
     #[test]
     fn cloud_v3_counts_unicode_characters_before_hashing() {
         assert_eq!(

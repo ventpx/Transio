@@ -1,6 +1,6 @@
 //! Official account-backed translation APIs. Credentials come from the
 //! selected service instance; provider errors never include the request body.
-use crate::{ServiceError, prompts, request_json, tags, translation_messages};
+use crate::{ServiceError, request_json, tags};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -31,18 +31,28 @@ pub(super) fn rejected(code: &Value) -> ServiceError {
     }
 }
 
+pub(super) fn claude_request(
+    client: &Client,
+    key: &str,
+    model: &str,
+    messages: Vec<Value>,
+    stream: bool,
+) -> Result<reqwest::RequestBuilder> {
+    let (system, items) = messages.split_first().ok_or(ServiceError::Response)?;
+    Ok(client.post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({"model": model, "stream":stream,"max_tokens":32000,"system":system["content"],"messages":items})))
+}
+
 pub(super) async fn claude(
     client: &Client,
     key: &str,
     model: &str,
-    text: &str,
-    from: &str,
-    to: &str,
+    messages: Vec<Value>,
 ) -> Result<String> {
-    let response: Value = request_json(client.post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key", key)
-        .header("anthropic-version", "2023-06-01")
-        .json(&json!({"model": model, "max_tokens": 32000, "system": prompts::SYSTEM, "messages": translation_messages(text, from, to)}))).await?;
+    let response: Value =
+        request_json(claude_request(client, key, model, messages, false)?).await?;
     let content = response["content"]
         .as_array()
         .ok_or(ServiceError::Response)?;

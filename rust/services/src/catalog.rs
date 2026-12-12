@@ -16,7 +16,7 @@ pub struct ServiceProfile {
 pub(crate) enum Api {
     Chat(&'static str),
     Claude,
-    ClaudeCode,
+    Cli(crate::cli::Backend),
     Baidu,
     NiuTrans,
     Caiyun,
@@ -116,7 +116,7 @@ pub const PROFILES: &[ServiceProfile] = &[
         default_model: Some("sonnet"),
         account_label: None,
         needs_key: false,
-        api: Api::ClaudeCode,
+        api: Api::Cli(crate::cli::Backend::Claude),
     },
     ServiceProfile {
         id: "YoudaoCloud",
@@ -181,5 +181,29 @@ pub const PROFILES: &[ServiceProfile] = &[
         account_label: Some("Azure region (optional for global resources)"),
         needs_key: true,
         api: Api::Microsoft,
+    },
+    ServiceProfile {
+        id: "CodexCLI",
+        name: "Codex",
+        default_model: Some("gpt-6.2-sol"),
+        account_label: None,
+        needs_key: false,
+        api: Api::Cli(crate::cli::Backend::Codex),
+    },
+    ServiceProfile {
+        id: "AntigravityCLI",
+        name: "Antigravity",
+        default_model: Some("gemini-4-hydrogen"),
+        account_label: None,
+        needs_key: false,
+        api: Api::Cli(crate::cli::Backend::Antigravity),
+    },
+    ServiceProfile {
+        id: "GitHubCopilot",
+        name: "GitHub Copilot",
+        default_model: Some("gpt-6-luna"),
+        account_label: None,
+        needs_key: false,
+        api: Api::Cli(crate::cli::Backend::Copilot),
     },
 ];

@@ -1,3 +1,4 @@
+use crate::ocr_geometry::Line;
 use std::path::Path;
 use windows::{
     Globalization::Language,
@@ -41,7 +42,7 @@ fn with_runtime<T>(op: impl FnOnce() -> windows::core::Result<T>) -> Result<T, S
     op().map_err(|e| e.to_string())
 }
 
-pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
+pub(crate) fn recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
     native_recognize(path, language).or_else(|native_error| {
         super::tesseract::recognize(path, language).map_err(|fallback_error| {
             format!("Windows OCR: {native_error}. Tesseract OCR: {fallback_error}")
@@ -49,7 +50,7 @@ pub(crate) fn recognize(path: &Path, language: &str) -> Result<String, String> {
     })
 }
 
-fn native_recognize(path: &Path, language: &str) -> Result<String, String> {
+fn native_recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
     let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
     with_runtime(|| {
         let file =
@@ -68,10 +69,32 @@ fn native_recognize(path: &Path, language: &str) -> Result<String, String> {
             OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(language))?)?
         };
         let lines = engine.RecognizeAsync(&bitmap)?.join()?.Lines()?;
-        let text: windows::core::Result<Vec<_>> = (0..lines.Size()?)
-            .map(|i| Ok(lines.GetAt(i)?.Text()?.to_string()))
-            .collect();
-        Ok(text?.join("\n"))
+        let width = f64::from(bitmap.PixelWidth()?);
+        let height = f64::from(bitmap.PixelHeight()?);
+        let mut observations = Vec::new();
+        for i in 0..lines.Size()? {
+            let line = lines.GetAt(i)?;
+            let words = line.Words()?;
+            let (mut left, mut top) = (width, height);
+            let (mut right, mut bottom) = (0.0f64, 0.0f64);
+            for w in 0..words.Size()? {
+                let rect = words.GetAt(w)?.BoundingRect()?;
+                left = left.min(f64::from(rect.X));
+                top = top.min(f64::from(rect.Y));
+                right = right.max(f64::from(rect.X + rect.Width));
+                bottom = bottom.max(f64::from(rect.Y + rect.Height));
+            }
+            if right > left && bottom > top {
+                observations.push(Line {
+                    text: line.Text()?.to_string(),
+                    x: left / width,
+                    y: 1.0 - bottom / height,
+                    width: (right - left) / width,
+                    height: (bottom - top) / height,
+                });
+            }
+        }
+        Ok(observations)
     })
 }
 pub(crate) fn speak(text: &str, language: &str) -> Result<(), String> {

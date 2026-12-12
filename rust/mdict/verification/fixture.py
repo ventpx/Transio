@@ -43,6 +43,35 @@ def write_file(path, entries, resources):
                             len(record_block), len(records)) + record_block)
 
 
+def create_media_dictionary(directory):
+    """Build a test dictionary from distributable resources for the GUI and Swift replay."""
+    from shutil import copyfile
+    rows = [
+        ("anchor", '<a href="entry://two%20words#noun">two words</a>'),
+        ("audio", "<a href='sound://media/word.wav'>audio</a>"),
+        ("constructor", """<a href="javascript:new Audio('media/word.wav').play()">🔈</a>"""),
+        ("external", '<img src="https://example.invalid/photo.jpg"><audio src="file:///path">'),
+        ("image", '<img src="img/pixel%20icon.gif#first">'),
+        ("inline", '<b style="background:url(img/pixel%20icon.gif)">example</b>'),
+        ("missing", "<a href='sound://missing.wav'>missing</a>"),
+        ("multimedia", """<link rel="stylesheet" href="style.css">
+            <h2>dictionary</h2><p><i>noun</i> · /ˈdɪkʃənəri/ <a href="sound://media/word.wav">UK</a></p>
+            <p>词典，辞书</p><p>See <a href="entry://anchor">anchor</a></p>"""),
+        ("numbered", '<audio src="media/word.wav" controls></audio>'),
+        ("quoted", '<a href="javascript:new Audio(&quot;media/word.wav&quot;)">play</a>'),
+        ("resourcebudget", '<img src="img/pixel%20icon.gif">' * 98),
+        ("srcset", '<img srcset="img/pixel%20icon.gif 1x, alternate.png 2x">'),
+        ("style", '<LINK HREF="style.css?v=1" rel="stylesheet"><p>styled</p>'),
+        ("upper", '<a href="MDICT-sound://media/word.wav?region=UK">UK</a>'),
+    ]
+    path = directory / "media.mdx"
+    write_file(path, sorted(rows), False)
+    for suffix in (".mdd", ".001.mdd"):
+        copyfile(Path(__file__).with_name("sample" + suffix), path.with_suffix(suffix))
+    path.with_suffix(".css").write_text("h2 { color: #1672c6 }", encoding="utf-8")
+    return path, [word for word, _ in rows]
+
+
 if __name__ == "__main__":
     from base64 import b64decode
     create_dictionary(Path(__file__).with_name("sample.mdx"))
