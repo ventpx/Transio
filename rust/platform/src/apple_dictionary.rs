@@ -1,4 +1,4 @@
-//! Dictionary Services lookups adapted from Easydict's TTTDictionary and AppleDictionary.
+//! Dictionary Services lookups adapted from Transio's TTTDictionary and AppleDictionary.
 //! Only copy owned strings out of a lookup. Dictionary and record handles stay on the
 //! calling thread. CoreServices exports the record APIs in its SDK but omits their headers.
 use core_foundation::{

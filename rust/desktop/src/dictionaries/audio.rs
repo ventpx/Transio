@@ -11,7 +11,7 @@ impl std::fmt::Debug for Audio {
 
 pub async fn play(clip: Audio) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let pcm = easydict_mdict::decode_pronunciation(clip.0).map_err(|e| e.to_string())?;
+        let pcm = transio_mdict::decode_pronunciation(clip.0).map_err(|e| e.to_string())?;
         output(&pcm).map_err(|e| e.to_string())
     })
     .await

@@ -1,7 +1,7 @@
 //! File selection must preserve the source application's error categories.
-use easydict_mdict::catalog::{ImportError, resolve_headword};
 use std::fs;
 use std::path::PathBuf;
+use transio_mdict::catalog::{ImportError, resolve_headword};
 
 struct Fixture(PathBuf);
 
@@ -13,7 +13,7 @@ impl Drop for Fixture {
 
 #[test]
 fn malformed_and_protected_archives_report_distinct_errors() {
-    let name = format!("easydict-mdict-import-{}", std::process::id());
+    let name = format!("transio-mdict-import-{}", std::process::id());
     let path = std::env::temp_dir().join(name);
     fs::create_dir(&path).unwrap();
     let dir = Fixture(path);
@@ -37,7 +37,7 @@ fn malformed_and_protected_archives_report_distinct_errors() {
     ));
 
     // Bit zero requires a password, unlike our supported encrypted keyword index.
-    let mut mdx = include_bytes!("../verification/encrypted.mdx").to_vec();
+    let mut mdx = include_bytes!("fixtures/encrypted.mdx").to_vec();
     let size = u32::from_be_bytes(mdx[..4].try_into().unwrap()) as usize;
     let xml = &mut mdx[4..4 + size];
     let marker: Vec<u8> = "Encrypted=\"2"

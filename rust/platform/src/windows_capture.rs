@@ -41,7 +41,7 @@ fn choose_region(path: &Path) -> Result<(), String> {
         topmost: true,
         ..Default::default()
     };
-    let mut window = Window::new("Easydict — select an area · Esc to cancel", w, h, options)
+    let mut window = Window::new("Transio — select an area · Esc to cancel", w, h, options)
         .map_err(|e| e.to_string())?;
     window.set_position(left as isize, top as isize);
     window.set_cursor_style(CursorStyle::Crosshair);

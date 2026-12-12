@@ -1,4 +1,0 @@
-{"fn":"configure","args":[""],"ok":["GET /","GET /selectedText","POST /detect","POST /ocr","POST /streamTranslate","POST /translate"],"from":{"source":"inputs","line":1,"file":"inputs.jsonl"}}
-{"fn":"configure","args":["GET"],"ok":["GET /","GET /selectedText"],"from":{"source":"inputs","line":2,"file":"inputs.jsonl"}}
-{"fn":"configure","args":["POST"],"ok":["POST /detect","POST /ocr","POST /streamTranslate","POST /translate"],"from":{"source":"inputs","line":3,"file":"inputs.jsonl"}}
-{"fn":"configure","args":["PATCH"],"ok":[],"from":{"source":"inputs","line":4,"file":"inputs.jsonl"}}

@@ -182,11 +182,11 @@ pub fn selected_text_excluding(blocked_bundle_ids: &[String]) -> Result<String, 
     }
 }
 
-/// Extract a query from Easydict's documented deep link and its legacy free-text form.
+/// Only Transio query links are accepted.
 pub fn query_from_url(input: &str) -> Result<String, String> {
-    let (scheme, payload) = input.split_once("://").ok_or("Invalid Easydict link.")?;
-    if !scheme.eq_ignore_ascii_case("easydict") {
-        return Err("Expected an easydict:// link.".into());
+    let (scheme, payload) = input.split_once("://").ok_or("Invalid Transio link.")?;
+    if !scheme.eq_ignore_ascii_case("transio") {
+        return Err("Expected a transio:// link.".into());
     }
     let text = if let Some(text) = payload.strip_prefix("query?text=") {
         text
@@ -215,7 +215,7 @@ pub fn query_from_url(input: &str) -> Result<String, String> {
         .decode_utf8()
         .map_err(|e| e.to_string())?;
     if decoded.trim().is_empty() {
-        return Err("This Easydict link has no query text.".into());
+        return Err("This link has no query text.".into());
     }
     Ok(decoded.into_owned())
 }
@@ -250,24 +250,29 @@ mod tests {
     #[test]
     fn query_links_accept_encoded_text_and_preserve_literal_plus_signs() {
         assert_eq!(
-            query_from_url("easydict://query?text=C%2B%2B%20%26%20Rust").unwrap(),
+            query_from_url("transio://query?text=C%2B%2B%20%26%20Rust").unwrap(),
             "C++ & Rust"
         );
         assert_eq!(
-            query_from_url("easydict://hello%2Fworld").unwrap(),
+            query_from_url("Transio://query?text=Hello%20%E4%B8%96%E7%95%8C").unwrap(),
+            "Hello 世界"
+        );
+        assert_eq!(
+            query_from_url("transio://hello%2Fworld").unwrap(),
             "hello/world"
         );
     }
 
     #[test]
     fn settings_links_are_never_dispatched_to_translation_services() {
+        assert!(query_from_url("other://query?text=hello").is_err());
         for link in [
-            "easydict://writeKeyValue?example=fixture",
-            "easydict://readValueOfKey?fixture",
-            "easydict://resetUserDefaultsData",
-            "easydict://saveUserDefaultsDataToDownloadFolder",
-            "easydict://unknown?token=fixture",
-            "easydict://%77riteKeyValue%3Fexample%3Dfixture",
+            "transio://writeKeyValue?example=fixture",
+            "transio://readValueOfKey?fixture",
+            "transio://resetUserDefaultsData",
+            "transio://saveUserDefaultsDataToDownloadFolder",
+            "transio://unknown?token=fixture",
+            "transio://%77riteKeyValue%3Fexample%3Dfixture",
         ] {
             assert!(query_from_url(link).is_err());
         }

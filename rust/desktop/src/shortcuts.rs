@@ -205,11 +205,11 @@ fn wayland_events() -> Subscription<Message> {
                 let mut activated = portal.receive_activated().await?;
                 if shortcuts.shortcuts().is_empty() {
                     let bindings = [
-                        NewShortcut::new("input", "Easydict: input translation")
+                        NewShortcut::new("input", "Transio: input translation")
                             .preferred_trigger("ALT+a"),
-                        NewShortcut::new("selection", "Easydict: translate selection")
+                        NewShortcut::new("selection", "Transio: translate selection")
                             .preferred_trigger("ALT+d"),
-                        NewShortcut::new("screenshot", "Easydict: screenshot OCR")
+                        NewShortcut::new("screenshot", "Transio: screenshot OCR")
                             .preferred_trigger("ALT+s"),
                     ];
                     portal
@@ -240,8 +240,8 @@ fn wayland_events() -> Subscription<Message> {
 
 /// Query-window actions from ShortcutManager+Default.swift.
 pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) -> Option<Message> {
-    use easydict_platform::QuickLink;
     use iced::keyboard::{Key, key::Named};
+    use transio_platform::QuickLink;
     if !mods.command() {
         return None;
     }

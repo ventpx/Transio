@@ -40,7 +40,7 @@ pub fn detect_language(text: &str) -> Option<&'static str> {
     }
     #[cfg(target_os = "macos")]
     if sample.split_whitespace().take(3).count() > 2
-        && let Some(code) = easydict_platform::apple_language(sample)
+        && let Some(code) = transio_platform::apple_language(sample)
         && crate::languages::language_name(code).is_some()
     {
         return Some(code);

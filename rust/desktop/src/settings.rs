@@ -9,7 +9,7 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub detection: easydict_services::Detection,
+    pub detection: transio_services::Detection,
     pub ocr_engine: OcrEngine,
     pub options: std::collections::BTreeMap<OptionKey, bool>,
     pub replacement_models: [String; 2],
@@ -30,7 +30,7 @@ pub struct Preferences {
     pub font_size: u8,
     pub pronunciation: String,
     pub voice: String,
-    pub anki: easydict_services::anki::Settings,
+    pub anki: transio_services::anki::Settings,
     pub dark_mode: Option<bool>,
     pub disabled_dictionaries: std::collections::BTreeSet<PathBuf>,
     pub google: bool,
@@ -112,15 +112,19 @@ impl Default for Preferences {
     }
 }
 
+pub fn project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("com", "ventpx", "Transio")
+}
+
 pub fn config_path(name: &str) -> Result<PathBuf, String> {
-    ProjectDirs::from("org", "Easydict", "Easydict Rust")
+    project_dirs()
         .map(|p| p.config_dir().join(name))
         .ok_or_else(|| "Could not locate the configuration directory.".into())
 }
 
 impl Preferences {
     pub fn active_dictionaries(&self) -> impl Iterator<Item = &PathBuf> {
-        easydict_mdict::catalog::active(&self.dictionaries, &self.disabled_dictionaries)
+        transio_mdict::catalog::active(&self.dictionaries, &self.disabled_dictionaries)
     }
 
     pub fn load() -> Result<Self, String> {

@@ -1,14 +1,14 @@
-use easydict_mdict::Dictionary;
 use std::path::Path;
+use transio_mdict::Dictionary;
 
 #[test]
 fn lookup_keeps_duplicates_and_follows_only_exact_link_targets() {
     fn assert_thread_safe<T: Send + Sync>() {}
     assert_thread_safe::<Dictionary>();
 
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/sample.mdx");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.mdx");
     let dictionary = Dictionary::open(file).unwrap();
-    assert_eq!(dictionary.title(), Some("Easydict Test"));
+    assert_eq!(dictionary.title(), Some("Transio Test"));
     for (word, expected) in [
         ("book", Some("<p>书</p>")),
         (" BOOKS ", Some("<p>书</p>\n<p>Volume</p>")),
@@ -30,12 +30,12 @@ fn lookup_keeps_duplicates_and_follows_only_exact_link_targets() {
 
 #[test]
 fn encrypted_v2_index_decodes_to_the_original_dictionary() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("verification");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let path = directory.join("encrypted.mdx");
-    easydict_mdict::validate_archive(&path).unwrap();
+    transio_mdict::validate_archive(&path).unwrap();
     let encrypted = Dictionary::open(path).unwrap();
     let plain = Dictionary::open(directory.join("sample.mdx")).unwrap();
-    assert_eq!(encrypted.title(), Some("Easydict Test"));
+    assert_eq!(encrypted.title(), Some("Transio Test"));
     assert_eq!(
         encrypted.lookup("book").unwrap().as_deref(),
         Some("<p>书</p>")

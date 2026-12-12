@@ -31,14 +31,14 @@ def run(binary, work, sample):
     env = os.environ.copy()
     if sys.platform == "win32":
         # Known folders are resolved through Win32, independent of environment overrides.
-        config = Path(env["APPDATA"]) / "Easydict/Easydict Rust/config"
+        config = Path(env["APPDATA"]) / "ventpx/Transio/config"
     elif sys.platform == "darwin":
         env.update(HOME=str(work), CFFIXED_USER_HOME=str(work))
-        config = work / "Library/Application Support/org.Easydict.Easydict-Rust"
+        config = work / "Library/Application Support/com.ventpx.Transio"
     else:
         env.update(XDG_CONFIG_HOME=str(work / "config"), XDG_RUNTIME_DIR=str(work / "runtime"))
         Path(env["XDG_RUNTIME_DIR"]).mkdir(mode=0o700)
-        config = work / "config/easydictrust"
+        config = work / "config/transio"
     config.mkdir(parents=True, exist_ok=False)
     settings = config / "settings.json"
     settings.write_text(json.dumps(dict(
@@ -46,10 +46,10 @@ def run(binary, work, sample):
         notebook=str(work), source="en", target="zh-CN",
     )), encoding="utf-8")
     try:
-        process = subprocess.Popen([binary, "easydict://query?text=book"], env=env)
+        process = subprocess.Popen([binary, "transio://query?text=book"], env=env)
         try:
             await_result(process, work / "words.jsonl", "book", "书")
-            subprocess.run([binary, "easydict://query?text=dictionary"], env=env, check=True, timeout=10)
+            subprocess.run([binary, "transio://query?text=dictionary"], env=env, check=True, timeout=10)
             await_result(process, work / "words.jsonl", "dictionary", "a reference work")
         finally:
             process.terminate()
@@ -62,5 +62,5 @@ def run(binary, work, sample):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        sample = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[2] / "mdict/verification/sample.mdx"
+        sample = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[2] / "mdict/tests/fixtures/sample.mdx"
         run(Path(sys.argv[1]).resolve(), Path(tmp), sample.resolve(strict=True))

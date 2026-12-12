@@ -15,7 +15,7 @@ pub(super) struct Pane {
     pub actions_open: bool,
     pub layout_version: u64,
     pub editor_version: u64,
-    pub growth: easydict_platform::GrowthStage,
+    pub growth: transio_platform::GrowthStage,
     pub query_size: iced::Size,
     pub notice: Option<String>,
     pub auto_copy: bool,
@@ -275,7 +275,7 @@ impl App {
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            easydict_platform::selected_text_excluding(&blocked)
+                            transio_platform::selected_text_excluding(&blocked)
                         })
                         .await
                         .map_err(|e| e.to_string())?

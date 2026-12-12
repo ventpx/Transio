@@ -4,7 +4,6 @@ mod navigation;
 mod presentation;
 
 pub use audio::{Audio, play};
-use easydict_mdict::Dictionary;
 pub use navigation::jump;
 pub use presentation::{Definition, Media};
 use std::{
@@ -14,6 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::SystemTime,
 };
+use transio_mdict::Dictionary;
 
 #[derive(PartialEq)]
 struct Stamp {
@@ -39,7 +39,7 @@ impl Entry {
         let files = [path.to_owned(), path.with_extension("css")]
             .into_iter()
             .chain(path.parent().map(Path::to_owned))
-            .chain(easydict_mdict::companion_paths(path))
+            .chain(transio_mdict::companion_paths(path))
             .map(|p| {
                 let metadata = stamp(&p);
                 (p, metadata)
@@ -92,8 +92,8 @@ impl Cache {
 
 #[test]
 fn import_validates_companions_and_rejects_oversized_headers() {
-    let headword_path = |path| easydict_mdict::catalog::headword_path(path, &[]);
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/verification");
+    let headword_path = |path| transio_mdict::catalog::headword_path(path, &[]);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/tests/fixtures");
     let dir = tempfile::tempdir().unwrap();
     let mdx = dir.path().join("Sample.MDX");
     let mdd = dir.path().join("sample.001.mdd");
@@ -113,7 +113,7 @@ fn import_validates_companions_and_rejects_oversized_headers() {
     assert_eq!(headword_path(mdd.clone()).unwrap(), exact);
     let existing = [mdx.clone(), exact.clone()];
     assert_eq!(
-        easydict_mdict::catalog::headword_path(mdd.clone(), &existing).unwrap(),
+        transio_mdict::catalog::headword_path(mdd.clone(), &existing).unwrap(),
         mdx
     );
     fs::remove_file(exact).unwrap();

@@ -1,4 +1,4 @@
-//! Translation services used by the Easydict desktop application.
+//! Translation services used by the Transio desktop application.
 //!
 //! Submit one future per selected provider on a Tokio runtime. Dropping the
 //! future cancels local HTTP processing, including an in-progress response.
@@ -115,7 +115,7 @@ fn client() -> Result<Client, ServiceError> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("Easydict")
+        .user_agent("Transio")
         .build()
         .map_err(http_error)?;
     *cache = runtime.map(|id| (id, client.clone()));

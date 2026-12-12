@@ -1,10 +1,10 @@
 //! Exercise the full localhost relay against an isolated upstream SSE server.
 use axum::{Router, http::header::CONTENT_TYPE, routing::post};
-use easydict_server::{ServerConfig, serve};
-use easydict_services::Provider;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::{net::TcpListener, sync::oneshot};
+use transio_server::{ServerConfig, serve};
+use transio_services::Provider;
 
 #[tokio::test]
 async fn error_chunks_use_configured_model_and_do_not_forward_upstream_details() {

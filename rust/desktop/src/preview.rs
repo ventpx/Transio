@@ -1,11 +1,11 @@
 //! Native, on-device OCR preview. A completion belongs to exactly one open
 //! window and one input. Closing the window releases its image and text.
 use crate::{Message, main_settings, recognition::clipboard_png};
-use easydict_platform::{OcrPage, capture_image, preview_image};
 use iced::widget::{pane_grid, text_editor};
 use iced::{Size, Task, widget::image::Handle, window};
 use image::{ImageDecoder, ImageReader, Rgba, RgbaImage};
 use std::{path::PathBuf, sync::Arc};
+use transio_platform::{OcrPage, capture_image, preview_image};
 
 #[derive(Clone, Debug)]
 pub enum Action {

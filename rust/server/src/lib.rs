@@ -1,4 +1,4 @@
-//! Optional loopback HTTP interface for Easydict desktop clients.
+//! Optional loopback HTTP interface for Transio desktop clients.
 mod content;
 mod errors;
 mod multipart;
@@ -14,13 +14,13 @@ use axum::{
     routing::{MethodFilter, any},
 };
 use content::Content;
-use easydict_mdict::Dictionary;
-use easydict_services::{Provider, QueryMode, detect_language};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap, future::Future, io, io::Write, net::SocketAddr, path::PathBuf, sync::Arc,
 };
 use tokio::net::TcpListener;
+use transio_mdict::Dictionary;
+use transio_services::{Provider, QueryMode, detect_language};
 
 /// Providers and paths explicitly enabled by the user. Keys never come from HTTP requests.
 #[derive(Clone, Default)]
@@ -52,7 +52,7 @@ pub async fn serve(
     if !addr.ip().is_loopback() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Easydict HTTP requires a loopback listener.",
+            "Transio HTTP requires a loopback listener.",
         ));
     }
     let app = routes::configure(Router::new(), |router, (method, path, endpoint)| {
@@ -65,7 +65,7 @@ pub async fn serve(
         let route = any(not_found);
         let handler = match endpoint {
             Endpoint::Greeting => {
-                route.on(method, || async { "Hello, Welcome to Easydict server!" })
+                route.on(method, || async { "Hello, Welcome to Transio server!" })
             }
             Endpoint::Translate => route.on(method, translate),
             Endpoint::StreamTranslate => route.on(method, stream::translate),
@@ -312,7 +312,7 @@ async fn translate(
             let word = request.text.clone();
             let names = request.apple_dictionary_names.clone();
             let entries = tokio::task::spawn_blocking(move || {
-                easydict_platform::apple_dictionary_entries(&word, names.as_deref())
+                transio_platform::apple_dictionary_entries(&word, names.as_deref())
             })
             .await
             .map_err(ApiError::bad)?
@@ -337,7 +337,7 @@ async fn translate(
             request.checked_mode()?;
             let (text, from, to) = (request.text.clone(), source.clone(), target.to_owned());
             let result = tokio::task::spawn_blocking(move || {
-                easydict_platform::apple_translate(&text, &from, &to)
+                transio_platform::apple_translate(&text, &from, &to)
             })
             .await
             .map_err(ApiError::bad)?
@@ -351,7 +351,7 @@ async fn translate(
     };
     let mode = request.checked_mode()?;
     let result =
-        easydict_services::translate_query(provider, &request.text, &source, target, mode, |_| {})
+        transio_services::translate_query(provider, &request.text, &source, target, mode, |_| {})
             .await
             .map_err(ApiError::bad)?;
     request.notify(&config, &source, result.text.clone());
@@ -398,7 +398,7 @@ async fn ocr(body: Content) -> Result<Json<Value>, ApiError> {
         let mut file = tempfile::NamedTempFile::new().map_err(ApiError::bad)?;
         file.write_all(&bytes).map_err(ApiError::bad)?;
         let text =
-            easydict_platform::recognize_image(file.path(), &language).map_err(ApiError::bad)?;
+            transio_platform::recognize_image(file.path(), &language).map_err(ApiError::bad)?;
         let lang = if language == "auto" {
             detect_language(&text).unwrap_or("auto").to_owned()
         } else {
@@ -414,7 +414,7 @@ async fn ocr(body: Content) -> Result<Json<Value>, ApiError> {
 }
 
 async fn selected_text() -> Result<Json<Value>, ApiError> {
-    let text = tokio::task::spawn_blocking(easydict_platform::selected_text)
+    let text = tokio::task::spawn_blocking(transio_platform::selected_text)
         .await
         .map_err(ApiError::bad)?
         .map_err(ApiError::bad)?;

@@ -11,7 +11,7 @@ const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 define_class!(
     // SAFETY: NSObject imposes no subclassing requirements. Apple Events run on the main thread.
     #[unsafe(super = NSObject)]
-    #[name = "EasydictRustURLHandler"]
+    #[name = "TransioURLHandler"]
     #[thread_kind = MainThreadOnly]
     #[ivars = Sender<Option<String>>]
     struct Handler;
@@ -22,7 +22,7 @@ define_class!(
         fn receive(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
             if let Some(url) = event.paramDescriptorForKeyword(DIRECT_OBJECT).and_then(|v| v.stringValue()) {
                 let url = url.to_string();
-                if easydict_platform::query_from_url(&url).is_ok() {
+                if transio_platform::query_from_url(&url).is_ok() {
                     let _ = self.ivars().try_send(Some(url));
                 }
             }

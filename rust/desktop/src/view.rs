@@ -3,87 +3,60 @@ use super::{
     App, Card, Message, Mode, OptionKey as O, Outcome, Pane, Section, Service, WindowKind,
 };
 use crate::keychain::{Action as KeyAction, Secret, Slot};
-use easydict_services::PROFILES;
+use crate::theme::{self, Theme, original_color};
 use iced::widget::{
-    button, checkbox, column, container, image, pick_list, row, scrollable, space, text,
-    text_editor, text_input, tooltip,
+    button, checkbox, column, container, image, pick_list, row, space, text, text_editor,
+    text_input, tooltip,
 };
-use iced::{Alignment, Border, Color, Element, Fill, Theme, keyboard};
+use iced::{Alignment, Border, Color, Element, Fill, keyboard};
 use std::sync::LazyLock;
+use transio_services::PROFILES;
 
-type Ui<'a> = Element<'a, Message>;
+pub(super) const TITLE_HEIGHT: f32 = 29.;
+
+type Ui<'a> = Element<'a, Message, Theme>;
+
+fn scrollable<'a>(content: impl Into<Ui<'a>>) -> iced::widget::Scrollable<'a, Message, Theme> {
+    use iced::widget::scrollable::{Direction, Scrollbar};
+    iced::widget::scrollable(content).direction(Direction::Vertical(Scrollbar::hidden()))
+}
+
 macro_rules! asset {
     ($name:ident, $path:literal) => {
         static $name: LazyLock<image::Handle> = LazyLock::new(|| {
             image::Handle::from_bytes(
-                include_bytes!(concat!("../../../Easydict/App/Assets.xcassets/", $path)).as_slice(),
+                include_bytes!(concat!("../assets/controls/", $path)).as_slice(),
             )
         });
     };
 }
-asset!(
-    GOOGLE,
-    "service-icon/Google.imageset/service_google_translate_Normal@2x.png"
-);
-asset!(YOUDAO, "service-icon/Youdao.imageset/Youdao Translate.png");
-asset!(OLLAMA, "service-icon/Ollama.imageset/Ollama@x2.png");
-asset!(OPENAI, "service-icon/OpenAI.imageset/OpenAI.png");
-asset!(DEEPL, "service-icon/DeepL.imageset/DeepL Translate.png");
-asset!(MDICT, "service-icon/MDict.imageset/MDict@2x.png");
+asset!(GOOGLE, "google.png");
+asset!(YOUDAO, "youdao.png");
+asset!(OLLAMA, "ollama.png");
+asset!(OPENAI, "openai.png");
+asset!(DEEPL, "deepl.png");
+asset!(MDICT, "mdict.png");
 
-asset!(
-    ICON_ANTIGRAVITYCLI,
-    "service-icon/AntigravityCLI.imageset/AntigravityCLI.png"
-);
-asset!(
-    ICON_APPLE,
-    "service-icon/Apple.imageset/Apple Translate.png"
-);
-asset!(
-    ICON_APPLEDICTIONARY,
-    "service-icon/AppleDictionary.imageset/510a9fda2f51de7416af54a20772b6cd_MzvUX28YSg.png"
-);
-asset!(
-    ICON_BAIDU,
-    "service-icon/Baidu.imageset/Baidu_Translate.png"
-);
-asset!(
-    ICON_CAIYUN,
-    "service-icon/Caiyun.imageset/Caiyun Translate.png"
-);
-asset!(ICON_CLAUDE, "service-icon/Claude.imageset/Claude.png");
-asset!(
-    ICON_CLAUDECODE,
-    "service-icon/ClaudeCode.imageset/ClaudeCode.png"
-);
-asset!(ICON_CODEXCLI, "service-icon/CodexCLI.imageset/CodexCLI.png");
-asset!(
-    ICON_CUSTOMOPENAI,
-    "service-icon/CustomOpenAI.imageset/customOpenAI.png"
-);
-asset!(
-    ICON_DEEPSEEK,
-    "service-icon/DeepSeek.imageset/deepseek-logo-icon.png"
-);
-asset!(ICON_DOUBAO, "service-icon/Doubao.imageset/Doubao.png");
-asset!(ICON_GEMINI, "service-icon/Gemini.imageset/Gemini.png");
-asset!(
-    ICON_GITHUBCOPILOT,
-    "service-icon/GitHubCopilot.imageset/GitHubCopilot.png"
-);
-asset!(ICON_GROQ, "service-icon/Groq.imageset/Groq.png");
-asset!(ICON_MINIMAX, "service-icon/MiniMax.imageset/MiniMax.png");
-asset!(ICON_NIUTRANS, "service-icon/NiuTrans.imageset/小牛翻译.png");
-asset!(ICON_QIANFAN, "service-icon/Qianfan.imageset/Qianfan@2x.png");
-asset!(
-    ICON_TOKENHUB,
-    "service-icon/TokenHub.imageset/TokenHub@2x.png"
-);
-asset!(
-    ICON_VOLCANO,
-    "service-icon/Volcano.imageset/Volcano Translate.png"
-);
-asset!(ICON_ZHIPU, "service-icon/Zhipu.imageset/bigmodel.cn.png");
+asset!(ICON_ANTIGRAVITYCLI, "icon-antigravitycli.png");
+asset!(ICON_APPLE, "icon-apple.png");
+asset!(ICON_APPLEDICTIONARY, "icon-appledictionary.png");
+asset!(ICON_BAIDU, "icon-baidu.png");
+asset!(ICON_CAIYUN, "icon-caiyun.png");
+asset!(ICON_CLAUDE, "icon-claude.png");
+asset!(ICON_CLAUDECODE, "icon-claudecode.png");
+asset!(ICON_CODEXCLI, "icon-codexcli.png");
+asset!(ICON_CUSTOMOPENAI, "icon-customopenai.png");
+asset!(ICON_DEEPSEEK, "icon-deepseek.png");
+asset!(ICON_DOUBAO, "icon-doubao.png");
+asset!(ICON_GEMINI, "icon-gemini.png");
+asset!(ICON_GITHUBCOPILOT, "icon-githubcopilot.png");
+asset!(ICON_GROQ, "icon-groq.png");
+asset!(ICON_MINIMAX, "icon-minimax.png");
+asset!(ICON_NIUTRANS, "icon-niutrans.png");
+asset!(ICON_QIANFAN, "icon-qianfan.png");
+asset!(ICON_TOKENHUB, "icon-tokenhub.png");
+asset!(ICON_VOLCANO, "icon-volcano.png");
+asset!(ICON_ZHIPU, "icon-zhipu.png");
 
 fn profile_icon(name: &str) -> &'static LazyLock<image::Handle> {
     match name {
@@ -111,43 +84,26 @@ fn profile_icon(name: &str) -> &'static LazyLock<image::Handle> {
     }
 }
 
-asset!(AUDIO, "audio.imageset/audio@2x.png");
-asset!(AUDIO_DARK, "audio.imageset/喇叭_暗黑@2x.png");
-asset!(COPY, "copy.imageset/copy_Normal@2x.png");
-asset!(COPY_DARK, "copy.imageset/copy_dark@2x.png");
-asset!(CLEAR, "clear_circle.imageset/AppIcon-40.0x40.0@2x.png");
-asset!(SWAP, "transform.imageset/transform@2x.png");
-asset!(SWAP_DARK, "transform.imageset/交换_暗黑@2x.png");
-asset!(
-    PIN,
-    "titlebar/new_pin_normal.imageset/tw_navigation_pin_normal_Normal@2x.png"
-);
-asset!(
-    PINNED,
-    "titlebar/new_pin_selected.imageset/tw_navigation_pin_selected_Normal@2x.png"
-);
-asset!(
-    SETTINGS,
-    "setting/toolbar_setting_general.imageset/toolbar_setting.png"
-);
-asset!(EUDIC, "titlebar/Eudic.imageset/Eudic_64@2x.png");
-asset!(BROWSER, "titlebar/Chrome.imageset/Chrome_64@2x.png");
-asset!(LOOKUP, "magnifier.imageset/magnifier.png");
+asset!(AUDIO, "audio.png");
+asset!(AUDIO_DARK, "audio-dark.png");
+asset!(COPY, "copy.png");
+asset!(COPY_DARK, "copy-dark.png");
+asset!(CLEAR, "clear.png");
+asset!(SWAP, "swap.png");
+asset!(SWAP_DARK, "swap-dark.png");
+asset!(PIN, "pin.png");
+asset!(PINNED, "pinned.png");
+asset!(SETTINGS, "settings.png");
+asset!(EUDIC, "eudic.png");
+asset!(BROWSER, "browser.png");
+asset!(LOOKUP, "lookup.png");
 
 // The original NSColor+MyColors palette defines distinct tones for a card and its header.
-pub(super) fn original_color(theme: &Theme, light: u32, dark: u32) -> Color {
-    let v = if theme.extended_palette().is_dark {
-        dark
-    } else {
-        light
-    };
-    Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
-}
 fn surface(theme: &Theme, light: u32, dark: u32) -> container::Style {
     container::Style {
         background: Some(original_color(theme, light, dark).into()),
         border: Border {
-            radius: 8.into(),
+            radius: theme::CARD.into(),
             ..Default::default()
         },
         ..Default::default()
@@ -157,20 +113,55 @@ fn panel(theme: &Theme) -> container::Style {
     surface(theme, 0xf4f4f4, 0x303132)
 }
 fn header(theme: &Theme) -> container::Style {
-    surface(theme, 0xf1f1f1, 0x2c2d2e)
+    container::Style {
+        border: Border::default().rounded(10),
+        ..surface(theme, 0xf1f1f1, 0x2c2d2e)
+    }
 }
 fn language_menu(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let mut style = pick_list::default(theme, status);
-    style.border = Border::default();
-    style.background = Color::TRANSPARENT.into();
+    style.border = Border::default().rounded(theme::CONTROL);
+    style.background = match status {
+        pick_list::Status::Active => Color::TRANSPARENT,
+        _ => original_color(theme, 0x142f56, 0xffffff).scale_alpha(0.07),
+    }
+    .into();
     style
 }
+
+fn language_picker<'a>(
+    choices: &'a [crate::Language],
+    selected: Option<crate::Language>,
+    change: impl Fn(crate::Language) -> Message + 'a,
+) -> Ui<'a> {
+    // Fit five whole rows above the language bar without overlapping macOS title buttons.
+    const FONT_SIZE: f32 = 12.;
+    const PAD: f32 = 3.;
+    let line = text::LineHeight::default().to_absolute(iced::Pixels(FONT_SIZE));
+    let control = pick_list(choices, selected, change)
+        .handle(pick_list::Handle::None)
+        .width(Fill)
+        .text_size(FONT_SIZE)
+        .padding([PAD, 5.])
+        .menu_height(5. * (line.0 + PAD * 2.))
+        .style(|theme, status| pick_list::Style {
+            text_color: Color::TRANSPARENT,
+            ..language_menu(theme, status)
+        });
+    let name = selected.map(|value| value.to_string()).unwrap_or_default();
+    let size = if name.chars().count() > 17 { 11 } else { 13 };
+    let label = row![text("▾").size(14), text(name).size(size)]
+        .spacing(5)
+        .align_y(Alignment::Center);
+    iced::widget::stack![control, container(label).center(Fill)].into()
+}
+
 fn tool<'a>(asset: &image::Handle, label: &'a str, message: Option<Message>) -> Ui<'a> {
     tooltip(
         button(image(asset.clone()).width(15).height(15))
             .on_press_maybe(message)
             .padding([3, 4])
-            .style(button::text),
+            .style(theme::quiet),
         container(text(label).size(12)).padding(5).style(panel),
         tooltip::Position::Bottom,
     )
@@ -181,7 +172,7 @@ fn glyph<'a>(symbol: &'a str, label: &'a str, message: Option<Message>) -> Ui<'a
         button(text(symbol).size(15))
             .on_press_maybe(message)
             .padding([1, 5])
-            .style(button::text),
+            .style(theme::quiet),
         container(text(label).size(12)).padding(5).style(panel),
         tooltip::Position::Bottom,
     )
@@ -207,7 +198,7 @@ fn service_title<'a>(app: &App, service: &'a Service) -> &'a str {
 fn subtle<'a>(label: &'a str, message: Option<Message>) -> Ui<'a> {
     button(text(label).size(12))
         .on_press_maybe(message)
-        .style(button::text)
+        .style(theme::quiet)
         .padding([4, 6])
         .into()
 }
@@ -230,7 +221,8 @@ fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Messa
     text_editor::Binding::from_key_press(event)
 }
 
-asset!(APP_ICON, "white-black-icon.appiconset/icon_32x32.png");
+static APP_ICON: LazyLock<image::Handle> =
+    LazyLock::new(|| image::Handle::from_bytes(crate::APP_ICON_BYTES));
 pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
     if app.preview.id == Some(id) {
         return preview::view(app);
@@ -244,7 +236,7 @@ pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
     if app.icon.as_ref().is_some_and(|i| i.0 == id) {
         return button(image(APP_ICON.clone()).width(28).height(28))
             .padding(2)
-            .style(button::text)
+            .style(theme::quiet)
             .on_press(Message::QuerySelection(id))
             .into();
     }
@@ -266,9 +258,9 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         ))
         .on_action(Message::Edit)
         .key_binding(editor_key)
-        .style(|theme, status| {
+        .style(|theme: &Theme, status| {
             let mut s = text_editor::default(theme, status);
-            s.border = Border::default();
+            s.border = Border::default().rounded(theme::CONTROL);
             s.placeholder = original_color(theme, 0x858585, 0xb2b2b2);
             s.background = Color::TRANSPARENT.into();
             s
@@ -331,43 +323,19 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         .copied();
     let languages = container(
         row![
-            container(
-                row![
-                    text("▾").size(14),
-                    pick_list(app.source_languages.as_slice(), source, Message::Source)
-                        .handle(pick_list::Handle::None)
-                        .width(if app.preferences.chinese { 95 } else { 121 })
-                        .text_size(13)
-                        .padding([3, 5])
-                        .style(language_menu)
-                ]
-                .align_y(Alignment::Center)
-            )
-            .center_x(Fill),
+            language_picker(&app.source_languages, source, Message::Source),
             tool(
                 swap,
                 l("Swap languages", "交换翻译语言"),
                 (typed || pane.source != "auto").then_some(Message::Swap)
             ),
-            container(
-                row![
-                    text("▾").size(14),
-                    pick_list(app.target_languages.as_slice(), target, Message::Target)
-                        .handle(pick_list::Handle::None)
-                        .width(if app.preferences.chinese { 95 } else { 121 })
-                        .text_size(13)
-                        .padding([3, 5])
-                        .style(language_menu)
-                ]
-                .align_y(Alignment::Center)
-            )
-            .center_x(Fill)
+            language_picker(&app.target_languages, target, Message::Target)
         ]
         .align_y(Alignment::Center),
     )
     .padding([7, 5])
     .style(header);
-    use easydict_platform::QuickLink;
+    use transio_platform::QuickLink;
     let tools = row![
         space().width(if cfg!(target_os = "macos") { 68 } else { 0 }),
         tool(
@@ -410,7 +378,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
                 Ui::from(
                     button(image(SETTINGS.clone()).width(15).height(15))
                         .padding([3, 4])
-                        .style(button::text)
+                        .style(theme::quiet)
                         .on_press(Message::Actions),
                 )
             } else {
@@ -476,12 +444,11 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         }
     }
     let page = column![
-        iced::widget::mouse_area(container(tools).height(29).center_y(29).padding([0, 8]))
+        iced::widget::mouse_area(container(tools).center_y(TITLE_HEIGHT).padding([0, 8]))
             .on_press(Message::Drag),
+        // Measure intrinsic content, independent of the scroll viewport's minimum height.
         scrollable(
-            iced::widget::sensor(content)
-                .on_show(Message::ContentHeight)
-                .on_resize(Message::ContentHeight)
+            container(iced::widget::sensor(content).on_resize(Message::ContentHeight)).width(Fill)
         )
         .id(format!("results-{:?}", pane.id))
         .height(Fill)
@@ -494,7 +461,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
             .width(Fill)
             .padding([7, 10])
             .on_press(msg)
-            .style(button::text)
+            .style(theme::quiet)
     };
     let mut menu_items = column![
         action(l("Translate selection", "划词翻译"), Message::Selection),
@@ -542,15 +509,16 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
             Message::CopyFirst,
         ))
     }
-    menu_items = menu_items.push(action(l("Quit", "退出 Easydict"), Message::Quit));
+    menu_items = menu_items.push(action(l("Quit Transio", "退出 Transio"), Message::Quit));
     let menu = container(scrollable(menu_items))
         .width(172)
         .padding(5)
         .style(|theme| container::Style {
+            shadow: theme::menu_shadow(),
             border: Border {
-                color: original_color(theme, 0xc2c2c5, 0x646468),
+                color: original_color(theme, 0xdadade, 0x646468),
                 width: 1.,
-                radius: 8.into(),
+                radius: theme::CARD.into(),
             },
             ..surface(theme, 0xf9f9fa, 0x37373a)
         });
@@ -603,7 +571,7 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
     .on_press(Message::Toggle(i))
     .padding([4, 5])
     .width(Fill)
-    .style(button::text);
+    .style(theme::quiet);
     let mut body = column![container(heading).width(Fill).style(header)].spacing(4);
     if card.expanded {
         let panel: Ui = match &card.outcome {
@@ -692,7 +660,7 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
 
 fn definition<'a>(
     text_value: &'a str,
-    entry: Option<&'a easydict_services::DictionaryEntry>,
+    entry: Option<&'a transio_services::DictionaryEntry>,
     size: u8,
 ) -> Ui<'a> {
     let Some(entry) = entry else {
@@ -968,7 +936,7 @@ fn preferences(app: &App) -> Ui<'_> {
             contents = contents.push(
                 button(text(l("Add MDict dictionary…", "添加 MDict 词典…")).size(13))
                     .on_press(Message::PickDictionary)
-                    .style(button::secondary),
+                    .style(theme::secondary),
             );
         }
     }
@@ -1112,7 +1080,7 @@ fn preferences(app: &App) -> Ui<'_> {
         }) {
             let head = button(text(&r.text).size(15))
                 .on_press(Message::OpenRecord(r.clone()))
-                .style(button::text);
+                .style(theme::quiet);
             let mut entry = column![
                 row![
                     head,

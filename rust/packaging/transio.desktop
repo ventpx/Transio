@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Transio
+Comment=Look up words and translate text
+Exec=transio %u
+Icon=transio
+Terminal=false
+Categories=Education;Languages;
+MimeType=x-scheme-handler/transio;

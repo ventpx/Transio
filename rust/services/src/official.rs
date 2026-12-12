@@ -114,7 +114,7 @@ pub(super) async fn niutrans(
         ("src_text", &text),
         ("from", tag(tags::niutrans(from))?),
         ("to", tag(tags::niutrans(to))?),
-        ("source", "Easydict"),
+        ("source", "Transio"),
     ];
     let response: Value = request_json(
         client
@@ -148,7 +148,7 @@ pub(super) async fn caiyun(
     }
     let response: Value = request_json(client.post("https://api.interpreter.caiyunai.com/v1/translator")
         .timeout(Duration::from_secs(15)).header("x-authorization", format!("token {key}"))
-        .json(&json!({"source": text.split('\n').collect::<Vec<_>>(), "trans_type": format!("{from}2{to}"), "media": "text", "request_id": "Easydict", "detect": from == "auto"}))).await?;
+        .json(&json!({"source": text.split('\n').collect::<Vec<_>>(), "trans_type": format!("{from}2{to}"), "media": "text", "request_id": "Transio", "detect": from == "auto"}))).await?;
     let output = response["target"]
         .as_array()
         .ok_or(ServiceError::Response)?;

@@ -4,7 +4,6 @@ use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response, Sse, sse::Event},
 };
-use easydict_services::{ChatEvent, Provider, ServiceError, query_stream};
 use futures_util::StreamExt;
 use serde_json::json;
 use std::{
@@ -12,6 +11,7 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+use transio_services::{ChatEvent, Provider, ServiceError, query_stream};
 use uuid::Uuid;
 
 pub(super) async fn translate(

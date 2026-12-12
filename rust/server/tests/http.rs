@@ -1,4 +1,3 @@
-use easydict_server::{ServerConfig, serve};
 use reqwest::{Client, StatusCode, header::HOST};
 use serde_json::{Value, json};
 use std::{
@@ -6,10 +5,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{net::TcpListener, sync::oneshot};
+use transio_server::{ServerConfig, serve};
 
 #[tokio::test]
 async fn loopback_routes_share_a_dictionary_and_release_the_port_on_shutdown() {
-    let dictionary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/verification/sample.mdx");
+    let dictionary =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdict/tests/fixtures/sample.mdx");
     let completed = Arc::new(Mutex::new(Vec::new()));
     let capture = Arc::clone(&completed);
     let config = ServerConfig {
@@ -36,7 +37,7 @@ async fn loopback_routes_share_a_dictionary_and_release_the_port_on_shutdown() {
             .text()
             .await
             .unwrap(),
-        "Hello, Welcome to Easydict server!"
+        "Hello, Welcome to Transio server!"
     );
     let result = client.post(format!("{base}/translate")).json(&json!({
         "serviceType":"MDict","text":"books","sourceLanguage":"en","targetLanguage":"zh-Hans","queryType":2
@@ -93,13 +94,13 @@ async fn loopback_routes_share_a_dictionary_and_release_the_port_on_shutdown() {
 #[tokio::test]
 #[ignore = "requires an active macOS dictionary with a dictionary headword"]
 async fn named_apple_dictionary_respects_the_requested_filter_and_preserves_html() {
-    let active = easydict_platform::apple_dictionary_entries("dictionary", None).unwrap();
+    let active = transio_platform::apple_dictionary_entries("dictionary", None).unwrap();
     let name = &active
         .first()
         .expect("Enable an English dictionary")
         .dictionary;
     let expected =
-        easydict_platform::apple_dictionary_entries("dictionary", Some(std::slice::from_ref(name)))
+        transio_platform::apple_dictionary_entries("dictionary", Some(std::slice::from_ref(name)))
             .unwrap();
     let config = ServerConfig {
         apple_dictionary: true,
@@ -155,7 +156,7 @@ async fn named_apple_dictionary_respects_the_requested_filter_and_preserves_html
 
 #[tokio::test]
 async fn vapor_checks_service_and_transport_before_dispatch() {
-    use easydict_services::Provider;
+    use transio_services::Provider;
     let mut config = ServerConfig::default();
     config.providers.insert("Youdao".into(), Provider::Youdao);
     config.providers.insert(

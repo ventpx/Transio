@@ -1,11 +1,11 @@
 use super::*;
 use crate::settings::OcrEngine;
 use crate::{Language, Position, Preferences, shortcuts};
-use easydict_services::Detection;
 use iced::Font;
 use iced::widget::column;
 use iced::widget::{Column, toggler};
-type Rows<'a> = Column<'a, Message>;
+use transio_services::Detection;
+type Rows<'a> = Column<'a, Message, Theme>;
 
 pub(super) fn line<'a>(name: impl Into<String>, widget: Ui<'a>) -> Ui<'a> {
     use iced::widget::rule;
@@ -36,34 +36,13 @@ pub(super) fn group<'a>(name: &'static str, rows: Rows<'a>) -> Ui<'a> {
         container(rows.width(Fill))
             .width(Fill)
             .padding([1, 0])
-            .style(|t| container::Style {
-                border: Border::default().rounded(11),
-                ..surface(t, 0xf8f8f8, 0x303032)
-            })
+            .style(|t| surface(t, 0xf8f8f8, 0x303032))
     ]
     .spacing(9)
     .into()
 }
 fn switch<'a>(name: &'static str, on: bool, change: impl Fn(bool) -> Message + 'a) -> Ui<'a> {
-    line(
-        name,
-        toggler(on)
-            .size(18)
-            .on_toggle(change)
-            .style(move |t, status| {
-                let mut style = toggler::default(t, status);
-                style.background = if on {
-                    original_color(t, 0x1876f2, 0x1685fc)
-                } else {
-                    original_color(t, 0xe0e0e2, 0x58585c)
-                }
-                .into();
-                style.foreground = Color::WHITE.into();
-                style.padding_ratio = 0.07;
-                style
-            })
-            .into(),
-    )
+    line(name, toggler(on).size(18).on_toggle(change).into())
 }
 /// The list retains its full hit area and keyboard handling. Draw the
 /// current value at the trailing edge, like a macOS Form picker.
@@ -657,7 +636,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             out = out
                 .push(group(l("Integrations", "扩展功能"), local))
                 .push(group(
-                    l("Import from Easydict", "导入原版 Easydict 数据"),
+                    l("Import data", "导入数据"),
                     column![
                     line(
                         l("Preferences, history and favorites", "偏好设置、历史和收藏"),
@@ -667,7 +646,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                                 Some(Message::Migrate(false))
                             ),
                             cfg!(target_os = "macos").then(|| subtle(
-                                l("Read local installation", "读取本机原版"),
+                                l("Browse preferences…", "浏览本机偏好设置…"),
                                 Some(Message::Migrate(true))
                             ))
                         ]
@@ -691,8 +670,8 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             ]));
             #[cfg(target_os = "macos")]
             {
-                let access = easydict_platform::accessibility_allowed();
-                let screen = easydict_platform::screen_recording_allowed();
+                let access = transio_platform::accessibility_allowed();
+                let screen = transio_platform::screen_recording_allowed();
                 let permission = |ok: bool, screen| {
                     subtle(
                         if ok {
@@ -716,20 +695,29 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             out = out.push(
                 container(
                     column![
-                        image(APP_ICON.clone()).width(48).height(48),
-                        text("Easydict").size(23),
+                        image(APP_ICON.clone()).width(72).height(72),
+                        text("Transio").size(24).font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        }),
                         text(format!(
-                            "Transio  {}  ·  GPL-3.0",
+                            "{} {}  ·  GPL-3.0",
+                            l("Version", "版本"),
                             env!("CARGO_PKG_VERSION")
                         ))
                         .size(12),
                         row![
-                            subtle(l("Releases", "发行版本"), Some(Message::Project)),
-                            subtle(
-                                l("Check for updates", "检查更新"),
-                                (!app.checking_update).then_some(Message::CheckUpdate)
-                            )
-                        ],
+                            button(text(l("Releases", "发行版本")).size(13))
+                                .on_press(Message::Project)
+                                .style(theme::secondary)
+                                .padding([6, 14]),
+                            button(text(l("Check for updates", "检查更新")).size(13))
+                                .on_press_maybe(
+                                    (!app.checking_update).then_some(Message::CheckUpdate)
+                                )
+                                .padding([6, 14])
+                        ]
+                        .spacing(8),
                         app.update_news.as_ref().map(|s| text(s).size(12))
                     ]
                     .spacing(8)
@@ -761,8 +749,8 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
             .width(if app.preferences.chinese { 56 } else { 86 })
             .padding(0)
             .on_press(Message::Section(section))
-            .style(move |t, status| {
-                let mut s = button::text(t, status);
+            .style(move |t: &Theme, status| {
+                let mut s = theme::quiet(t, status);
                 s.text_color = if active {
                     original_color(t, 0x1579e5, 0x68afff)
                 } else {
@@ -805,7 +793,7 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
         space::horizontal(),
         button(text(l("Cancel", "取消")).size(13))
             .on_press(Message::ClosePreferences)
-            .style(button::secondary)
+            .style(theme::secondary)
             .padding([4, 16]),
         button(text(l("Save", "保存")).size(13))
             .on_press(Message::SavePreferences)

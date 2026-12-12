@@ -1,4 +1,0 @@
-{"fn":"routes","args":[""],"ok":["GET /","GET /selectedText","POST /detect","POST /ocr","POST /streamTranslate","POST /translate"],"from":{"source":"inputs","line":1,"file":"routes-in.jsonl"}}
-{"fn":"routes","args":["GET"],"ok":["GET /","GET /selectedText"],"from":{"source":"inputs","line":2,"file":"routes-in.jsonl"}}
-{"fn":"routes","args":["POST"],"ok":["POST /detect","POST /ocr","POST /streamTranslate","POST /translate"],"from":{"source":"inputs","line":3,"file":"routes-in.jsonl"}}
-{"fn":"routes","args":["PATCH"],"ok":[],"from":{"source":"inputs","line":4,"file":"routes-in.jsonl"}}

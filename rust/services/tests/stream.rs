@@ -1,4 +1,3 @@
-use easydict_services::{Provider, translate_progressively};
 use std::time::Duration;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -6,6 +5,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
 };
+use transio_services::{Provider, translate_progressively};
 
 async fn endpoint() -> (Provider, TcpListener) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

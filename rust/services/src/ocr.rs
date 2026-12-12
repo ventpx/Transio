@@ -273,7 +273,7 @@ mod tests {
     fn verify(text: &str) {
         let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            normalized.to_lowercase().contains("easy dictionary"),
+            normalized.to_lowercase().contains("translation practice"),
             "{normalized}"
         );
     }
@@ -287,8 +287,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires explicitly provided Youdao Cloud image translation credentials"]
     async fn live_cloud_ocr() {
-        let account = std::env::var("EASYDICT_TEST_YOUDAO_ID").unwrap();
-        let key = std::env::var("EASYDICT_TEST_YOUDAO_SECRET").unwrap();
+        let account = std::env::var("TRANSIO_TEST_YOUDAO_ID").unwrap();
+        let key = std::env::var("TRANSIO_TEST_YOUDAO_SECRET").unwrap();
         verify(
             &youdao_cloud_ocr(&fixture(), &account, &key)
                 .await
@@ -301,8 +301,8 @@ mod tests {
     #[ignore = "requires a running local Ollama vision model"]
     async fn live_vision_ocr() {
         let provider = crate::Provider::Ollama {
-            base_url: std::env::var("EASYDICT_TEST_OLLAMA_URL").unwrap(),
-            model: std::env::var("EASYDICT_TEST_VISION_MODEL").unwrap(),
+            base_url: std::env::var("TRANSIO_TEST_OLLAMA_URL").unwrap(),
+            model: std::env::var("TRANSIO_TEST_VISION_MODEL").unwrap(),
         };
         verify(&vision_ocr(&provider, &fixture(), "en").await.unwrap());
     }
@@ -311,9 +311,9 @@ mod tests {
     #[ignore = "requires an explicitly configured OpenAI-compatible vision endpoint"]
     async fn live_openai_ocr() {
         let provider = crate::Provider::OpenAi {
-            endpoint: std::env::var("EASYDICT_TEST_VISION_URL").unwrap(),
-            model: std::env::var("EASYDICT_TEST_VISION_MODEL").unwrap(),
-            api_key: std::env::var("EASYDICT_TEST_VISION_KEY").unwrap(),
+            endpoint: std::env::var("TRANSIO_TEST_VISION_URL").unwrap(),
+            model: std::env::var("TRANSIO_TEST_VISION_MODEL").unwrap(),
+            api_key: std::env::var("TRANSIO_TEST_VISION_KEY").unwrap(),
         };
         verify(&vision_ocr(&provider, &fixture(), "en").await.unwrap());
     }

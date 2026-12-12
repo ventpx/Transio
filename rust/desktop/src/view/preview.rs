@@ -15,7 +15,10 @@ pub(super) fn view(app: &App) -> Ui<'_> {
                     l("Pin", "置顶"),
                     Some(Message::Preview(Action::Pin))
                 ),
-                text("OCR Debug Preview").size(16).width(Fill).center(),
+                text(l("OCR Preview", "OCR 预览"))
+                    .size(16)
+                    .width(Fill)
+                    .center(),
                 space().width(95),
             ]
             .align_y(Alignment::Center),
@@ -42,7 +45,7 @@ fn source(app: &App) -> Ui<'_> {
     let l = |en, zh| app.label(en, zh);
     let command = |name, action| {
         button(text(name).size(13))
-            .style(button::secondary)
+            .style(theme::secondary)
             .padding([6, 10])
             .on_press_maybe((!p.busy).then_some(Message::Preview(action)))
     };
@@ -119,9 +122,9 @@ fn bands(app: &App) -> Ui<'_> {
                     .width(Fill)
                     .padding(9)
                     .style(if highlight {
-                        button::primary
+                        theme::primary
                     } else {
-                        button::secondary
+                        theme::secondary
                     })
                     .on_press(Message::Preview(Action::Highlight(i)));
                 items = items.push(select);
@@ -182,7 +185,7 @@ fn result(app: &App) -> Ui<'_> {
     let l = |en, zh| app.label(en, zh);
     let command = |name, action| {
         button(text(name).size(13))
-            .style(button::secondary)
+            .style(theme::secondary)
             .padding([6, 10])
             .on_press_maybe((!p.busy).then_some(Message::Preview(action)))
     };
@@ -217,9 +220,9 @@ fn result(app: &App) -> Ui<'_> {
                             .size(14)
                             .height(Fill)
                             .padding(0)
-                            .style(|t, status| text_editor::Style {
+                            .style(|t: &Theme, status| text_editor::Style {
                                 background: Color::TRANSPARENT.into(),
-                                border: iced::Border::default(),
+                                border: Border::default().rounded(theme::CONTROL),
                                 ..text_editor::default(t, status)
                             }),
                     )
@@ -242,7 +245,7 @@ fn result(app: &App) -> Ui<'_> {
 
 // Punctuation cleanup can change the OCR string. Color literal matches only,
 // preserving the exact merged text and its original line breaks.
-fn merged(page: &easydict_platform::OcrPage, selected: Option<usize>) -> Ui<'_> {
+fn merged(page: &transio_platform::OcrPage, selected: Option<usize>) -> Ui<'_> {
     use iced::widget::{rich_text, span};
     let colors = [
         [0.13, 0.53, 1.0],

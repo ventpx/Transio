@@ -16,6 +16,7 @@ mod replacement;
 mod selection;
 mod settings;
 mod shortcuts;
+mod theme;
 mod tray;
 mod view;
 mod windows;
@@ -35,65 +36,66 @@ enum Mode {
 
 use std::{fmt, path::PathBuf};
 
-use easydict_services::{LANGUAGES, PROFILES, Provider, Translation};
 use iced::{
     Subscription, Task, keyboard, task,
     widget::{operation, text_editor},
     window,
 };
 use settings::{Credentials, Preferences};
+use transio_services::{LANGUAGES, PROFILES, Provider, Translation};
 
 fn main() -> iced::Result {
     let _instance = match instance::start(std::env::args().nth(1)) {
         Ok(Some(primary)) => primary,
         Ok(None) => return Ok(()),
         Err(e) => {
-            eprintln!("Easydict: {e}");
+            eprintln!("Transio: {e}");
             std::process::exit(1);
         }
     };
     iced::daemon(App::new, App::route, view::view)
         .title(|app: &App, id| {
             if app.preview.id == Some(id) {
-                "OCR Debug Preview".into()
+                app.label("Transio · OCR Preview", "Transio · OCR 预览")
+                    .into()
             } else if app.settings_id == Some(id) {
-                app.section.name(app).to_owned()
+                format!("Transio · {}", app.section.name(app))
             } else if let Some(pane) = app.pane(id) {
                 match pane.kind {
-                    WindowKind::Main => "Easydict",
-                    WindowKind::Mini => "Easydict Mini",
-                    WindowKind::Fixed => "Easydict Fixed",
+                    WindowKind::Main => "Transio",
+                    WindowKind::Mini => "Transio Mini",
+                    WindowKind::Fixed => "Transio Fixed",
                 }
                 .to_owned()
             } else {
-                "Easydict Selection".to_owned()
+                "Transio Selection".to_owned()
             }
         })
         .theme(|app: &App, _| {
             if app.is_dark() {
-                iced::Theme::Dark
+                theme::Theme(iced::Theme::Dark)
             } else {
-                iced::Theme::Light
+                theme::Theme(iced::Theme::Light)
             }
         })
-        .style(|_: &App, theme: &iced::Theme| iced::theme::Style {
-            background_color: view::original_color(theme, 0xffffff, 0x232325),
-            text_color: view::original_color(theme, 0x262626, 0xe0e0e0),
+        .style(|_: &App, theme: &theme::Theme| iced::theme::Style {
+            background_color: theme::original_color(theme, 0xffffff, 0x232325),
+            text_color: theme::original_color(theme, 0x262626, 0xe0e0e0),
         })
         .subscription(App::subscription)
         .run()
 }
 
+const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/Transio-128.png");
+
 fn main_settings() -> window::Settings {
-    let icon = image::load_from_memory(include_bytes!(
-        "../../../Easydict/App/Assets.xcassets/white-black-icon.appiconset/icon_128x128.png"
-    ))
-    .ok()
-    .and_then(|image| {
-        let pixels = image.into_rgba8();
-        let (width, height) = pixels.dimensions();
-        window::icon::from_rgba(pixels.into_raw(), width, height).ok()
-    });
+    let icon = image::load_from_memory(APP_ICON_BYTES)
+        .ok()
+        .and_then(|image| {
+            let pixels = image.into_rgba8();
+            let (width, height) = pixels.dimensions();
+            window::icon::from_rgba(pixels.into_raw(), width, height).ok()
+        });
     window::Settings {
         size: iced::Size::new(360.0, 302.0),
         min_size: Some(iced::Size::new(340.0, 240.0)),
@@ -103,6 +105,11 @@ fn main_settings() -> window::Settings {
             title_hidden: true,
             titlebar_transparent: true,
             fullsize_content_view: true,
+        },
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "transio".into(),
+            ..Default::default()
         },
         exit_on_close_request: false,
         icon,
@@ -180,7 +187,7 @@ struct Card {
     token: u64,
     partial: String,
     media: dictionaries::Media,
-    dictionary: Option<easydict_services::DictionaryEntry>,
+    dictionary: Option<transio_services::DictionaryEntry>,
     outcome: Outcome,
     expanded: bool,
     handle: Option<task::Handle>,
@@ -204,7 +211,7 @@ struct App {
     service_detail: Option<Service>,
     blocked_input: String,
     pending_import: Option<Box<migration::Import>>,
-    metadata: Option<easydict_services::anki::Metadata>,
+    metadata: Option<transio_services::anki::Metadata>,
     capture_only: bool,
     preview: preview::Preview,
     #[cfg(target_os = "macos")]
@@ -310,7 +317,7 @@ enum Message {
     RemoveBlocked(String),
     Minimum(usize),
     Excluded(String),
-    Detection(easydict_services::Detection),
+    Detection(transio_services::Detection),
     Detected(u64, u64, String, String),
     Pronunciation(String),
     ServiceMove(String, bool),
@@ -326,7 +333,7 @@ enum Message {
     Metadata(
         String,
         String,
-        Result<easydict_services::anki::Metadata, String>,
+        Result<transio_services::anki::Metadata, String>,
     ),
     Migrate(bool),
     Migrated(
@@ -342,7 +349,7 @@ enum Message {
 
     Focus(window::Id, bool),
     Actions,
-    Link(easydict_platform::QuickLink),
+    Link(transio_platform::QuickLink),
     SelectionIcon(bool),
     Dropped(PathBuf),
     ImportCsv,
@@ -447,7 +454,7 @@ enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        emit(LogKind::Info, "App::new", "Starting Easydict");
+        emit(LogKind::Info, "App::new", "Starting Transio");
         let (preferences, notice) = match Preferences::load() {
             Ok(p) => (p, None),
             Err(e) => (Preferences::default(), Some(e)),
@@ -548,7 +555,7 @@ impl App {
         } else {
             std::env::args()
                 .skip(1)
-                .find(|s| s.starts_with("easydict://"))
+                .find(|s| transio_platform::query_from_url(s).is_ok())
                 .map_or_else(Task::none, |s| Task::done(Message::Url(s)))
         };
         (
@@ -813,7 +820,7 @@ impl App {
         let Ok(port) = p.http_port.parse::<u16>() else {
             return;
         };
-        let mut config = easydict_server::ServerConfig {
+        let mut config = transio_server::ServerConfig {
             first_language: Some(p.primary.clone()),
             dictionaries: p
                 .active_dictionaries()
@@ -841,7 +848,7 @@ impl App {
                         "records::append_vocabulary",
                         "Notebook write failed",
                     );
-                    eprintln!("Easydict notebook: {e}");
+                    eprintln!("Transio notebook: {e}");
                 }
             }));
         }
@@ -897,7 +904,7 @@ impl App {
         self.cancel_queries();
         self.current.notice = None;
         let source = if self.current.source == "auto" {
-            easydict_services::detect_language(&input)
+            transio_services::detect_language(&input)
                 .unwrap_or("auto")
                 .to_owned()
         } else {
@@ -1033,14 +1040,14 @@ impl App {
         let pending = Task::perform(
             async move {
                 if let Some(provider) = provider {
-                    return easydict_services::translate_query_with_answer(
+                    return transio_services::translate_query_with_answer(
                         &provider,
                         &query.text,
                         &query.source,
                         &query.target,
                         &answer,
                         {
-                            use easydict_services::QueryMode as Q;
+                            use transio_services::QueryMode as Q;
                             match mode {
                                 Mode::Standard => Q::Translation,
                                 Mode::Dictionary => Q::Dictionary,
@@ -1062,7 +1069,7 @@ impl App {
                 tokio::task::spawn_blocking(move || match service {
                     #[cfg(target_os = "macos")]
                     Service::AppleDictionary if !names.is_empty() => {
-                        easydict_platform::apple_dictionary_entries(&query.text, Some(&names)).map(
+                        transio_platform::apple_dictionary_entries(&query.text, Some(&names)).map(
                             |entries| {
                                 (!entries.is_empty()).then(|| {
                                     entries
@@ -1075,14 +1082,12 @@ impl App {
                         )
                     }
                     #[cfg(target_os = "macos")]
-                    Service::AppleDictionary => easydict_platform::system_definition(&query.text),
+                    Service::AppleDictionary => transio_platform::system_definition(&query.text),
                     #[cfg(target_os = "macos")]
-                    Service::AppleTranslation => easydict_platform::apple_translate(
-                        &query.text,
-                        &query.source,
-                        &query.target,
-                    )
-                    .map(Some),
+                    Service::AppleTranslation => {
+                        transio_platform::apple_translate(&query.text, &query.source, &query.target)
+                            .map(Some)
+                    }
                     _ => Err::<Option<String>, String>("No translation backend selected.".into()),
                 })
                 .await
@@ -1152,7 +1157,7 @@ impl App {
                     let p = &self.preferences;
                     if text.chars().count() < p.selection_min
                         || (!p.excluded_language.is_empty()
-                            && easydict_services::detect_language(&text)
+                            && transio_services::detect_language(&text)
                                 == Some(p.excluded_language.as_str()))
                     {
                         return close;
@@ -1316,7 +1321,7 @@ impl App {
             }
             Message::Swap => {
                 let previous = if self.current.source == "auto" {
-                    easydict_services::detect_language(&self.current.editor.text())
+                    transio_services::detect_language(&self.current.editor.text())
                         .map(str::to_owned)
                 } else {
                     Some(self.current.source.clone())
@@ -1486,7 +1491,7 @@ impl App {
                 }
             }
             Message::ListenerStatus(s) => self.listener_status = s,
-            Message::Url(url) => match easydict_platform::query_from_url(&url) {
+            Message::Url(url) => match transio_platform::query_from_url(&url) {
                 Ok(value) => {
                     self.current.editor = text_editor::Content::with_text(&value);
                     self.current.editor_version = self.current.editor_version.wrapping_add(1);
@@ -1510,7 +1515,7 @@ impl App {
                         let endpoint = config.endpoint.clone();
                         self.adding_note = true;
                         return Task::perform(
-                            async move { easydict_services::anki::add_note(&endpoint, note).await },
+                            async move { transio_services::anki::add_note(&endpoint, note).await },
                             Message::NoteResult,
                         );
                     }
@@ -1568,7 +1573,7 @@ impl App {
                 .clone();
                 let label = if history { "History" } else { "Favorites" };
                 let name = format!(
-                    "Easydict {label} {}.csv",
+                    "Transio {label} {}.csv",
                     chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
                 );
                 let chinese = self.preferences.chinese;
@@ -1638,7 +1643,7 @@ impl App {
                 };
                 return Task::future(async move {
                     let choice = rfd::AsyncMessageDialog::new()
-                        .set_title("Easydict")
+                        .set_title("Transio")
                         .set_description(description)
                         .set_buttons(rfd::MessageButtons::OkCancel)
                         .show()
@@ -1729,7 +1734,7 @@ impl App {
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            easydict_mdict::catalog::headword_path(path, &imported)
+                            transio_mdict::catalog::headword_path(path, &imported)
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -1759,9 +1764,9 @@ impl App {
                         tokio::task::spawn_blocking(move || {
                             #[cfg(target_os = "macos")]
                             if !voice.is_empty() {
-                                return easydict_platform::speak_with_voice(&value, &voice);
+                                return transio_platform::speak_with_voice(&value, &voice);
                             }
-                            easydict_platform::speak(&value, &lang)
+                            transio_platform::speak(&value, &lang)
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -1779,7 +1784,7 @@ impl App {
                         Message::Layout(
                             version,
                             current,
-                            (size.height + 30.).ceil(),
+                            (size.height + view::TITLE_HEIGHT).ceil(),
                             monitor.map_or(900., |s| s.height),
                         )
                     })
@@ -1799,7 +1804,7 @@ impl App {
                         .iter()
                         .any(|c| c.handle.is_some() && !c.partial.is_empty())
                 {
-                    let (height, next) = easydict_platform::streaming_viewport(
+                    let (height, next) = transio_platform::streaming_viewport(
                         content.into(),
                         current.height.into(),
                         screen.into(),
@@ -2043,7 +2048,7 @@ impl App {
                         {
                             match result {
                                 Ok(path) => {
-                                    if easydict_mdict::catalog::insert(&mut p.dictionaries, &path) {
+                                    if transio_mdict::catalog::insert(&mut p.dictionaries, &path) {
                                         p.mute_mdict = false;
                                         if let Some(services) = p.window_services.get_mut(&kind)
                                             && !services.iter().any(|v| v == "MDict")
@@ -2085,7 +2090,7 @@ impl App {
                             p.anki.fields.remove(i);
                         }
                         Message::EnableDictionary(path, enabled) => {
-                            easydict_mdict::catalog::set_enabled(
+                            transio_mdict::catalog::set_enabled(
                                 &p.dictionaries,
                                 &mut p.disabled_dictionaries,
                                 &path,
@@ -2093,11 +2098,11 @@ impl App {
                             );
                         }
                         Message::MoveDictionary(i, j) => {
-                            easydict_mdict::catalog::move_dictionary(&mut p.dictionaries, i, j)
+                            transio_mdict::catalog::move_dictionary(&mut p.dictionaries, i, j)
                         }
                         Message::RemoveDictionary(path) => {
                             self.dictionaries = Default::default();
-                            easydict_mdict::catalog::remove(
+                            transio_mdict::catalog::remove(
                                 &mut p.dictionaries,
                                 &mut p.disabled_dictionaries,
                                 &path,

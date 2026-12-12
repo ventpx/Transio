@@ -94,13 +94,13 @@ pub fn read(path: &Path, mut p: Preferences) -> Result<Import, String> {
     let data = P::from_file(path).map_err(|e| e.to_string())?;
     let d = data
         .as_dictionary()
-        .ok_or("Expected an Easydict property list")?;
+        .ok_or("Expected a preferences property list")?;
     if !d.keys().any(|k| {
         k.starts_with("EZConfiguration_")
             || k.starts_with("kServiceInfoStorageKey-")
             || k.starts_with("kAllServiceTypesKey-")
     }) {
-        return Err("Unrecognized Easydict preferences / 未找到 Easydict 配置".into());
+        return Err("Unrecognized preferences / 未找到可导入的设置".into());
     }
     let flag = |key: &str| d.get(key).and_then(P::as_boolean);
     let int = |key: &str| d.get(key).and_then(P::as_unsigned_integer);

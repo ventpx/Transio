@@ -81,7 +81,7 @@ struct VocabularyEntry<'a> {
     target_language: &'a str,
     translated_text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    dictionary_entry: Option<&'a easydict_services::DictionaryEntry>,
+    dictionary_entry: Option<&'a transio_services::DictionaryEntry>,
     timestamp: String,
 }
 
@@ -90,7 +90,7 @@ pub(super) fn append_vocabulary(
     dir: &Path,
     query: &Query,
     translation: &str,
-    dictionary_entry: Option<&easydict_services::DictionaryEntry>,
+    dictionary_entry: Option<&transio_services::DictionaryEntry>,
 ) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut file = OpenOptions::new()
@@ -137,7 +137,7 @@ const HEADER: [&str; 5] = [
 ];
 
 fn language_name(code: &str, chinese: bool) -> &str {
-    easydict_services::LANGUAGES
+    transio_services::LANGUAGES
         .iter()
         .find(|(tag, _)| *tag == code)
         .map_or(code, |(_, english)| {
@@ -146,7 +146,7 @@ fn language_name(code: &str, chinese: bool) -> &str {
 }
 
 fn language_code(value: &str) -> String {
-    easydict_services::LANGUAGES
+    transio_services::LANGUAGES
         .iter()
         .find(|(code, en)| {
             value == *code || value == *en || value == crate::languages::label(code, en, true).0
@@ -188,7 +188,7 @@ pub fn import(path: &Path) -> Result<Vec<Record>, String> {
         .iter()
         .eq(HEADER)
     {
-        return Err("Expected an Easydict Favorites or History CSV file.".into());
+        return Err("Expected a Transio Favorites or History CSV file.".into());
     }
     reader
         .records()

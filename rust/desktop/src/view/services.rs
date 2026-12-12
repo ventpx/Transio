@@ -2,7 +2,11 @@ use super::*;
 use crate::Preferences;
 use iced::widget::{Column, column, rule, toggler};
 
-pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Message>) -> Ui<'a> {
+pub(super) fn split<'a>(
+    app: &'a App,
+    p: &'a Preferences,
+    details: Column<'a, Message, Theme>,
+) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
     let mut modes = row![].spacing(2);
     for (kind, en, zh) in [
@@ -14,9 +18,9 @@ pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Me
             button(container(text(l(en, zh)).size(12)).center_x(Fill))
                 .width(Fill)
                 .style(if kind == app.service_kind {
-                    button::primary
+                    theme::primary
                 } else {
-                    button::text
+                    theme::quiet
                 })
                 .on_press(Message::ServiceKind(kind)),
         );
@@ -35,9 +39,9 @@ pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Me
             .width(Fill)
             .on_press(Message::ServiceDetail(None))
             .style(if app.service_detail.is_none() {
-                button::primary
+                theme::primary
             } else {
-                button::text
+                theme::quiet
             })
     ]
     .spacing(3);
@@ -62,11 +66,7 @@ pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Me
         .padding([7, 6])
         .width(Fill)
         .on_press(Message::ServiceDetail(Some(s)))
-        .style(if active {
-            button::primary
-        } else {
-            button::text
-        });
+        .style(if active { theme::primary } else { theme::quiet });
         list = list.push(
             row![
                 entry,
@@ -87,11 +87,12 @@ pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Me
         );
     }
     let left = column![
-        modes,
+        container(modes).padding(3).style(header),
         text_input(l("Find a service", "搜索服务"), &app.service_search)
             .on_input(Message::ServiceSearch)
+            .padding([7, 10])
             .size(13),
-        scrollable(list.padding([0, 12])).height(Fill),
+        scrollable(list.padding([0, 3])).height(Fill),
         (app.service_kind != WindowKind::Main).then(|| subtle(
             if p.window_services.contains_key(&app.service_kind) {
                 l("Use main window services", "恢复跟随主窗口")
@@ -142,7 +143,7 @@ pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Me
         }
         view
     } else {
-        let mut body = column![text(window).size(18)].spacing(16);
+        let mut body = column![].spacing(4);
         if app.service_kind != WindowKind::Main {
             let (input, langs) = if app.service_kind == WindowKind::Mini {
                 (O::ShowMiniInput, O::ShowMiniLanguages)
@@ -162,13 +163,16 @@ pub(super) fn split<'a>(app: &'a App, p: &'a Preferences, details: Column<'a, Me
                 ))
             }
         }
-        body.push(
-            text(l(
-                "Select a service to configure it. Use the arrows to change the order of results.",
-                "选择左侧服务进行配置，使用箭头调整结果顺序。",
-            ))
-            .size(13),
-        )
+        let hint = text(l(
+            "Select a service to configure it. Use the arrows to change the order of results.",
+            "选择左侧服务进行配置，使用箭头调整结果顺序。",
+        ))
+        .size(13);
+        let options = container(body.push(container(hint).padding(10)))
+            .width(Fill)
+            .padding(5)
+            .style(|t| surface(t, 0xf8f8f8, 0x303032));
+        column![text(window).size(18), options].spacing(14)
     };
     row![
         left,

@@ -7,7 +7,7 @@ use keyring::{Entry, Error};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-const NAMESPACE: &str = "org.easydict.rust-desktop.service-credentials.v1";
+const NAMESPACE: &str = "com.ventpx.Transio.credentials.v1";
 
 #[derive(Debug, Error)]
 pub enum CredentialError {

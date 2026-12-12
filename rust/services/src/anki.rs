@@ -183,7 +183,7 @@ impl Settings {
             return Err("Provide an Anki deck, note type and fields.".into());
         }
         Ok(
-            json!({"deckName": self.deck.trim(), "modelName": self.model.trim(), "fields":fields, "tags":["easydict"],"options":{"allowDuplicate":false}}),
+            json!({"deckName": self.deck.trim(), "modelName": self.model.trim(), "fields":fields, "tags":["transio"],"options":{"allowDuplicate":false}}),
         )
     }
 }

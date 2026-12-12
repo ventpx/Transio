@@ -2,4 +2,3 @@
 resolver = "3"
 members = ["desktop", "mdict", "platform", "services", "server"]
 default-members = ["desktop"]
-exclude = ["mdict/verification"]

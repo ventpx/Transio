@@ -2,9 +2,9 @@ use crate::{
     Message,
     settings::{Credentials, Preferences},
 };
-use easydict_services::{PROFILES, credentials};
 use iced::Task;
 use std::fmt;
+use transio_services::{PROFILES, credentials};
 
 /// Values are never included in widget event debug output.
 #[derive(Clone)]

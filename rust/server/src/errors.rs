@@ -1,7 +1,86 @@
 use super::ApiError;
 use std::sync::OnceLock;
 
-include!(concat!(env!("OUT_DIR"), "/messages.rs"));
+// Query, API, unsupported service, parameter, missing result and missing dictionary errors.
+const MESSAGES: &[(&str, [&str; 6])] = &[
+    (
+        "en",
+        [
+            "💥 Failed",
+            "API Error",
+            "Unsupported service type",
+            "Parameter Error",
+            "No result",
+            "No MDict dictionaries are enabled. Please import dictionaries in the service settings.",
+        ],
+    ),
+    (
+        "es",
+        [
+            "💥 Fallido",
+            "Error de API",
+            "Tipo de servicio no soportado",
+            "Error de parámetro",
+            "Sin resultado",
+            "No hay diccionarios MDict habilitados. Importa diccionarios en los ajustes del servicio.",
+        ],
+    ),
+    (
+        "ja",
+        [
+            "💥 失敗",
+            "API エラー",
+            "サポートされていないサービスタイプ",
+            "パラメータエラー",
+            "結果なし",
+            "有効な MDict 辞書がありません。サービス設定で辞書をインポートしてください。",
+        ],
+    ),
+    (
+        "sk",
+        [
+            "💥 Zlyhalo",
+            "Chyba API",
+            "Nepodporovaný typ služby",
+            "Chyba parametra",
+            "Žiadny výsledok",
+            "Žiadne MDict slovníky nie sú povolené.",
+        ],
+    ),
+    (
+        "ur",
+        [
+            "💥 ناکام",
+            "API میں خرابی",
+            "سروس کی یہ قسم دستیاب نہیں",
+            "پیرامیٹر میں خرابی",
+            "کوئی نتیجہ نہیں",
+            "کوئی MDict لغت فعال نہیں ہے۔ براہِ کرم سروس کی ترتیبات میں لغات درآمد کریں۔",
+        ],
+    ),
+    (
+        "zh-Hans",
+        [
+            "💥 失败",
+            "API 错误",
+            "不支持的服务类型",
+            "参数错误",
+            "无结果",
+            "未启用任何 MDict 词典，请在服务设置中导入词典。",
+        ],
+    ),
+    (
+        "zh-Hant",
+        [
+            "💥 失敗",
+            "API 錯誤",
+            "不支援的服務類型",
+            "參數錯誤",
+            "無結果",
+            "未啟用任何 MDict 字典，請在服務設定中匯入字典。",
+        ],
+    ),
+];
 
 fn messages() -> &'static [&'static str; 6] {
     static ROW: OnceLock<usize> = OnceLock::new();

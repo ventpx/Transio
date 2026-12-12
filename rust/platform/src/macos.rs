@@ -256,10 +256,10 @@ pub fn frontmost_bundle_id() -> Option<String> {
 
 fn shortcut_locale(tag: &str) -> Result<&'static str, String> {
     apple_tags::shortcut(picker_tag(tag))
-        .ok_or_else(|| format!("The Easydict Apple Translation shortcut does not support {tag}."))
+        .ok_or_else(|| format!("The Transio Apple Translation shortcut does not support {tag}."))
 }
 
-/// Run the original Easydict shortcut, passing encoded text as data to the Shortcuts CLI.
+/// Run the Transio Translate shortcut, passing encoded text as data to the Shortcuts CLI.
 pub fn apple_translate(text: &str, source: &str, target: &str) -> Result<String, String> {
     use crate::apple_script::{self, NAME};
     let query = apple_script::query(shortcut_locale(source)?, text, shortcut_locale(target)?);
@@ -311,10 +311,7 @@ pub fn apple_translate(text: &str, source: &str, target: &str) -> Result<String,
     };
     if !status.success() {
         let detail = std::fs::read_to_string(errors).map_err(|e| e.to_string())?;
-        return Err(format!(
-            "Easydict-Translate-V1.2.0 ({status}): {}",
-            detail.trim()
-        ));
+        return Err(format!("{NAME} ({status}): {}", detail.trim()));
     }
     let translation = std::fs::read_to_string(output).map_err(|e| e.to_string())?;
     if translation.trim().is_empty() {

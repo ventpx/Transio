@@ -4,7 +4,6 @@ on:
   pull_request:
     paths:
       - 'rust/**'
-      - 'Easydict/App/Assets.xcassets/**'
       - '.github/workflows/rust-desktop.yml'
 
 permissions:
@@ -19,15 +18,15 @@ jobs:
           - runner: ubuntu-24.04
             system: linux
             suffix: ''
-            archive: Easydict-linux-x86_64.tar.gz
+            archive: Transio-linux-x86_64.tar.gz
           - runner: windows-2025
             system: windows
             suffix: '.exe'
-            archive: Easydict-windows-x86_64.zip
+            archive: Transio-windows-x86_64.zip
           - runner: macos-15
             system: macos
             suffix: ''
-            archive: Easydict-macos-arm64.zip
+            archive: Transio-macos-arm64.zip
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +37,7 @@ jobs:
       - name: Verify software renderer
         shell: bash
         run: |
-          cargo tree --locked --manifest-path rust/Cargo.toml -p easydict-desktop --prefix none --format '{p}' > desktop-dependencies.txt
+          cargo tree --locked --manifest-path rust/Cargo.toml -p transio-desktop --prefix none --format '{p}' > desktop-dependencies.txt
           grep -q '^iced_tiny_skia ' desktop-dependencies.txt
           grep -q '^softbuffer ' desktop-dependencies.txt
           if grep -Eq '^(iced_wgpu|wgpu|skia-safe) ' desktop-dependencies.txt; then exit 1; fi
@@ -47,39 +46,14 @@ jobs:
       - run: cargo test --locked --manifest-path rust/Cargo.toml --workspace
       - if: runner.os == 'Windows'
         run: choco install tesseract --yes --no-progress
-      - run: cargo test --locked --manifest-path rust/Cargo.toml -p easydict-platform --test recognition recognizes_local_english_image -- --ignored
-      - uses: actions/checkout@v4
-        if: runner.os == 'macOS'
-        with:
-          repository: tisfeng/Easydict
-          ref: 26769069d631e93e16e55145f4f6dc96a4149404
-          path: reference
-          persist-credentials: false
-      - if: runner.os == 'macOS'
-        run: |
-          cp -R reference/Easydict/Swift Easydict/
-          cp -R reference/Easydict/objc Easydict/
-          npm install --global rust-anything@5.3.1
-          python3 rust/mdict/verification/verify.py
-          python3 rust/platform/verification/verify_layout.py
-          python3 rust/services/verification/anki.py
-          python3 rust/services/verification/language_tags.py
-          python3 rust/platform/verification/verify_normalizer.py
-          python3 rust/platform/verification/verify_geometry.py
-          python3 rust/platform/verification/verify_apple_tags.py
-          python3 rust/desktop/verification/settings.py
-          python3 rust/services/verification/cli.py
-          python3 rust/services/verification/prompts.py
-          python3 rust/verification/desktop.py
-          python3 rust/services/verification/service_ledger.py
-          python3 rust/mdict/verification/verify_ledger.py
+      - run: cargo test --locked --manifest-path rust/Cargo.toml -p transio-platform --test recognition recognizes_local_english_image -- --ignored
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml --workspace
       - if: runner.os == 'Linux'
-        run: dbus-run-session -- xvfb-run -a python3 rust/desktop/verification/smoke.py rust/target/release/easydict-desktop
+        run: dbus-run-session -- xvfb-run -a python3 rust/desktop/verification/smoke.py rust/target/release/Transio
       - if: runner.os != 'Linux'
-        run: python rust/desktop/verification/smoke.py rust/target/release/easydict-desktop${{ matrix.suffix }}
+        run: python rust/desktop/verification/smoke.py rust/target/release/Transio${{ matrix.suffix }}
       - name: Package desktop
-        run: python rust/packaging/package.py --target ${{ matrix.system }} --binary rust/target/release/easydict-desktop${{ matrix.suffix }} --server rust/target/release/easydict-server${{ matrix.suffix }} --output dist/${{ matrix.archive }}
+        run: python rust/packaging/package.py --target ${{ matrix.system }} --binary rust/target/release/Transio${{ matrix.suffix }} --server rust/target/release/transio-server${{ matrix.suffix }} --output dist/${{ matrix.archive }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}

@@ -1,5 +1,5 @@
 [package]
-name = "easydict-desktop"
+name = "transio-desktop"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -24,15 +24,15 @@ tokio = { version = "1", features = ["rt"] }
 directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-easydict-services = { path = "../services" }
-easydict-platform = { path = "../platform" }
-easydict-mdict = { path = "../mdict", features = ["audio"] }
+transio-services = { path = "../services" }
+transio-platform = { path = "../platform" }
+transio-mdict = { path = "../mdict", features = ["audio"] }
 sys-locale = "0.3"
 tempfile = "3"
 global-hotkey = "0.7"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-easydict-server = { path = "../server" }
+transio-server = { path = "../server" }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
@@ -56,3 +56,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[[bin]]
+name = "Transio"
+path = "src/main.rs"
+
+[build-dependencies]
+embedinator = "0.1"

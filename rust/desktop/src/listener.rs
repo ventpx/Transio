@@ -1,9 +1,9 @@
-use easydict_server::ServerConfig;
 use iced::{Task, futures::SinkExt};
 use tokio::{
     net::TcpListener,
     sync::{oneshot, watch},
 };
+use transio_server::ServerConfig;
 
 type Config = Option<(u16, ServerConfig)>;
 
@@ -20,7 +20,7 @@ impl Listener {
                     match TcpListener::bind(addr).await {
                         Ok(socket) => {
                             let (stop, stopped) = oneshot::channel();
-                            let server = easydict_server::serve(socket, config, async {
+                            let server = transio_server::serve(socket, config, async {
                                 let _ = stopped.await;
                             });
                             tokio::pin!(server);

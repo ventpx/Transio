@@ -4,7 +4,6 @@ use super::{
 };
 use crate::Message;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use easydict_mdict::Dictionary;
 use iced::{
     Color, Element, Fill,
     widget::{Id, column, container, image, mouse_area, rich_text, rule, span, text},
@@ -12,6 +11,7 @@ use iced::{
 use percent_encoding::percent_decode_str;
 use scraper::{ElementRef, Html, Node};
 use std::{collections::HashMap, sync::Arc};
+use transio_mdict::Dictionary;
 
 #[derive(Debug, Clone)]
 pub struct Definition {
@@ -83,7 +83,7 @@ enum Block {
 impl Media {
     /// The original card includes a centered per-dictionary title, followed
     /// by the dictionary's own typography and local, interactive resources.
-    pub fn view(&self, dark: bool) -> Option<Element<'_, Message>> {
+    pub fn view(&self, dark: bool) -> Option<Element<'_, Message, crate::theme::Theme>> {
         if self.blocks.is_empty() {
             return None;
         }
@@ -98,7 +98,7 @@ impl Media {
                 .push(rule::horizontal(1));
         }
         for block in self.blocks.iter() {
-            let element: Element<Message> = match block {
+            let element: Element<Message, crate::theme::Theme> = match block {
                 Block::Line(runs) => container(
                     rich_text(runs.iter().map(|r| r.span(dark)).collect::<Vec<_>>())
                         .width(Fill)
@@ -456,7 +456,7 @@ mod tests {
     fn parse(html: &str) -> Definition {
         let dict = Dictionary::open(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../mdict/verification/sample.mdx"),
+                .join("../mdict/tests/fixtures/sample.mdx"),
         )
         .unwrap();
         Definition::parse(&dict, html.into()).unwrap()

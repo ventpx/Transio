@@ -1262,148 +1262,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
-name = "easydict-desktop"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "ashpd",
- "async-channel",
- "base64 0.22.1",
- "chrono",
- "core-graphics 0.24.0",
- "csscolorparser",
- "csv",
- "directories",
- "easydict-mdict",
- "easydict-platform",
- "easydict-server",
- "easydict-services",
- "getrandom 0.4.4",
- "global-hotkey",
- "hmac",
- "iced",
- "image",
- "ksni",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "percent-encoding",
- "plist",
- "pulldown-cmark",
- "reqwest",
- "rfd",
- "scraper",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "sys-locale",
- "tempfile",
- "tokio",
- "tray-icon",
- "unicode-segmentation",
- "windows-sys 0.61.2",
- "x11rb",
-]
-
-[[package]]
-name = "easydict-mdict"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "encoding_rs",
- "hound",
- "mdictlib",
- "percent-encoding",
- "regex",
- "ripemd",
- "serde_json",
- "symphonia",
- "unicode-normalization",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "easydict-platform"
-version = "0.1.0"
-dependencies = [
- "accessibility",
- "accessibility-sys",
- "core-foundation 0.10.1",
- "core-graphics 0.24.0",
- "image",
- "minifb",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-natural-language",
- "objc2-vision",
- "percent-encoding",
- "quircs",
- "regex",
- "tempfile",
- "unicode-segmentation",
- "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "easydict-server"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "axum",
- "base64 0.22.1",
- "easydict-mdict",
- "easydict-platform",
- "easydict-services",
- "form_urlencoded",
- "futures-util",
- "image",
- "multer",
- "reqwest",
- "serde",
- "serde_json",
- "sys-locale",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "easydict-services"
-version = "0.1.0"
-dependencies = [
- "aes",
- "async-stream",
- "base64 0.22.1",
- "cbc",
- "chrono",
- "easydict-platform",
- "eventsource-stream",
- "futures-util",
- "hex",
- "hmac",
- "image",
- "keyring",
- "md5",
- "percent-encoding",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "unicode-script",
- "unicode-segmentation",
- "uuid",
- "whatlang",
- "zhconv",
-]
-
-[[package]]
 name = "ego-tree"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1414,6 +1272,12 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embedinator"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3256cbdc89c2df68120db69147af2c080d8aabb6bffbae7644eb8d8fdd4e3130"
 
 [[package]]
 name = "encoding_rs"
@@ -5571,6 +5435,149 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "transio-desktop"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "ashpd",
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "core-graphics 0.24.0",
+ "csscolorparser",
+ "csv",
+ "directories",
+ "embedinator",
+ "getrandom 0.4.4",
+ "global-hotkey",
+ "hmac",
+ "iced",
+ "image",
+ "ksni",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "percent-encoding",
+ "plist",
+ "pulldown-cmark",
+ "reqwest",
+ "rfd",
+ "scraper",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sys-locale",
+ "tempfile",
+ "tokio",
+ "transio-mdict",
+ "transio-platform",
+ "transio-server",
+ "transio-services",
+ "tray-icon",
+ "unicode-segmentation",
+ "windows-sys 0.61.2",
+ "x11rb",
+]
+
+[[package]]
+name = "transio-mdict"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "encoding_rs",
+ "hound",
+ "mdictlib",
+ "percent-encoding",
+ "regex",
+ "ripemd",
+ "serde_json",
+ "symphonia",
+ "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "transio-platform"
+version = "0.1.0"
+dependencies = [
+ "accessibility",
+ "accessibility-sys",
+ "core-foundation 0.10.1",
+ "core-graphics 0.24.0",
+ "image",
+ "minifb",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-natural-language",
+ "objc2-vision",
+ "percent-encoding",
+ "quircs",
+ "regex",
+ "tempfile",
+ "unicode-segmentation",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "transio-server"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "base64 0.22.1",
+ "form_urlencoded",
+ "futures-util",
+ "image",
+ "multer",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "tempfile",
+ "tokio",
+ "transio-mdict",
+ "transio-platform",
+ "transio-services",
+ "uuid",
+]
+
+[[package]]
+name = "transio-services"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "async-stream",
+ "base64 0.22.1",
+ "cbc",
+ "chrono",
+ "eventsource-stream",
+ "futures-util",
+ "hex",
+ "hmac",
+ "image",
+ "keyring",
+ "md5",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "transio-platform",
+ "unicode-script",
+ "unicode-segmentation",
+ "uuid",
+ "whatlang",
+ "zhconv",
 ]
 
 [[package]]

@@ -1,7 +1,6 @@
 //! Forward launch requests to this user's running window without putting query text on disk.
 use super::Message;
 use async_channel::{Receiver, Sender};
-use directories::ProjectDirs;
 use hmac::{Hmac, Mac};
 use iced::Subscription;
 use serde::{Deserialize, Serialize};
@@ -42,7 +41,7 @@ impl Drop for Primary {
 }
 
 pub(crate) fn start(arg: Option<String>) -> io::Result<Option<Primary>> {
-    let dirs = ProjectDirs::from("org", "Easydict", "Easydict Rust")
+    let dirs = crate::settings::project_dirs()
         .ok_or_else(|| io::Error::other("Cannot locate the application data directory."))?;
     let dir = dirs
         .runtime_dir()
@@ -72,7 +71,7 @@ pub(crate) fn start(arg: Option<String>) -> io::Result<Option<Primary>> {
         if let Some((mut stream, endpoint)) = connect(&endpoint_file) {
             let link = arg
                 .as_deref()
-                .filter(|s| easydict_platform::query_from_url(s).is_ok())
+                .filter(|s| transio_platform::query_from_url(s).is_ok())
                 .unwrap_or("");
             if link.len() > MAX_LINK {
                 return Err(io::Error::other("Query link is too long."));
@@ -106,7 +105,7 @@ pub(crate) fn start(arg: Option<String>) -> io::Result<Option<Primary>> {
         }
         if Instant::now() >= deadline {
             return Err(io::Error::other(
-                "The running Easydict instance is not responding.",
+                "The running Transio instance is not responding.",
             ));
         }
         std::thread::sleep(Duration::from_millis(40));
@@ -152,7 +151,7 @@ fn listen(lock: File, dir: &Path, endpoint_file: PathBuf) -> io::Result<Primary>
     file.flush()?;
     file.persist(&endpoint_file)?;
     std::thread::Builder::new()
-        .name("easydict-launch".into())
+        .name("transio-launch".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 let _ = receive(stream, &endpoint.token, &sender);
@@ -198,7 +197,7 @@ fn receive(
     let mut bytes = vec![0; size];
     stream.read_exact(&mut bytes)?;
     let arg = String::from_utf8(bytes).map_err(io::Error::other)?;
-    if !arg.is_empty() && easydict_platform::query_from_url(&arg).is_err() {
+    if !arg.is_empty() && transio_platform::query_from_url(&arg).is_err() {
         return Ok(());
     }
     sender

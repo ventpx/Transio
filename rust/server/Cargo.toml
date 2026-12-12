@@ -1,5 +1,5 @@
 [package]
-name = "easydict-server"
+name = "transio-server"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -9,9 +9,9 @@ license = "GPL-3.0-only"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 async-stream = "0.3"
 base64 = "0.22"
-easydict-mdict = { path = "../mdict" }
-easydict-platform = { path = "../platform" }
-easydict-services = { path = "../services" }
+transio-mdict = { path = "../mdict" }
+transio-platform = { path = "../platform" }
+transio-services = { path = "../services" }
 form_urlencoded = "1"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false }
@@ -22,9 +22,6 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }
 sys-locale = "0.3"
 uuid = { version = "1", features = ["v4"] }
-
-[build-dependencies]
-serde_json = "1"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

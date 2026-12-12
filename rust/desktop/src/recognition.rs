@@ -16,7 +16,7 @@ pub struct Recognition {
     merge: bool,
     normalize: bool,
     online: bool,
-    model: Option<easydict_services::Provider>,
+    model: Option<transio_services::Provider>,
 }
 
 impl Recognition {
@@ -56,7 +56,7 @@ impl Recognition {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let path = dir.path().join("selection.png");
             match source {
-                Input::Selection => easydict_platform::capture_image(&path)?,
+                Input::Selection => transio_platform::capture_image(&path)?,
                 Input::Clipboard => clipboard_png(&path)?,
                 Input::File(_) => unreachable!(),
             }
@@ -65,22 +65,22 @@ impl Recognition {
         .await
         .map_err(|e| e.to_string())??;
         if let Some(model) = self.model {
-            return easydict_services::vision_ocr(&model, &path, &self.language)
+            return transio_services::vision_ocr(&model, &path, &self.language)
                 .await
                 .map_err(|e| e.to_string());
         }
         if self.online {
             return match self.cloud {
                 Some((account, key)) => {
-                    easydict_services::youdao_cloud_ocr(&path, &account, &key).await
+                    transio_services::youdao_cloud_ocr(&path, &account, &key).await
                 }
-                None => easydict_services::youdao_ocr(&path).await,
+                None => transio_services::youdao_ocr(&path).await,
             }
             .map(|o| o.text)
             .map_err(|e| e.to_string());
         }
         tokio::task::spawn_blocking(move || {
-            easydict_platform::recognize_image_with(
+            transio_platform::recognize_image_with(
                 &path,
                 &self.language,
                 self.merge,

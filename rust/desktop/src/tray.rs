@@ -108,20 +108,11 @@ fn items(zh: bool) -> [(Item, &'static str); 14] {
         ),
         (Item::Favorites, if zh { "收藏" } else { "Favorites" }),
         (Item::Settings, if zh { "设置…" } else { "Preferences…" }),
-        (
-            Item::Quit,
-            if zh {
-                "退出 Easydict"
-            } else {
-                "Quit Easydict"
-            },
-        ),
+        (Item::Quit, if zh { "退出 Transio" } else { "Quit Transio" }),
     ]
 }
 
-const ICON: &[u8] = include_bytes!(
-    "../../../Easydict/App/Assets.xcassets/menu-icon/rounded_menu_bar_icon.imageset/rounded.png"
-);
+const ICON: &[u8] = include_bytes!("../assets/Transio-32.png");
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub struct Tray(Option<tray_icon::TrayIcon>);
@@ -144,14 +135,11 @@ impl Tray {
                 menu.append(&item).ok()?;
                 actions.push((item.id().clone(), action));
             }
-            let rgba = image::load_from_memory(ICON)
-                .ok()?
-                .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
-                .to_rgba8();
+            let rgba = image::load_from_memory(ICON).ok()?.into_rgba8();
             let icon = Icon::from_rgba(rgba.into_raw(), 32, 32).ok()?;
             let tray = TrayIconBuilder::new()
                 .with_icon(icon)
-                .with_tooltip("Easydict")
+                .with_tooltip("Transio")
                 .with_menu(Box::new(menu))
                 .build()
                 .ok()?;
@@ -192,10 +180,10 @@ mod linux {
 
     impl ksni::Tray for Indicator {
         fn id(&self) -> String {
-            "org.easydict.Easydict".into()
+            "com.ventpx.Transio".into()
         }
         fn title(&self) -> String {
-            "Easydict".into()
+            "Transio".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             static ICON_DATA: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
@@ -204,10 +192,7 @@ mod linux {
                     let Ok(image) = image::load_from_memory(ICON) else {
                         return Vec::new();
                     };
-                    let mut data = image
-                        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
-                        .to_rgba8()
-                        .into_raw();
+                    let mut data = image.into_rgba8().into_raw();
                     for px in data.as_chunks_mut::<4>().0 {
                         px.rotate_right(1);
                     }

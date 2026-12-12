@@ -1,6 +1,6 @@
 //! Explicit shortcuts for editable macOS selections. No implicit provider fallback.
 use super::{App, Message, Preferences, Service, Task};
-use easydict_services::{Provider, QueryMode, translate_query};
+use transio_services::{Provider, QueryMode, translate_query};
 
 impl App {
     pub(crate) fn replacement_services(&self, prefs: &Preferences) -> Vec<Service> {
@@ -38,7 +38,7 @@ impl App {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    easydict_platform::replace_selection(&blocked, |input| {
+                    transio_platform::replace_selection(&blocked, |input| {
                         tokio::runtime::Handle::current()
                             .block_on(transform(&provider, input, &first, &second, polish))
                     })
@@ -58,7 +58,7 @@ async fn transform(
     second: &str,
     polish: bool,
 ) -> Result<String, String> {
-    let source = easydict_services::detect_language(input).unwrap_or("auto");
+    let source = transio_services::detect_language(input).unwrap_or("auto");
     let target = if source.split('-').next() == first.split('-').next() {
         second
     } else {

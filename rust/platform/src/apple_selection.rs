@@ -76,7 +76,7 @@ fn focused_control(blocked: &[String]) -> Result<AXUIElement, String> {
         return Err("Selection is disabled in this app.".into());
     }
     if !super::accessibility_allowed() {
-        return Err("Allow Accessibility access for Easydict in System Settings.".into());
+        return Err("Allow Accessibility access for Transio in System Settings.".into());
     }
     let system = AXUIElement::system_wide();
     let focused = attribute(&system, kAXFocusedUIElementAttribute)

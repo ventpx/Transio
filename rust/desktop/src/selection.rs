@@ -19,7 +19,7 @@ pub(crate) fn events(blocked: Vec<String>) -> Subscription<super::Message> {
                 if !pressed {
                     let skip = blocked.clone();
                     let current = tokio::task::spawn_blocking(move || {
-                        easydict_platform::selected_text_excluding(&skip)
+                        transio_platform::selected_text_excluding(&skip)
                             .ok()
                             .filter(|text| text.len() <= 256 * 1024 && !text.trim().is_empty())
                     })
@@ -168,8 +168,8 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
         level: window::Level::AlwaysOnTop,
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
+            application_id: "transio".into(),
             override_redirect: true,
-            ..Default::default()
         },
         ..Default::default()
     });

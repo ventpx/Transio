@@ -1,10 +1,10 @@
-//! Run the Easydict API independently of the desktop window.
-use easydict_server::{ServerConfig, serve};
-use easydict_services::Provider;
+//! Run the Transio API independently of the desktop window.
 use std::{env, net::Ipv4Addr, path::PathBuf};
 use tokio::net::TcpListener;
+use transio_server::{ServerConfig, serve};
+use transio_services::Provider;
 
-const HELP: &str = "Usage: easydict-server [--port PORT] [--dictionary FILE.mdx]...\n\
+const HELP: &str = "Usage: transio-server [--port PORT] [--dictionary FILE.mdx]...\n\
     Optional OpenAI-compatible stream: --openai-url URL --model NAME [--key-env VARIABLE]\n\
     Optional Ollama: --ollama-url BASE_URL --model NAME\n\
     macOS only: --apple-dictionary and/or --apple-translation\n\
@@ -71,10 +71,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.providers.insert("CustomOpenAI".to_owned(), provider);
     }
     for file in &config.dictionaries {
-        easydict_mdict::Dictionary::open(file)?;
+        transio_mdict::Dictionary::open(file)?;
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    println!("Easydict HTTP server at http://{}", listener.local_addr()?);
+    println!("Transio HTTP server at http://{}", listener.local_addr()?);
     serve(listener, config, async {
         let _ = tokio::signal::ctrl_c().await;
     })

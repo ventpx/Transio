@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Easydict
-Comment=Look up words and translate text
-Exec=easydict-desktop %u
-Icon=easydict
-Terminal=false
-Categories=Education;Languages;
-MimeType=x-scheme-handler/easydict;

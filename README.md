@@ -1,22 +1,21 @@
 # Transio
 
-Easydict 的跨平台 Rust 桌面移植，目标平台为 macOS、Windows 和 Linux。界面使用 iced、tiny-skia 和 softbuffer 在 CPU 上绘制。项目正在迁移中，应用内保留 Easydict 的名称与交互习惯。
+![Transio](rust/desktop/assets/Transio-128.png)
 
-## 启动桌面应用
+Transio 是用 Rust 开发的跨平台桌面翻译和词典应用，支持 macOS、Windows 和 Linux。主窗口、迷你窗口和固定窗口均使用 iced、tiny-skia 和 softbuffer 在 CPU 上绘制。
 
-```sh
-cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
-```
+## 开发
 
-[使用与打包说明](rust/README.md) · [功能验收记录](rust/MAP.md) · [38 项迁移核查](rust/OBLIGATIONS.md) · [本地 HTTP 接口](rust/server/README.md)
-
-## 原版与验证
-
-Rust 工作区来自 Easydict 移植提交 `f50dd985`。原版图标、语言资源与行为对照基于 [tisfeng/Easydict @ 26769069](https://github.com/tisfeng/Easydict/tree/26769069d631e93e16e55145f4f6dc96a4149404)，保留原项目的 [GPL-3.0 许可证](LICENSE)。桌面和服务程序均独立构建。Swift 仅用于录制参考行为。
-
-在 macOS 上执行 Rust Anything 对照脚本前，在新克隆的仓库根目录准备参考源文件。完整应用清单应在包含原版完整工程的迁移工作树上检查。
+在仓库根目录运行桌面应用。
 
 ```sh
-git clone --no-checkout https://github.com/tisfeng/Easydict.git reference
-git -C reference archive 26769069d631e93e16e55145f4f6dc96a4149404 Easydict/Swift Easydict/objc | tar xf -
+cargo run --locked --manifest-path rust/Cargo.toml -p transio-desktop
 ```
+
+独立 HTTP 服务、平台集成、翻译服务、MDict 词典和桌面程序共用一个 Rust 工作区。构建所需的图标、语言资源和测试样例都在仓库内。
+
+[使用与打包](rust/README.md) · [HTTP 接口](rust/server/README.md) · [GPL-3.0 许可证](LICENSE)
+
+## 来源与授权
+
+本项目保留原作者的版权和许可声明。部分服务图标、翻译资源与实现源自 [tisfeng 的上游项目](https://github.com/tisfeng)，对应源码修订为 `26769069d631e93e16e55145f4f6dc96a4149404`。服务商的商标和图标归各自权利人所有。

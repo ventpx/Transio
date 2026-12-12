@@ -1,4 +1,4 @@
-//! Protocol validation shared with Easydict's CLIACPParser and CodexMCPIsolation.
+//! Protocol validation shared with Transio's CLIACPParser and CodexMCPIsolation.
 use serde_json::Value;
 
 #[derive(Debug, PartialEq, Eq)]

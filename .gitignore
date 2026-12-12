@@ -1,5 +1,4 @@
 .DS_Store
 /dist/
-/reference/
-/Easydict/Swift/
-/Easydict/objc/
+__pycache__/
+*.pyc

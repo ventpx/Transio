@@ -22,7 +22,7 @@ impl App {
             #[cfg(target_os = "macos")]
             Task::perform(
                 async {
-                    tokio::task::spawn_blocking(easydict_platform::apple_dictionary_names)
+                    tokio::task::spawn_blocking(transio_platform::apple_dictionary_names)
                         .await
                         .map_err(|e| e.to_string())?
                 },
@@ -31,7 +31,7 @@ impl App {
             #[cfg(target_os = "macos")]
             Task::perform(
                 async {
-                    tokio::task::spawn_blocking(easydict_platform::system_voices)
+                    tokio::task::spawn_blocking(transio_platform::system_voices)
                         .await
                         .map_err(|e| e.to_string())?
                 },
@@ -182,7 +182,7 @@ impl App {
             Message::Project => {
                 return Task::perform(
                     async {
-                        easydict_platform::QuickLink::Search
+                        transio_platform::QuickLink::Search
                             .open("https://github.com/ventpx/Transio/releases")
                     },
                     Message::ActionFinished,
@@ -235,21 +235,16 @@ impl App {
                         let session = self.settings_id;
                         return Task::perform(
                             async move {
-                                let path = if local {
-                                    directories::BaseDirs::new()
-                                        .ok_or("No home directory")?
-                                        .home_dir()
-                                        .join("Library/Preferences/com.izual.Easydict.plist")
-                                } else {
-                                    let Some(file) = rfd::AsyncFileDialog::new()
-                                        .add_filter("Easydict", &["plist"])
-                                        .pick_file()
-                                        .await
-                                    else {
-                                        return Ok(None);
-                                    };
-                                    file.path().to_owned()
+                                let mut dialog = rfd::AsyncFileDialog::new()
+                                    .add_filter("Property list", &["plist"]);
+                                if local && let Some(base) = directories::BaseDirs::new() {
+                                    dialog = dialog
+                                        .set_directory(base.home_dir().join("Library/Preferences"));
+                                }
+                                let Some(file) = dialog.pick_file().await else {
+                                    return Ok(None);
                                 };
+                                let path = file.path().to_owned();
                                 tokio::task::spawn_blocking(move || {
                                     migration::read(&path, current).map(Box::new).map(Some)
                                 })
@@ -352,7 +347,7 @@ impl App {
                         return Task::perform(
                             async move {
                                 let result =
-                                    easydict_services::anki::metadata(&endpoint, &model).await;
+                                    transio_services::anki::metadata(&endpoint, &model).await;
                                 Message::Metadata(endpoint, model, result)
                             },
                             std::convert::identity,
@@ -419,7 +414,7 @@ async fn check_latest(zh: bool) -> Result<String, String> {
 
 #[cfg(target_os = "macos")]
 fn login(enabled: bool) -> Result<(), String> {
-    let label = "org.easydict.rust.desktop";
+    let label = "com.ventpx.Transio";
     let dir = directories::BaseDirs::new()
         .ok_or("No home folder")?
         .home_dir()

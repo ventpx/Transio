@@ -1,5 +1,5 @@
-use easydict_platform::recognize_image;
 use std::path::Path;
+use transio_platform::recognize_image;
 
 // Calls the real installed OCR engine. Linux needs tesseract + eng; Windows needs English OCR.
 #[test]
@@ -7,8 +7,8 @@ use std::path::Path;
 fn recognizes_local_english_image() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/english.png");
     let actual = recognize_image(&path, "en-US").unwrap();
-    assert_eq!(actual.trim(), "Easy dictionary");
-    let page = easydict_platform::preview_image(&path, "en-US").unwrap();
+    assert_eq!(actual.trim(), "Translation practice");
+    let page = transio_platform::preview_image(&path, "en-US").unwrap();
     assert_eq!(page.text, actual);
     assert!(!page.reflowed);
     assert!(
@@ -24,7 +24,7 @@ fn recognizes_local_english_image() {
 #[test]
 #[ignore = "requires an enabled English system dictionary"]
 fn reads_a_definition_from_the_system_dictionary() {
-    let definition = easydict_platform::system_definition("dictionary")
+    let definition = transio_platform::system_definition("dictionary")
         .unwrap()
         .unwrap();
     assert!(!definition.trim().is_empty());
@@ -34,7 +34,7 @@ fn reads_a_definition_from_the_system_dictionary() {
 #[test]
 #[ignore = "requires a named Apple dictionary with an English entry"]
 fn selected_dictionary_returns_its_original_html_and_never_falls_back() {
-    use easydict_platform::{apple_dictionary_entries, apple_dictionary_names};
+    use transio_platform::{apple_dictionary_entries, apple_dictionary_names};
     let active = apple_dictionary_entries("dictionary", None).unwrap();
     let selected = &active
         .first()
@@ -60,7 +60,7 @@ fn selected_dictionary_returns_its_original_html_and_never_falls_back() {
 #[test]
 #[ignore = "requires the macOS Natural Language framework"]
 fn recognizes_local_sentence_languages() {
-    use easydict_platform::apple_language;
+    use transio_platform::apple_language;
     assert_eq!(
         apple_language("Bonjour tout le monde, comment allez-vous aujourd'hui ?"),
         Some("fr")

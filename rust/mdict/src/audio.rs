@@ -77,7 +77,7 @@ pub fn decode_pronunciation(mut bytes: Arc<[u8]>) -> Result<Vec<u8>, Box<dyn Err
 #[test]
 fn decodes_pcm_from_numbered_mdd_and_rejects_images() {
     let dictionary = crate::Dictionary::open(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/sample.mdx"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.mdx"),
     )
     .unwrap();
     let sound = dictionary.resource("media/word.wav").unwrap().unwrap();

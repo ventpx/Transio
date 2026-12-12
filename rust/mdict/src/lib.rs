@@ -1,4 +1,4 @@
-//! Easydict's local MDict dictionary support.
+//! Transio's local MDict dictionary support.
 mod digest;
 pub use digest::ripemd128;
 

@@ -1,5 +1,5 @@
 //! AppleScriptTask's text template. Runtime callers always pass the fixed,
-//! bundled shortcut name and percent-encoded data, never a user-supplied script.
+//! configured shortcut name and percent-encoded data, never a user-supplied script.
 pub(crate) fn apple_script(shortcut_name: &str, input_text: &str) -> String {
     let escaped = input_text.replace('"', "\\\"");
     format!(
@@ -7,7 +7,7 @@ pub(crate) fn apple_script(shortcut_name: &str, input_text: &str) -> String {
     )
 }
 
-pub(crate) const NAME: &str = "Easydict-Translate-V1.2.0";
+pub(crate) const NAME: &str = "Transio Translate";
 
 pub(crate) fn query(from: &str, text: &str, to: &str) -> String {
     use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
