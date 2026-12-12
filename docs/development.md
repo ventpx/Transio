@@ -6,7 +6,7 @@
 
 ## 构建环境
 
-- **macOS** 安装 Xcode Command Line Tools。应用打包时使用系统的 `codesign` 和 `ditto`。
+- **macOS** 安装 Xcode Command Line Tools。应用打包时使用系统的 `iconutil`、`codesign` 和 `ditto`。
 - **Windows** 使用 MSVC 工具链，安装 Visual Studio Build Tools 的 C++ 桌面开发组件和 Windows SDK。
 - **Linux** 需要桌面窗口和音频相关开发库。以下命令适用于 Ubuntu 24.04，包含 CI 运行桌面测试和英文 OCR 所需的依赖。
 

@@ -24,17 +24,16 @@ def copy_documentation(destination):
     shutil.copy2(ROOT / "vendor/iced_tiny_skia/LICENSE", destination / "LICENSE-iced.txt")
 
 
-def mac_icon():
-    # Include the separate Retina slots so small Finder icons use the right size.
-    items = []
-    for code, size in [(b"icp4", 16), (b"icp5", 32), (b"ic07", 128),
-                       (b"ic08", 256), (b"ic09", 512), (b"ic11", 32),
-                       (b"ic12", 64), (b"ic13", 256), (b"ic14", 512), (b"ic10", 1024)]:
-        file = "Transio.png" if size == 1024 else f"Transio-{size}.png"
-        png = (ICONS / file).read_bytes()
-        items.append(code + struct.pack(">I", 8 + len(png)) + png)
-    icon = b"".join(items)
-    return b"icns" + struct.pack(">I", len(icon) + 8) + icon
+def mac_icon(staging, output):
+    # Let macOS encode the 16/32 pt 1x slots. Raw PNGs there can render as noise in Finder.
+    iconset = staging / "Transio.iconset"
+    iconset.mkdir()
+    for points in (16, 32, 128, 256, 512):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            pixels = points * scale
+            source = "Transio.png" if pixels == 1024 else f"Transio-{pixels}.png"
+            shutil.copyfile(ICONS / source, iconset / f"icon_{points}x{points}{suffix}.png")
+    subprocess.run(["iconutil", "-c", "icns", "-o", output, iconset], check=True)
 
 
 def windows_icon():
@@ -62,7 +61,7 @@ def mac_bundle(staging, binary, server):
     shutil.copy2(binary, programs / "Transio")
     if server:
         shutil.copy2(server, programs / "transio-server")
-    (resources / "Transio.icns").write_bytes(mac_icon())
+    mac_icon(staging, resources / "Transio.icns")
     info = {
         "CFBundleName": "Transio", "CFBundleDisplayName": "Transio",
         "CFBundleIdentifier": "com.ventpx.Transio", "CFBundleExecutable": "Transio",
