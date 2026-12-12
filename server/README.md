@@ -1,10 +1,14 @@
 # Transio 本地 HTTP 服务
 
-在仓库根目录运行以下命令启动服务。默认监听 `127.0.0.1:8080`，按 Ctrl-C 关闭。
+[项目首页](../README.md) · [使用指南](../docs/usage.md)
+
+在仓库根目录运行以下命令启动独立服务。默认监听 `127.0.0.1:8080`，按 Ctrl-C 关闭。也可在桌面应用的「设置 → 高级」中启用内置服务。
 
 ```sh
-cargo run --manifest-path rust/Cargo.toml -p transio-server -- --port 8080
+cargo run --locked -p transio-server -- --port 8080
 ```
+
+在另一个终端中测试语种检测和在线翻译。第二个请求会将单词发送给有道。
 
 ```sh
 curl -sS http://127.0.0.1:8080/detect \
@@ -16,7 +20,7 @@ curl -sS http://127.0.0.1:8080/translate \
 
 | 路由 | 请求与结果 |
 | --- | --- |
-| `GET /` | 返回原应用的欢迎语 |
+| `GET /` | 返回 `Hello, Welcome to Transio server!` |
 | `POST /detect` | 接收 `text`，返回 `sourceLanguage` |
 | `POST /translate` | 接收 `text`、`targetLanguage`、`serviceType` 和可选的 `sourceLanguage`、`queryType`，返回 `translatedText`、`sourceLanguage`，有道查词时还可返回 `dictionaryEntry` 中的音标、释义、词形和标签 |
 | `POST /streamTranslate` | 使用同样的请求字段，通过 SSE 逐块发送 OpenAI 兼容的 chat completion JSON |
@@ -34,7 +38,7 @@ macOS 下可传 `--apple-dictionary` 启用 `AppleDictionary`，传 `--apple-tra
 在本机已运行 Ollama 并安装相应模型的情况下，启动服务并在另一个终端发出请求。
 
 ```sh
-cargo run --manifest-path rust/Cargo.toml -p transio-server -- \
+cargo run --locked -p transio-server -- \
   --ollama-url http://127.0.0.1:11434 --model qwen2.5:0.5b
 ```
 
@@ -50,11 +54,11 @@ curl -N http://127.0.0.1:8080/streamTranslate \
 
 ## 服务测试
 
-从仓库根目录运行 `cargo test --locked --manifest-path rust/Cargo.toml -p transio-server`。下列可选测试分别需要本机启用的 Apple 词典和在线服务。
+从仓库根目录运行 `cargo test --locked -p transio-server`。下列可选测试分别需要本机启用的 Apple 词典和在线服务。
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml -p transio-server --test http named_apple -- --ignored
-cargo test --manifest-path rust/Cargo.toml -p transio-services live_youdao -- --ignored
+cargo test --locked -p transio-server --test http named_apple -- --ignored
+cargo test --locked -p transio-services live_youdao -- --ignored
 ```
 
 ## 图片识别的验证范围
@@ -64,9 +68,9 @@ cargo test --manifest-path rust/Cargo.toml -p transio-services live_youdao -- --
 以下可选测试上传仓库内生成的英文测试图。有道智云测试读取 `TRANSIO_TEST_YOUDAO_ID` 和 `TRANSIO_TEST_YOUDAO_SECRET`。Ollama 测试读取 `TRANSIO_TEST_OLLAMA_URL` 和 `TRANSIO_TEST_VISION_MODEL`。OpenAI 兼容接口测试读取 `TRANSIO_TEST_VISION_URL`、`TRANSIO_TEST_VISION_MODEL` 和 `TRANSIO_TEST_VISION_KEY`。
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml -p transio-services live_cloud_ocr -- --ignored
-cargo test --manifest-path rust/Cargo.toml -p transio-services live_vision_ocr -- --ignored
-cargo test --manifest-path rust/Cargo.toml -p transio-services live_openai_ocr -- --ignored
+cargo test --locked -p transio-services live_cloud_ocr -- --ignored
+cargo test --locked -p transio-services live_vision_ocr -- --ignored
+cargo test --locked -p transio-services live_openai_ocr -- --ignored
 ```
 
 ## 请求格式与兼容边界

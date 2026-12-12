@@ -10,8 +10,18 @@ import tarfile
 import tempfile
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[2]
-ICONS = ROOT / "rust/desktop/assets"
+ROOT = Path(__file__).resolve().parents[1]
+ICONS = ROOT / "desktop/assets"
+
+
+def copy_documentation(destination):
+    # Keep the README's relative links and icon usable in offline packages.
+    for path in ("LICENSE", "README.md", "docs/usage.md", "docs/development.md",
+                 "server/README.md", "desktop/assets/Transio-128.png"):
+        output = destination / path
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / path, output)
+    shutil.copy2(ROOT / "vendor/iced_tiny_skia/LICENSE", destination / "LICENSE-iced.txt")
 
 
 def mac_icon():
@@ -63,8 +73,7 @@ def mac_bundle(staging, binary, server):
     }
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream)
-    shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
-    shutil.copy2(ROOT / "rust/vendor/iced_tiny_skia/LICENSE", resources / "LICENSE-iced.txt")
+    copy_documentation(resources)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     return app
 
@@ -86,20 +95,19 @@ def package(args):
             shutil.copy2(args.binary, folder / ("Transio.exe" if target == "windows" else "transio"))
             if args.server:
                 shutil.copy2(args.server, folder / ("transio-server" + suffix))
-            shutil.copy2(ROOT / "LICENSE", folder / "LICENSE")
-            shutil.copy2(ROOT / "rust/vendor/iced_tiny_skia/LICENSE", folder / "LICENSE-iced.txt")
-            shutil.copy2(ROOT / "rust/README.md", folder / "README.md")
+            copy_documentation(folder)
             if target == "linux":
                 shutil.copy2(ICONS / "Transio-512.png", folder / "transio.png")
-                shutil.copy2(ROOT / "rust/packaging/transio.desktop", folder / "transio.desktop")
+                shutil.copy2(ROOT / "packaging/transio.desktop", folder / "transio.desktop")
                 with tarfile.open(archive, "w:gz") as tar:
                     tar.add(folder, arcname=folder.name)
             else:
                 (folder / "Transio.ico").write_bytes(windows_icon())
-                shutil.copy2(ROOT / "rust/packaging/Register-Transio.ps1", folder)
+                shutil.copy2(ROOT / "packaging/Register-Transio.ps1", folder)
                 with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-                    for file in sorted(folder.iterdir()):
-                        zipped.write(file, arcname=f"Transio/{file.name}")
+                    for file in sorted(folder.rglob("*")):
+                        if file.is_file():
+                            zipped.write(file, arcname=file.relative_to(staging))
         os.replace(archive, output)
 
 

@@ -9,4 +9,4 @@
 - `src/text.rs` 复用 Swash 光栅化上下文，缓存最终字形，包括空白字形。额外采样只发生在缓存未命中时。
 - `src/raster.rs` 为无旋转、线性过滤的小图标增加像素对齐和 Lanczos3 缩小缓存。仅处理不超过 32 逻辑像素、96 物理像素且源图不超过 1024 像素的图像。预乘透明度后再缩小可避免透明边缘出现色边。Cargo.toml 的 image 特性复用项目的 image 依赖。
 
-在 rust 目录运行 `cargo test --locked -p iced_tiny_skia --lib`。升级 iced 时对照新版本移植上述变更，用 `cargo tree -i iced_tiny_skia` 检查实际依赖路径，再检查普通和高分屏的中英文混排、图标、深色外观及缩放。上游提供等价功能后可移除本地补丁和打包脚本中对应的许可复制步骤。
+在仓库根目录运行 `cargo test --locked -p iced_tiny_skia --lib`。升级 iced 时对照新版本移植上述变更，用 `cargo tree -i iced_tiny_skia` 检查实际依赖路径，再检查普通和高分屏的中英文混排、图标、深色外观及缩放。上游提供等价功能后可移除本地补丁和打包脚本中对应的许可复制步骤。

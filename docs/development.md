@@ -1,0 +1,76 @@
+# 开发与打包
+
+[返回项目首页](../README.md) · [使用指南](usage.md) · [HTTP 接口](../server/README.md)
+
+以下命令均在仓库根目录执行。使用稳定版 Rust 工具链，安装 `rustfmt` 和 `clippy` 组件。打包和桌面集成测试还需要 Python 3。
+
+## 构建环境
+
+- **macOS** 安装 Xcode Command Line Tools。应用打包时使用系统的 `codesign` 和 `ditto`。
+- **Windows** 使用 MSVC 工具链，安装 Visual Studio Build Tools 的 C++ 桌面开发组件和 Windows SDK。
+- **Linux** 需要桌面窗口和音频相关开发库。以下命令适用于 Ubuntu 24.04，包含 CI 运行桌面测试和英文 OCR 所需的依赖。
+
+```sh
+sudo apt-get update
+sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libx11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev \
+  libxcursor1 libxrandr2 libxi6 libxinerama1 fonts-noto-cjk \
+  tesseract-ocr tesseract-ocr-eng xvfb xauth dbus-x11
+```
+
+## 工作区
+
+| 目录 | 职责 |
+| --- | --- |
+| `desktop/` | 桌面窗口、设置、快捷键和托盘。使用 iced 和 tiny-skia 在 CPU 上绘制界面，由 softbuffer 显示到系统窗口 |
+| `mdict/` | 读取 MDX 词典及 MDD 资源 |
+| `platform/` | 系统词典、选区、截图、OCR 和朗读 |
+| `services/` | 翻译服务、语言检测、模型调用和 Anki 集成 |
+| `server/` | 桌面内置 HTTP 服务和独立的 `transio-server` 程序 |
+| `vendor/iced_tiny_skia/` | 本地字体和图标渲染补丁，保留上游 MIT 许可证 |
+| `packaging/` | 各平台的归档脚本和桌面入口文件 |
+
+工作区默认运行桌面应用。使用测试图片打开 OCR 预览时，请先退出已运行的应用。
+
+```sh
+cargo run --locked
+cargo run --locked -p transio-desktop -- --ocr-preview platform/tests/fixtures/english.png
+```
+
+## 验证
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo test --locked -p iced_tiny_skia --lib
+```
+
+系统 OCR 测试需要可用的本机引擎及英文语言包。测试图片中的文字为 “Translation practice”。
+
+```sh
+cargo test --locked -p transio-platform --test recognition recognizes_local_english_image -- --ignored
+```
+
+## 构建发行包
+
+在目标系统上构建桌面应用和独立 HTTP 服务。
+
+```sh
+cargo build --locked --release --workspace
+```
+
+按当前系统选择一条打包命令。输出文件位于 `dist/`。
+
+```sh
+# macOS
+python3 packaging/package.py --target macos --binary target/release/Transio --server target/release/transio-server --output dist/Transio-macos.zip
+
+# Linux
+python3 packaging/package.py --target linux --binary target/release/Transio --server target/release/transio-server --output dist/Transio-linux.tar.gz
+
+# Windows
+python packaging/package.py --target windows --binary target/release/Transio.exe --server target/release/transio-server.exe --output dist/Transio-windows.zip
+```
+
+应用安装、系统权限与查询链接注册见[使用指南](usage.md)。
