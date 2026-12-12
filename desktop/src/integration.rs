@@ -161,6 +161,9 @@ impl App {
         }
 
         emit(LogKind::Verbose, "App::save_preferences", "Settings saved");
+        if shortcuts_changed || p.chinese != self.preferences.chinese {
+            self.tray.refresh(p.chinese, &self.shortcuts);
+        }
         self.preferences = p.clone();
         self.credentials = keys.clone();
         self.set_source_languages();

@@ -517,13 +517,13 @@ impl App {
             );
         }
         let (listener, run_listener) = listener::Listener::new();
-        let tray = tray::Tray::install(preferences.chinese);
+        let shortcuts = shortcuts::Shortcuts::install(&preferences.keys);
+        let tray = tray::Tray::install(preferences.chinese, &shortcuts);
         let mut settings = main_settings();
         settings.visible = !(OptionKey::HideMain.enabled(&preferences) && tray.active());
         if OptionKey::Pinned.enabled(&preferences) {
             settings.level = window::Level::AlwaysOnTop;
         }
-        let shortcuts = shortcuts::Shortcuts::install(&preferences.keys);
         let check = OptionKey::AutoUpdate.enabled(&preferences);
         if !shortcuts.unavailable.is_empty() {
             emit(

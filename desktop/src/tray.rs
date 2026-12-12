@@ -1,9 +1,13 @@
-use super::Message;
+use super::{Message, shortcuts::Shortcuts};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use global_hotkey::hotkey::HotKey;
 use iced::Subscription;
 use std::sync::OnceLock;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tray_icon::menu::{Menu, MenuId, MenuItem, accelerator::Accelerator};
 
-#[derive(Copy, Clone)]
-enum Item {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Item {
     Show,
     Selection,
     Screenshot,
@@ -21,7 +25,7 @@ enum Item {
 }
 
 impl Item {
-    fn message(self) -> Message {
+    pub(super) fn message(self) -> Message {
         match self {
             Self::Show => Message::Show,
             Self::Selection => Message::Selection,
@@ -38,6 +42,39 @@ impl Item {
             Self::Settings => Message::TraySettings,
             Self::Quit => Message::Quit,
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Item {
+    // The event handler lives for the whole process, across menu rebuilds.
+    fn menu_id(self) -> MenuId {
+        format!("transio.tray.{self:?}").into()
+    }
+
+    fn accelerator(self, registered: &[(HotKey, usize)]) -> Option<Accelerator> {
+        if let Some((key, _)) = registered
+            .iter()
+            .find(|(_, index)| crate::shortcuts::tray_item(*index) == Some(self))
+        {
+            return key.to_string().parse().ok();
+        }
+        // Show the query-window equivalent only if a global binding doesn't override it.
+        let local = match self {
+            Self::Mini => "CmdOrCtrl+2",
+            Self::Fixed => "CmdOrCtrl+3",
+            Self::Preview => "CmdOrCtrl+Shift+O",
+            Self::Favorites => "CmdOrCtrl+Shift+F",
+            Self::Settings => "CmdOrCtrl+,",
+            #[cfg(target_os = "macos")]
+            Self::Quit => "Cmd+Q",
+            _ => return None,
+        };
+        let key = local.parse::<HotKey>().ok()?;
+        if registered.iter().any(|(other, _)| *other == key) {
+            return None;
+        }
+        local.parse().ok()
     }
 }
 
@@ -124,20 +161,34 @@ pub struct Tray(bool);
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Tray {
-    pub fn install(zh: bool) -> Self {
-        use tray_icon::{
-            Icon, TrayIconBuilder,
-            menu::{Menu, MenuEvent, MenuItem},
-        };
-        let build = || -> Option<tray_icon::TrayIcon> {
-            let menu = Menu::new();
-            let (tx, rx) = async_channel::bounded(16);
-            let mut actions = Vec::new();
-            for (action, label) in items(zh) {
-                let item = MenuItem::new(label, true, None);
-                menu.append(&item).ok()?;
-                actions.push((item.id().clone(), action));
+    fn menu(zh: bool, registered: &[(HotKey, usize)]) -> Option<Menu> {
+        let menu = Menu::new();
+        for (action, label) in items(zh) {
+            let item = MenuItem::with_id(action.menu_id(), label, true, None);
+            menu.append(&item).ok()?;
+            // A key the native menu cannot render must not disable the tray.
+            if let Some(key) = action.accelerator(registered) {
+                let _ = item.set_accelerator(Some(key));
             }
+        }
+        Some(menu)
+    }
+
+    pub fn refresh(&mut self, zh: bool, shortcuts: &Shortcuts) {
+        // Rebuild to clear removed shortcuts as well as updating localized titles.
+        if let Some(tray) = &self.0
+            && let Some(menu) = Self::menu(zh, &shortcuts.registered())
+        {
+            tray.set_menu(Some(Box::new(menu)));
+        }
+    }
+
+    pub fn install(zh: bool, shortcuts: &Shortcuts) -> Self {
+        use tray_icon::{Icon, TrayIconBuilder, menu::MenuEvent};
+        let build = || -> Option<tray_icon::TrayIcon> {
+            let menu = Self::menu(zh, &shortcuts.registered())?;
+            let (tx, rx) = async_channel::bounded(16);
+            let actions = items(zh).map(|(action, _)| (action.menu_id(), action));
             let rgba = image::load_from_memory(ICON).ok()?.into_rgba8();
             let (width, height) = rgba.dimensions();
             let builder = TrayIconBuilder::new();
@@ -177,6 +228,61 @@ impl Tray {
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 static TRAY_EVENTS: OnceLock<async_channel::Receiver<Item>> = OnceLock::new();
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+mod tests {
+    use super::*;
+    use crate::shortcuts::{PREVIEW, defaults};
+
+    #[test]
+    fn menu_uses_registered_keys_and_falls_back_to_window_shortcuts() {
+        let keys: Vec<_> = defaults()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, key)| Some((key.parse().ok()?, i)))
+            .collect();
+        for (action, expected) in [
+            (Item::Show, "Alt+A"),
+            (Item::Selection, "Alt+D"),
+            (Item::Screenshot, "Alt+S"),
+            (Item::Ocr, "Alt+Shift+S"),
+            (Item::Mini, "Alt+F"),
+            (Item::Fixed, "CmdOrCtrl+3"),
+            (Item::Settings, "CmdOrCtrl+,"),
+            (Item::Preview, "CmdOrCtrl+Shift+O"),
+            (Item::Favorites, "CmdOrCtrl+Shift+F"),
+            #[cfg(target_os = "macos")]
+            (Item::Quit, "Cmd+Q"),
+        ] {
+            assert_eq!(action.accelerator(&keys), Some(expected.parse().unwrap()));
+        }
+        assert_eq!(Item::Selection.accelerator(&[]), None);
+        assert_eq!(
+            Item::Mini.accelerator(&[]),
+            Some("CmdOrCtrl+2".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn overrides_do_not_label_unrelated_or_shadowed_commands() {
+        let keys = [
+            ("CmdOrCtrl+3".parse().unwrap(), 3),
+            ("Alt+Shift+P".parse().unwrap(), PREVIEW),
+            ("Alt+I".parse().unwrap(), PREVIEW + 2),
+        ];
+        assert_eq!(
+            Item::Clipboard.accelerator(&keys),
+            Some("CmdOrCtrl+3".parse().unwrap())
+        );
+        assert_eq!(
+            Item::Preview.accelerator(&keys),
+            Some("Alt+Shift+P".parse().unwrap())
+        );
+        for item in [Item::Fixed, Item::Image, Item::ClipboardImage, Item::Auto] {
+            assert_eq!(item.accelerator(&keys), None);
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -242,8 +348,11 @@ mod linux {
         }
     }
     impl Tray {
-        pub fn install(zh: bool) -> Self {
+        pub fn install(zh: bool, _shortcuts: &Shortcuts) -> Self {
             Self(zh)
+        }
+        pub fn refresh(&mut self, zh: bool, _shortcuts: &Shortcuts) {
+            self.0 = zh;
         }
         pub fn active(&self) -> bool {
             false

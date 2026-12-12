@@ -1,4 +1,4 @@
-use crate::{Message, WindowKind};
+use crate::{Message, tray::Item};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use iced::Subscription;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -63,22 +63,30 @@ pub const NAMES: [(&str, &str); COUNT] = [
     ("Preview clipboard image", "剪贴板 OCR 预览"),
 ];
 
+// Global dispatch and the tray must agree even when the menu order changes.
+pub(super) fn tray_item(index: usize) -> Option<Item> {
+    match index {
+        0 => Some(Item::Show),
+        1 => Some(Item::Selection),
+        2 => Some(Item::Screenshot),
+        3 => Some(Item::Clipboard),
+        4 => Some(Item::Mini),
+        5 => Some(Item::Fixed),
+        6 => Some(Item::Favorites),
+        7 => Some(Item::Ocr),
+        8 => Some(Item::Auto),
+        PREVIEW => Some(Item::Preview),
+        _ => None,
+    }
+}
+
 fn message(index: usize) -> Message {
     match index {
-        0 => Message::Show,
-        1 => Message::Selection,
-        2 => Message::Capture,
-        3 => Message::Clipboard,
-        4 => Message::Window(WindowKind::Mini, None),
-        5 => Message::Window(WindowKind::Fixed, None),
-        6 => Message::Favorites,
-        7 => Message::CaptureOnly,
         #[cfg(target_os = "macos")]
         9 | 10 => Message::Replace(index == 10),
-        PREVIEW => Message::Preview(crate::preview::Action::Open),
         i if i == PREVIEW + 1 => Message::Preview(crate::preview::Action::Capture),
         i if i == PREVIEW + 2 => Message::Preview(crate::preview::Action::Clipboard),
-        _ => Message::ToggleSelection,
+        _ => tray_item(index).expect("registered tray action").message(),
     }
 }
 
@@ -109,6 +117,14 @@ fn parse(keys: &[String; COUNT]) -> Result<Vec<(HotKey, usize)>, String> {
 }
 
 impl Shortcuts {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) fn registered(&self) -> Vec<(HotKey, usize)> {
+        self.active
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn install(keys: &[String; COUNT]) -> Self {
         let mut owner = Self {
             manager: None,
