@@ -7,6 +7,7 @@ mod keychain;
 mod languages;
 mod listener;
 mod migration;
+mod preview;
 mod recognition;
 mod records;
 #[cfg(target_os = "macos")]
@@ -51,7 +52,9 @@ fn main() -> iced::Result {
     };
     iced::daemon(App::new, App::route, view::view)
         .title(|app: &App, id| {
-            if app.settings_id == Some(id) {
+            if app.preview.id == Some(id) {
+                "OCR Debug Preview".into()
+            } else if app.settings_id == Some(id) {
                 app.section.name(app).to_owned()
             } else if let Some(pane) = app.pane(id) {
                 match pane.kind {
@@ -201,6 +204,7 @@ struct App {
     pending_import: Option<Box<migration::Import>>,
     metadata: Option<easydict_services::anki::Metadata>,
     capture_only: bool,
+    preview: preview::Preview,
     #[cfg(target_os = "macos")]
     replacing: bool,
     #[cfg(target_os = "macos")]
@@ -261,6 +265,7 @@ enum Message {
     Clipboard,
     Favorites,
     CaptureOnly,
+    Preview(preview::Action),
     #[cfg(target_os = "macos")]
     Replace(bool),
     #[cfg(target_os = "macos")]
@@ -472,6 +477,7 @@ impl App {
             pending_import: None,
             metadata: None,
             capture_only: false,
+            preview: Default::default(),
             #[cfg(target_os = "macos")]
             replacing: false,
             checking_update: false,
@@ -509,10 +515,20 @@ impl App {
         };
         app.set_source_languages();
         app.configure_listener();
-        let initial = std::env::args()
-            .skip(1)
-            .find(|s| s.starts_with("easydict://"))
-            .map_or_else(Task::none, |s| Task::done(Message::Url(s)));
+        let initial = if std::env::args().nth(1).as_deref() == Some("--ocr-preview") {
+            Task::done(Message::Preview(
+                std::env::args_os()
+                    .nth(2)
+                    .map_or(preview::Action::Open, |path| {
+                        preview::Action::File(path.into())
+                    }),
+            ))
+        } else {
+            std::env::args()
+                .skip(1)
+                .find(|s| s.starts_with("easydict://"))
+                .map_or_else(Task::none, |s| Task::done(Message::Url(s)))
+        };
         (
             app,
             open.discard().chain(Task::batch([
@@ -575,7 +591,9 @@ impl App {
         Subscription::batch([
             iced::system::theme_changes().map(Message::Theme),
             window::events().filter_map(|(id, event)| match event {
-                window::Event::FileDropped(path) => Some(Message::Dropped(path)),
+                window::Event::FileDropped(path) => {
+                    Some(Message::In(id, Box::new(Message::Dropped(path))))
+                }
                 window::Event::Focused => Some(Message::Focus(id, true)),
                 window::Event::Unfocused => Some(Message::Focus(id, false)),
                 _ => None,

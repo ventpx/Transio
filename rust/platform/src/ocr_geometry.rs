@@ -1,6 +1,6 @@
 //! Layout calculations shared by Vision, WinRT and Tesseract. The origin is the bottom
 //! left corner, and both axes are normalized to the image, as in VNObservation.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Line {
     pub text: String,
     pub x: f64,

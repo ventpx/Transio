@@ -10,7 +10,7 @@ Rust 版在一个独立进程里运行。查询窗口通过 iced 的 tiny-skia �
 cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 ```
 
-输入词或句子，选源语言和目标语言，按 Enter 查询。Shift+Enter 换行。通过窗口右上角的快捷操作菜单进入设置，或按 ⌘+,（Windows/Linux 为 Ctrl+,）。在服务页启用翻译服务、添加本地词典并设置查询顺序。可以选择本地 MDX 词典；Ollama 需要已经启动的本地服务和已下载的模型。有道、Google 以及其他在线服务需要网络，部分提供商需要自己的密钥。
+输入词或句子，选源语言和目标语言，按 Enter 查询。Shift+Enter 换行。通过窗口右上角的快捷操作菜单进入设置，或按 ⌘+,（Windows/Linux 为 Ctrl+,）。在服务页启用翻译服务、添加本地词典并设置查询顺序。可以选择本地 MDX 词典。Ollama 需要已经启动的本地服务和已下载的模型。有道、Google 以及其他在线服务需要网络，部分提供商需要自己的密钥。
 
 ## 窗口与原版数据
 
@@ -20,12 +20,24 @@ cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 - macOS 的「翻译并替换」与「润色并替换」默认停用。先启用支持流式响应的模型，再在快捷键页为各操作选择服务、设置按键并保存。执行时所选文字会交给该服务。应用仅在原编辑器仍允许写入、焦点及选区未变时一次性写入处理结果。
 - 「高级」中的 OCR 默认在本机进行。显式切换到在线引擎后，所选图像会发送到相应服务。选择 Ollama 或 OpenAI 时请先配置支持图像输入的模型。HTTP 接口的 OCR 仍使用本机引擎。
 
+## OCR 预览
+
+在查询窗口按 ⌘⇧O（Windows/Linux 用 Ctrl+Shift+O），或在托盘点「OCR 预览」。拖入图片、打开本机文件、框选截图或读取剪贴板图片。预览始终使用本地 OCR。首次识别可能需要等待系统准备模型。
+
+左栏显示图片和识别框，中栏按阅读顺序列出分区，右栏显示合并结果。点中栏条目或按 ⌘1 至 ⌘8 高亮对应区域。竖排重排时仅展示原图，避免把重排后的坐标画到错误位置。点「复制」获取全文，点「翻译」将文字送入固定窗口。Esc 关闭预览。
+
+应用未运行时，也可以从仓库根目录用样例图片启动预览。
+
+```sh
+cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop -- --ocr-preview rust/platform/tests/fixtures/english.png
+```
+
 ## 查询与生词本
 
 - Alt+A 打开输入窗口，Alt+D 翻译选区，Alt+S 截图识别。macOS 使用 Option 键。快捷键冲突在快捷键页显示。
 - 可在通用设置中打开划词图标。macOS、Windows 和 X11 会在系统选区变化后显示图标，点击后查询。Wayland 使用热键或托盘菜单。
 - 把 MDX、配套 MDD 拖入查询窗口可进入词典导入设置。拖入图片会启动 OCR 和查询。本地词典显示 MDX 文件名，支持同目录的 MDD 插图与词条链接。Ollama 的结果卡显示配置的模型名。要完全离线查询，请先关闭在线服务。
-- 通用设置支持历史记录和生词本目录。收藏与历史页面可以导入原版导出的 CSV，按查询文本去重。生词本按结果追加到 words.jsonl。Anki 页可配置 AnkiConnect 地址、牌组、笔记类型和字段模板，启用后在结果卡点击“添加到 Anki”。
+- 可开启历史记录和设置生词本目录。收藏与历史页面可以导入原版导出的 CSV，按查询文本去重。生词本按结果追加到 words.jsonl。Anki 页可配置 AnkiConnect 地址、牌组、笔记类型和字段模板，启用后在结果卡点击“添加到 Anki”。
 - API 密钥默认在当前会话中使用。通过服务页的保存、读取和移除按钮管理系统凭据库。自定义 OpenAI 密钥与目标地址绑定。
 - 内置 HTTP 服务和独立命令行服务的用法见 [HTTP 接口](server/README.md)。
 
@@ -35,7 +47,7 @@ cargo run --locked --manifest-path rust/Cargo.toml -p easydict-desktop
 | --- | --- | --- | --- |
 | 本地词典 | MDict、系统已启用的 Apple 词典 | MDict | MDict |
 | 本地模型翻译 | Ollama | Ollama | Ollama |
-| 图片 OCR | Vision | Windows OCR 与已安装语言包；便携 .exe 可用 Tesseract 识别 | Tesseract 与对应语言包 |
+| 图片 OCR | Vision | Windows OCR 与已安装语言包。便携 .exe 可用 Tesseract 识别 | Tesseract 与对应语言包 |
 | 框选屏幕 | 系统屏幕捕捉权限 | 选择虚拟桌面上的区域 | KDE Spectacle、GNOME Screenshot、wlroots 的 slurp + grim，或 X11 的 ImageMagick import |
 | 读取选区 | 辅助功能权限、源应用提供选区 | Windows UI Automation 文本控件 | Wayland 的 wl-clipboard 或 X11 的 xclip |
 | 本地朗读 | 系统语音 | Windows SAPI 语音 | espeak-ng |

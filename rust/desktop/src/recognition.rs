@@ -92,7 +92,7 @@ impl Recognition {
     }
 }
 
-fn clipboard_png(path: &Path) -> Result<(), String> {
+pub(crate) fn clipboard_png(path: &Path) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     let pixels = clipboard.get_image().map_err(|e| e.to_string())?;
     let width = u32::try_from(pixels.width).map_err(|e| e.to_string())?;

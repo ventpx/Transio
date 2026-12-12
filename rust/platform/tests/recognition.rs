@@ -8,6 +8,16 @@ fn recognizes_local_english_image() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/english.png");
     let actual = recognize_image(&path, "en-US").unwrap();
     assert_eq!(actual.trim(), "Easy dictionary");
+    let page = easydict_platform::preview_image(&path, "en-US").unwrap();
+    assert_eq!(page.text, actual);
+    assert!(!page.reflowed);
+    assert!(
+        page.bands
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|line| !line.text.trim().is_empty())
+    );
 }
 
 #[cfg(target_os = "macos")]

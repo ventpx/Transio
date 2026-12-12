@@ -36,18 +36,53 @@ pub fn recognize_image_with(
     merge: bool,
     normalize: bool,
 ) -> Result<String, String> {
+    recognize_local(path, language, merge, normalize, false).map(|r| r.text)
+}
+
+pub use ocr_geometry::Line as OcrLine;
+#[derive(Debug)]
+pub struct OcrPage {
+    pub text: String,
+    /// Horizontal bands, columns and text boxes with normalized coordinates.
+    pub bands: Vec<Vec<Vec<OcrLine>>>,
+    /// Vertical reflow changes the coordinates, so the source overlay is omitted.
+    pub reflowed: bool,
+}
+
+pub fn preview_image(path: &Path, language: &str) -> Result<OcrPage, String> {
+    recognize_local(path, language, true, true, true)
+}
+
+fn recognize_local(
+    path: &Path,
+    language: &str,
+    merge: bool,
+    normalize: bool,
+    preview: bool,
+) -> Result<OcrPage, String> {
     if !path.is_file() {
         return Err(format!("Cannot read image: {}", path.display()));
     }
     let codes = qr::payloads(path);
+    let mut bands = vec![];
+    let mut reflowed = false;
+    let mut assemble = |lines: Vec<OcrLine>| {
+        if preview {
+            bands = ocr_geometry::bands(lines.clone());
+        }
+        ocr::assemble(lines, language, merge)
+    };
     let recognized = match backend::recognize(path, language) {
         Ok(lines) if merge && lines.is_empty() && codes.is_empty() => {
             match vertical::retry(path, language) {
-                Some(rows) => ocr::assemble(rows, language, true),
+                Some(rows) => {
+                    reflowed = true;
+                    assemble(rows)
+                }
                 None => String::new(),
             }
         }
-        Ok(lines) => ocr::assemble(lines, language, merge),
+        Ok(lines) => assemble(lines),
         Err(error) if codes.is_empty() => return Err(error),
         Err(_) => String::new(),
     };
@@ -60,7 +95,11 @@ pub fn recognize_image_with(
     if text.trim().is_empty() {
         return Err("No text was recognized in this image.".into());
     }
-    Ok(text)
+    Ok(OcrPage {
+        text,
+        bands,
+        reflowed,
+    })
 }
 
 /// Speak text locally using an installed system voice.

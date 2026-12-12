@@ -12,6 +12,7 @@ enum Item {
     Fixed,
     Image,
     Ocr,
+    Preview,
     ClipboardImage,
     Favorites,
     Auto,
@@ -31,6 +32,7 @@ impl Item {
             Self::Image => Message::PickImage,
             Self::ClipboardImage => Message::ClipboardOcr,
             Self::Ocr => Message::CaptureOnly,
+            Self::Preview => Message::Preview(crate::preview::Action::Open),
             Self::Favorites => Message::Favorites,
             Self::Auto => Message::ToggleSelection,
             Self::Settings => Message::TraySettings,
@@ -39,7 +41,7 @@ impl Item {
     }
 }
 
-fn items(zh: bool) -> [(Item, &'static str); 13] {
+fn items(zh: bool) -> [(Item, &'static str); 14] {
     [
         (
             Item::Show,
@@ -93,6 +95,7 @@ fn items(zh: bool) -> [(Item, &'static str); 13] {
                 "Silent screenshot OCR"
             },
         ),
+        (Item::Preview, if zh { "OCR 预览" } else { "OCR Preview" }),
         (Item::Mini, if zh { "迷你窗口" } else { "Mini window" }),
         (Item::Fixed, if zh { "固定窗口" } else { "Fixed window" }),
         (

@@ -1,3 +1,4 @@
+mod preview;
 use super::{
     App, Card, Message, Mode, OptionKey as O, Outcome, Pane, Section, Service, WindowKind,
 };
@@ -231,6 +232,9 @@ fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Messa
 
 asset!(APP_ICON, "white-black-icon.appiconset/icon_32x32.png");
 pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
+    if app.preview.id == Some(id) {
+        return preview::view(app);
+    }
     if app.settings_id == Some(id) && app.editing.is_some() {
         return preferences(app);
     }
@@ -497,6 +501,10 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         action(l("Translate clipboard", "剪贴板翻译"), Message::Clipboard),
         action(l("Screenshot OCR", "截图 OCR"), Message::Capture),
         action(l("Open image…", "打开图片…"), Message::PickImage),
+        action(
+            l("OCR Preview", "OCR 预览"),
+            Message::Preview(crate::preview::Action::Open)
+        ),
         action(l("Clipboard OCR", "剪贴板图片识别"), Message::ClipboardOcr),
         action(l("Preferences…", "设置…"), Message::OpenPreferences),
         action(l("Favorites", "收藏"), Message::Favorites)

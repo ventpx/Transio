@@ -322,9 +322,17 @@ pub fn read(path: &Path, mut p: Preferences) -> Result<Import, String> {
         (4, "ShowMini"),
         (7, "ScreenshotOCR"),
         (8, "ToggleAutoSelectText"),
+        (crate::shortcuts::PREVIEW, "ShowOCRWindow"),
+        (crate::shortcuts::PREVIEW + 1, "ScreenshotOCR"),
+        (crate::shortcuts::PREVIEW + 2, "PasteboardOCR"),
     ] {
+        let suffix = if index == crate::shortcuts::PREVIEW + 1 {
+            "2"
+        } else {
+            ""
+        };
         if let Some(combo) = d
-            .get(&format!("EZ{action}ShortcutKey_keyHolder"))
+            .get(&format!("EZ{action}ShortcutKey{suffix}_keyHolder"))
             .and_then(json)
             && let Some(key) = shortcut(&combo)
         {

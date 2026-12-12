@@ -10,7 +10,7 @@
 | 本地词典 | MDX 词形与重定向、MDD 图片、音频、锚点和内部链接，部分 HTML 与样式。macOS 可选具名系统词典，测试缺失词典不会错误回退 | 不执行词典 JavaScript。复杂样式、商业词库及全部音频格式仍需逐个核对 |
 | 在线翻译 | Google、有道网页翻译与词典实测通过。[服务目录](services/src/catalog.rs) 支持额外 API 和命令行模型，CLI 消息及提示词有独立对照 | DeepL 网页返回 HTTP 429。需凭据的服务、已登录 CLI 和全部错误路径未逐一实测 |
 | 本地翻译 | 本地 Ollama 真实文本模型完成桌面查询和 HTTP 流式响应。卡片标出实际模型或词典 | 本机没有安装原版翻译快捷指令。尚未在 Rust 直接调用 Translation.framework 或验证离线语言包 |
-| 截图与 OCR | macOS Vision 实测英文、中文竖排。布局与清理对照通过。支持图片、剪贴板、截图、静默复制、二维码、列与行合并。Linux 用 Tesseract，Windows 用 WinRT 或 Tesseract | 有道匿名 OCR 返回 401。智云图片服务和视觉模型需有效凭据或模型。原版独立 OCR 预览交互未完整复现 |
+| 截图与 OCR | macOS Vision 实测英文、中文竖排。布局与清理对照通过。支持三栏本机预览、图片、剪贴板、截图、静默复制、二维码、列与行合并。Linux 用 Tesseract，Windows 用 WinRT 或 Tesseract | 有道匿名 OCR 返回 401。智云图片服务和视觉模型需有效凭据或模型。分隔条拖动、缩放及每段文字选取尚未完全复现 |
 | 划词及替换 | macOS 辅助功能读取测试窗口的两次选区变化。独立测试编辑器中写入选区成功，选区中途改变会取消写入。支持排除应用、托盘、快捷键和链接 | 替换限支持写入的 macOS 选区，不模拟粘贴，全局快捷键到真实模型再写回的完整路径待验。其他应用和 Wayland 合成器须在目标环境验收 |
 | 数据与集成 | 独立配置目录。隔离的二进制 plist 偏好和收藏导入实测通过。支持 CSV、JSONL、Anki 模板与预览。临时 Anki 客户端实测字段读取、制卡与重复拒绝 | 未触碰现用资料库。旧配置按允许清单导入。不可从 plist 迁入密钥和服务地址 |
 | 本地 HTTP | 原版 Vapor 十条请求回放通过。具名 Apple 词典和 Ollama SSE 另有实测，支持句子分析等模式 | 全路由、失败分支、生产负载及全部上游待验 |
@@ -64,7 +64,7 @@
 | `Service/Apple/AppleLanguageDetector/` | caution | 英文和法文样本已验 |
 | `Service/Apple/AppleOCREngine/` | keep | 清理、布局规则、竖排样例已验，完整预览待验 |
 | `Service/Apple/AppleOCREngine/Model/` | caution | 待验 |
-| `Service/Apple/AppleOCREngine/View/` | keep | 待验 |
+| `Service/Apple/AppleOCREngine/View/` | keep | 三栏预览、色块与联动高亮已实现，细节待验 |
 | `Service/Apple/AppleOCREngine/ViewModel/` | ready | 待验 |
 | `Service/Apple/AppleSpeechService/` | ready | 待验 |
 | `Service/Apple/AppleTranslation/` | keep | 待验 |

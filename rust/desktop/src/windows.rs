@@ -127,6 +127,28 @@ impl App {
     // keyboard shortcut has activated another editor.
     pub fn route(&mut self, message: Message) -> Task<Message> {
         let (id, msg) = match message {
+            Message::Preview(action) => return self.preview.action(action),
+            Message::CloseWindow(id) if self.preview.id == Some(id) => return self.preview.close(),
+            Message::In(id, msg) if self.preview.id == Some(id) => {
+                return match *msg {
+                    Message::Escape | Message::HidePane => self.preview.close(),
+                    Message::CopyInput | Message::CopyFirst => {
+                        self.preview.action(preview::Action::Copy)
+                    }
+                    Message::Dropped(path) => self.preview.action(preview::Action::File(path)),
+                    Message::Pin => self.preview.action(preview::Action::Pin),
+                    Message::Number(n) => self.preview.action(preview::Action::Highlight(n)),
+                    Message::Preview(action) => self.preview.action(action),
+                    _ => Task::none(),
+                };
+            }
+            Message::In(_, msg) if matches!(*msg, Message::Preview(_)) => {
+                self.current.actions_open = false;
+                for pane in &mut self.others {
+                    pane.actions_open = false;
+                }
+                return self.route(*msg);
+            }
             Message::In(id, msg) => (id, *msg),
             Message::Focus(id, focused) => {
                 if focused {
@@ -205,6 +227,7 @@ impl App {
         };
         if self.settings_id == Some(id) {
             return match msg {
+                Message::Dropped(path) => self.update(Message::Dropped(path)),
                 Message::Number(n) => Self::TABS.get(n).map_or_else(Task::none, |section| {
                     self.update(Message::Section(*section))
                 }),

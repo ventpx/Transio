@@ -3,17 +3,21 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use iced::Subscription;
 use std::sync::{Arc, OnceLock, RwLock};
 
-pub const COUNT: usize = if cfg!(target_os = "macos") { 11 } else { 9 };
+pub const PREVIEW: usize = if cfg!(target_os = "macos") { 11 } else { 9 };
+pub const COUNT: usize = PREVIEW + 3;
 
 pub fn read_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; COUNT], D::Error> {
     use serde::Deserialize;
     let keys = Vec::<String>::deserialize(d)?;
-    if !matches!(keys.len(), 9 | 11) {
+    if !matches!(keys.len(), 9 | 11 | 12 | 14) {
         return Err(serde::de::Error::custom("Invalid global shortcuts"));
     }
     let mut result = defaults();
-    for (slot, key) in result.iter_mut().zip(keys) {
-        *slot = key;
+    let base = if matches!(keys.len(), 11 | 14) { 11 } else { 9 };
+    let common = base.min(PREVIEW);
+    result[..common].clone_from_slice(&keys[..common]);
+    if keys.len() > base {
+        result[PREVIEW..].clone_from_slice(&keys[base..]);
     }
     Ok(result)
 }
@@ -33,6 +37,9 @@ pub fn defaults() -> [String; COUNT] {
         "",
         #[cfg(target_os = "macos")]
         "",
+        "",
+        "",
+        "",
     ]
     .map(String::from)
 }
@@ -51,6 +58,9 @@ pub const NAMES: [(&str, &str); COUNT] = [
     ("Translate and replace", "翻译并替换"),
     #[cfg(target_os = "macos")]
     ("Polish and replace", "润色并替换"),
+    ("Open OCR preview", "显示 OCR 预览"),
+    ("Preview screenshot", "截图 OCR 预览"),
+    ("Preview clipboard image", "剪贴板 OCR 预览"),
 ];
 
 fn message(index: usize) -> Message {
@@ -65,6 +75,9 @@ fn message(index: usize) -> Message {
         7 => Message::CaptureOnly,
         #[cfg(target_os = "macos")]
         9 | 10 => Message::Replace(index == 10),
+        PREVIEW => Message::Preview(crate::preview::Action::Open),
+        i if i == PREVIEW + 1 => Message::Preview(crate::preview::Action::Capture),
+        i if i == PREVIEW + 2 => Message::Preview(crate::preview::Action::Clipboard),
         _ => Message::ToggleSelection,
     }
 }
@@ -243,6 +256,7 @@ pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) ->
         return None;
     };
     let action = match (name.to_ascii_lowercase().as_str(), mods.shift()) {
+        ("o", true) => Message::Preview(crate::preview::Action::Open),
         ("k", true) => Message::Clear,
         ("k", false) => Message::ClearInput,
         ("c", true) => Message::CopyInput,
