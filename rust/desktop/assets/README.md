@@ -1,6 +1,8 @@
 # Transio app icon
 
-The 1024 px master is `Transio.png`. To export each transparent PNG for packaging, use `sips -z SIZE SIZE Transio.png --out Transio-SIZE.png`. The app, tray and Windows executable embed these sizes. The packaging script also generates the macOS ICNS and Windows ICO.
+The 1024 px master is `Transio.png`. To export each transparent PNG for packaging, use `sips -z SIZE SIZE Transio.png --out Transio-SIZE.png`. The app, Windows and Linux trays, and Windows executable embed these sizes. The packaging script also generates the macOS ICNS and Windows ICO.
+
+The macOS menu bar uses a separate monochrome mark. Export the 36 × 36 template with `sips -s format png TransioTemplate.svg --out TransioTemplate.png`. AppKit draws it at 18 points and chooses the color from the menu bar appearance.
 
 The built-in imagegen tool produced the icon in edit mode, with transparency enabled. The two prompts were
 

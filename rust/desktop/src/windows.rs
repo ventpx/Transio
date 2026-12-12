@@ -2,23 +2,88 @@
 //! application integrations are shared. Only the UI thread dispatches these events.
 use super::*;
 
+/// The decorated windows all use the same full-size content style. The
+/// control row and the space below it are independent layout dimensions.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TitleBar {
+    pub leading: f32,
+    pub row_height: f32,
+}
+
+impl Default for TitleBar {
+    fn default() -> Self {
+        Self {
+            leading: if cfg!(target_os = "macos") { 77. } else { 8. },
+            row_height: if cfg!(target_os = "macos") { 32. } else { 36. },
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl TitleBar {
+    fn measure_view(view: &objc2_app_kit::NSView) -> Option<Self> {
+        use objc2_app_kit::NSWindowButton;
+        let zoom = view
+            .window()?
+            .standardWindowButton(NSWindowButton::ZoomButton)?;
+        let frame = zoom.convertRect_toView(zoom.bounds(), Some(view));
+        let mid_y = frame.origin.y + frame.size.height / 2.;
+        let center = if view.isFlipped() {
+            mid_y
+        } else {
+            view.bounds().size.height - mid_y
+        };
+        let right = frame.origin.x + frame.size.width;
+        Self::from_button(center, right)
+    }
+
+    fn from_button(center: f64, right: f64) -> Option<Self> {
+        // An initially hidden window may not have laid out its controls yet.
+        if !(10.0..=19.0).contains(&center) || !(45.0..=100.0).contains(&right) {
+            return None;
+        }
+        Some(Self {
+            leading: right.ceil() as f32 + 8.,
+            row_height: (2. * center).round() as f32,
+        })
+    }
+
+    pub fn measure(id: window::Id) -> Task<Message> {
+        window::run(id, |window| {
+            use iced::window::raw_window_handle::RawWindowHandle;
+            let RawWindowHandle::AppKit(raw) = window.window_handle().ok()?.as_raw() else {
+                return None;
+            };
+            // SAFETY: iced supplies the live content view on the AppKit thread
+            // for this callback. Only point measurements escape the callback.
+            let view = unsafe { raw.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+            Self::measure_view(view)
+        })
+        .then(|metrics| metrics.map_or_else(Task::none, |bar| Task::done(Message::TitleBar(bar))))
+    }
+}
+
 pub(super) struct Pane {
     pub id: window::Id,
     pub kind: WindowKind,
     pub pinned: bool,
     pub editor: text_editor::Content,
+    pub composing: bool,
     pub cards: Vec<Card>,
     pub detecting: Option<(u64, task::Handle)>,
     pub request: Option<Query>,
     pub source: String,
     pub target: String,
     pub actions_open: bool,
+    pub action_index: Option<usize>,
     pub layout_version: u64,
     pub editor_version: u64,
     pub growth: transio_platform::GrowthStage,
     pub query_size: iced::Size,
     pub notice: Option<String>,
     pub auto_copy: bool,
+    pub empty_clipboard: bool,
+    pub copied: Option<(std::time::Instant, Option<usize>)>,
     pub mode: Mode,
     pub show_input: bool,
     pub show_languages: bool,
@@ -31,18 +96,22 @@ impl Pane {
             kind,
             pinned: OptionKey::Pinned.enabled(p),
             editor: text_editor::Content::new(),
+            composing: false,
             cards: vec![],
             detecting: None,
             request: None,
             source: p.source.clone(),
             target: p.target.clone(),
             actions_open: false,
+            action_index: None,
             layout_version: 0,
             editor_version: 0,
             growth: Default::default(),
             query_size: size,
             notice: None,
             auto_copy: false,
+            empty_clipboard: false,
+            copied: None,
             mode: Mode::Standard,
             show_input: match kind {
                 WindowKind::Main => true,
@@ -98,16 +167,6 @@ impl Section {
         };
         app.label(en, zh)
     }
-    pub fn size(self) -> iced::Size {
-        let height = match self {
-            Self::Disabled => 500.,
-            Self::Privacy => 340.,
-            Self::About => 300.,
-            Self::Records => 640.,
-            _ => 720.,
-        };
-        iced::Size::new(960., height + 88.)
-    }
 }
 
 impl App {
@@ -132,10 +191,21 @@ impl App {
             .find(|w| w.id == id)
     }
 
+    pub fn pane_mut(&mut self, id: window::Id) -> Option<&mut Pane> {
+        std::iter::once(&mut self.current)
+            .chain(self.others.iter_mut())
+            .find(|p| p.id == id)
+    }
+
     // Route replies back to their originating window, even when a later
     // keyboard shortcut has activated another editor.
     pub fn route(&mut self, message: Message) -> Task<Message> {
         let (id, msg) = match message {
+            #[cfg(target_os = "macos")]
+            Message::TitleBar(bar) => {
+                self.title_bar = bar;
+                return Task::none();
+            }
             Message::Preview(action) => return self.preview.action(action),
             Message::CloseWindow(id) if self.preview.id == Some(id) => return self.preview.close(),
             Message::In(id, msg) if self.preview.id == Some(id) => {
@@ -160,8 +230,35 @@ impl App {
                 }
                 return self.route(*msg);
             }
-            Message::In(id, msg) => (id, *msg),
+            Message::In(id, msg) => {
+                if let Message::MenuKey(key) = *msg {
+                    return view::actions::navigate(self, id, key);
+                }
+                // Actions routed before update (e.g. opening another window) also dismiss the menu.
+                if matches!(
+                    *msg,
+                    Message::Window(..)
+                        | Message::Clipboard
+                        | Message::Favorites
+                        | Message::Selection
+                        | Message::Number(_)
+                ) && let Some(pane) = self.pane_mut(id)
+                {
+                    pane.actions_open = false;
+                }
+                (id, *msg)
+            }
+            Message::Composing(id, active) => {
+                if let Some(pane) = self.pane_mut(id) {
+                    pane.composing = active;
+                }
+                return Task::none();
+            }
             Message::Focus(id, focused) => {
+                if !focused && let Some(pane) = self.pane_mut(id) {
+                    pane.composing = false;
+                    pane.actions_open = false;
+                }
                 if focused {
                     self.focused = Some(id)
                 } else if self.focused == Some(id) {
@@ -226,6 +323,7 @@ impl App {
             }
             Message::Favorites => {
                 self.history_tab = false;
+                self.record_search.clear();
                 let open = self.update(Message::OpenPreferences);
                 return open.chain(self.update(Message::Section(Section::Records)));
             }
@@ -239,6 +337,16 @@ impl App {
         if self.settings_id == Some(id) {
             return match msg {
                 Message::Dropped(path) => self.update(Message::Dropped(path)),
+                Message::Traverse(true) => operation::focus_previous(),
+                Message::Traverse(false) => operation::focus_next(),
+                Message::Find if self.section == Section::Services => {
+                    operation::focus("service-search")
+                }
+                Message::Find if self.section == Section::Records => operation::snap_to(
+                    "prefs-scroll",
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
+                .chain(operation::focus("record-search")),
                 Message::Number(n) => Self::TABS.get(n).map_or_else(Task::none, |section| {
                     self.update(Message::Section(*section))
                 }),
@@ -428,4 +536,19 @@ fn selected_input(text: &str, p: &Preferences) -> String {
         })
         .collect::<Vec<_>>()
         .join(join)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::TitleBar;
+
+    #[test]
+    fn title_controls_share_native_axis_and_clear_zoom_button() {
+        for (center, right) in [(16., 69.), (14., 66.5), (11., 61.)] {
+            let bar = TitleBar::from_button(center, right).unwrap();
+            assert_eq!(f64::from(bar.row_height) / 2., center);
+            assert!(f64::from(bar.leading) >= right + 8.);
+        }
+        assert!(TitleBar::from_button(0., 0.).is_none());
+    }
 }

@@ -73,14 +73,14 @@ fn main() -> iced::Result {
         })
         .theme(|app: &App, _| {
             if app.is_dark() {
-                theme::Theme(iced::Theme::Dark)
+                theme::Theme::new(iced::Theme::Dark)
             } else {
-                theme::Theme(iced::Theme::Light)
+                theme::Theme::new(iced::Theme::Light)
             }
         })
         .style(|_: &App, theme: &theme::Theme| iced::theme::Style {
-            background_color: theme::original_color(theme, 0xffffff, 0x232325),
-            text_color: theme::original_color(theme, 0x262626, 0xe0e0e0),
+            background_color: theme::canvas(theme),
+            text_color: theme::ink(theme),
         })
         .subscription(App::subscription)
         .run()
@@ -200,6 +200,7 @@ struct Query {
 }
 
 struct App {
+    title_bar: windows::TitleBar,
     main_window: window::Id,
     focused: Option<window::Id>,
     current: Pane,
@@ -348,7 +349,11 @@ enum Message {
     PrivacyPanel(bool),
 
     Focus(window::Id, bool),
+    #[cfg(target_os = "macos")]
+    TitleBar(windows::TitleBar),
+    Composing(window::Id, bool),
     Actions,
+    MenuKey(keyboard::key::Named),
     Link(transio_platform::QuickLink),
     SelectionIcon(bool),
     Dropped(PathBuf),
@@ -429,7 +434,13 @@ enum Message {
     DictionaryPicked(Option<window::Id>, Option<PathBuf>),
     DictionaryChecked(Option<window::Id>, WindowKind, Result<PathBuf, String>),
     RemoveDictionary(PathBuf),
-    Copy(String),
+    CopyResult(usize),
+    DismissCopy(std::time::Instant),
+    Paste,
+    PasteReady(u64, Option<String>),
+    ManageServices,
+    Find,
+    Traverse(bool),
     Speak(String, String),
     ActionFinished(Result<(), String>),
     PickImage,
@@ -489,6 +500,7 @@ impl App {
         let query_size = settings.size;
         let (main_window, open) = window::open(settings);
         let mut app = Self {
+            title_bar: windows::TitleBar::default(),
             main_window,
             focused: Some(main_window),
             current: Pane {
@@ -499,7 +511,7 @@ impl App {
             settings_id: None,
             record_search: String::new(),
             service_search: String::new(),
-            service_kind: WindowKind::Fixed,
+            service_kind: WindowKind::Main,
             service_detail: None,
             blocked_input: String::new(),
             pending_import: None,
@@ -562,6 +574,8 @@ impl App {
             app,
             open.discard().chain(Task::batch([
                 operation::focus("query"),
+                #[cfg(target_os = "macos")]
+                windows::TitleBar::measure(main_window),
                 initial,
                 if check {
                     Task::done(Message::CheckUpdate)
@@ -647,6 +661,14 @@ impl App {
             self.tray.events(),
             window::close_requests().map(Message::CloseWindow),
             iced::event::listen_with(|event, status, id| {
+                // The editor stays empty until the IME commits the marked text.
+                if let iced::Event::InputMethod(input) = event {
+                    use iced::advanced::input_method::Event::Preedit;
+                    return Some(Message::Composing(
+                        id,
+                        matches!(input, Preedit(s, _) if !s.is_empty()),
+                    ));
+                }
                 let iced::Event::Keyboard(event) = event else {
                     return None;
                 };
@@ -656,7 +678,16 @@ impl App {
                 let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
                     return None;
                 };
-                let msg = if key == keyboard::Key::Named(keyboard::key::Named::Escape) {
+                let msg = if let keyboard::Key::Named(
+                    k @ (keyboard::key::Named::ArrowUp
+                    | keyboard::key::Named::ArrowDown
+                    | keyboard::key::Named::Enter),
+                ) = key
+                {
+                    Message::MenuKey(k)
+                } else if key == keyboard::Key::Named(keyboard::key::Named::Tab) {
+                    Message::Traverse(modifiers.shift())
+                } else if key == keyboard::Key::Named(keyboard::key::Named::Escape) {
                     Message::Escape
                 } else {
                     shortcuts::local(key.as_ref(), modifiers)?
@@ -868,14 +899,26 @@ impl App {
         self.listener.configure(Some((port, config)));
     }
 
+    fn copy_text(&mut self, value: String, result: Option<usize>) -> Task<Message> {
+        if value.is_empty() {
+            return Task::none();
+        }
+        let stamp = std::time::Instant::now();
+        self.current.copied = Some((stamp, result));
+        iced::clipboard::write(value).chain(Task::perform(
+            tokio::time::sleep(std::time::Duration::from_millis(1400)),
+            move |_| Message::DismissCopy(stamp),
+        ))
+    }
+
     fn copy_ready(&mut self) -> Task<Message> {
         if self.current.auto_copy {
-            for card in &self.current.cards {
+            for (i, card) in self.current.cards.iter().enumerate() {
                 match &card.outcome {
                     Outcome::Pending => break,
                     Outcome::Text(value) if !value.is_empty() => {
                         self.current.auto_copy = false;
-                        return iced::clipboard::write(value.clone());
+                        return self.copy_text(value.clone(), Some(i));
                     }
                     _ => (),
                 }
@@ -886,6 +929,8 @@ impl App {
 
     fn cancel_queries(&mut self) {
         self.current.stop_detection();
+        self.current.copied = None;
+        self.current.empty_clipboard = false;
         self.current.auto_copy = false;
         self.generation = self.generation.wrapping_add(1);
         for card in &mut self.current.cards {
@@ -992,6 +1037,10 @@ impl App {
             Task::none()
         };
         Task::batch([
+            operation::snap_to(
+                format!("results-{:?}", self.current.id),
+                iced::widget::scrollable::RelativeOffset::START,
+            ),
             speak,
             Task::batch((0..self.current.cards.len()).map(|i| self.lookup(i))),
         ])
@@ -1121,6 +1170,7 @@ impl App {
                     | Message::Layout(..)
                     | Message::ContentHeight(..)
                     | Message::Theme(_)
+                    | Message::DismissCopy(_)
                     | Message::Delta(..)
                     | Message::Complete(..)
             )
@@ -1131,7 +1181,10 @@ impl App {
             }
         }
         match message {
-            Message::Actions => self.current.actions_open = !self.current.actions_open,
+            Message::Actions => {
+                self.current.actions_open = !self.current.actions_open;
+                self.current.action_index = None;
+            }
             Message::Link(link) => {
                 let query = self.current.editor.text();
                 return Task::perform(
@@ -1192,7 +1245,12 @@ impl App {
                 return clear.chain(self.present(None));
             }
             Message::Present(value) => return self.present(value),
-            Message::ToggleInput => self.current.show_input = !self.current.show_input,
+            Message::ToggleInput => {
+                self.current.show_input = !self.current.show_input;
+                if self.current.show_input {
+                    return self.update(Message::FocusInput);
+                }
+            }
             Message::ToggleLanguages => self.current.show_languages = !self.current.show_languages,
             Message::SetMode(mode) => {
                 self.current.mode = mode;
@@ -1206,6 +1264,8 @@ impl App {
                 );
                 self.current.editor.perform(action);
                 if edited {
+                    self.current.copied = None;
+                    self.current.empty_clipboard = false;
                     self.current.stop_detection();
                     self.current.editor_version += 1;
                     if (paste && OptionKey::QueryPaste.enabled(&self.preferences))
@@ -1228,15 +1288,43 @@ impl App {
             }
             Message::FocusInput => {
                 self.current.show_input = true;
-                return operation::focus(self.current.input_id());
+                return operation::snap_to(
+                    format!("results-{:?}", self.current.id),
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
+                .chain(operation::focus(self.current.input_id()));
             }
             Message::ClearInput => {
+                self.current.copied = None;
+                self.current.empty_clipboard = false;
                 self.current.stop_detection();
                 self.current.editor = text_editor::Content::new();
                 self.current.editor_version += 1;
-                return operation::focus(self.current.input_id());
+                return self.update(Message::FocusInput);
             }
-            Message::CopyInput => return iced::clipboard::write(self.current.editor.text()),
+            Message::CopyInput => return self.copy_text(self.current.editor.text(), None),
+            Message::Paste => {
+                let version = self.current.editor_version;
+                return iced::clipboard::read()
+                    .map(move |value| Message::PasteReady(version, value));
+            }
+            Message::PasteReady(version, value) if version == self.current.editor_version => {
+                if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+                    return self
+                        .update(Message::FocusInput)
+                        .chain(self.update(Message::Edit(text_editor::Action::Edit(
+                            text_editor::Edit::Paste(value.into()),
+                        ))));
+                }
+                self.current.empty_clipboard = true;
+            }
+            Message::ManageServices => {
+                self.service_kind = self.current.kind;
+                self.service_search.clear();
+                self.service_detail = None;
+                self.section = Section::Services;
+                return self.open_preferences();
+            }
             Message::SpeakInput => {
                 return self.update(Message::Speak(
                     self.current.editor.text(),
@@ -1263,14 +1351,23 @@ impl App {
                 self.current.notice = self.preferences.save().err();
             }
             Message::CopyFirst => {
-                if let Some(text) = self.current.cards.iter().find_map(|c| {
-                    if let Outcome::Text(s) = &c.outcome {
-                        Some(s.clone())
-                    } else {
-                        None
-                    }
-                }) {
-                    return iced::clipboard::write(text);
+                if let Some(i) = self
+                    .current
+                    .cards
+                    .iter()
+                    .position(|c| matches!(c.outcome, Outcome::Text(_)))
+                {
+                    return self.update(Message::CopyResult(i));
+                }
+            }
+            Message::CopyResult(i) => {
+                if let Some(Outcome::Text(value)) = self.current.cards.get(i).map(|c| &c.outcome) {
+                    return self.copy_text(value.clone(), Some(i));
+                }
+            }
+            Message::DismissCopy(stamp) => {
+                if self.current.copied.is_some_and(|(time, _)| time == stamp) {
+                    self.current.copied = None;
                 }
             }
             Message::DictionaryAnchor(id) => return dictionaries::jump(id),
@@ -1321,8 +1418,13 @@ impl App {
             }
             Message::Swap => {
                 let previous = if self.current.source == "auto" {
-                    transio_services::detect_language(&self.current.editor.text())
-                        .map(str::to_owned)
+                    let value = self.current.editor.text();
+                    self.current
+                        .request
+                        .as_ref()
+                        .filter(|q| q.text == value.trim() && q.source != "auto")
+                        .map(|q| q.source.clone())
+                        .or_else(|| transio_services::detect_language(&value).map(str::to_owned))
                 } else {
                     Some(self.current.source.clone())
                 };
@@ -1668,16 +1770,21 @@ impl App {
                     })
                     .err()
             }
-            Message::HistoryTab(history) => self.history_tab = history,
+            Message::HistoryTab(history) => {
+                self.history_tab = history;
+                self.record_search.clear();
+                return operation::snap_to(
+                    "prefs-scroll",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
+            }
             Message::Section(s) => {
                 self.section = s;
                 self.current.notice = None;
-                if let Some(id) = self.settings_id {
-                    return window::resize(id, s.size()).chain(operation::snap_to(
-                        "prefs-scroll",
-                        iced::widget::scrollable::RelativeOffset::START,
-                    ));
-                }
+                return operation::snap_to(
+                    "prefs-scroll",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
             }
             Message::ChooseNotebook => {
                 return Task::perform(
@@ -1755,7 +1862,6 @@ impl App {
                     move |path| Message::DictionaryPicked(session, path),
                 );
             }
-            Message::Copy(value) => return iced::clipboard::write(value),
             Message::Speak(value, lang) => {
                 #[cfg(target_os = "macos")]
                 let voice = self.preferences.voice.clone();
@@ -1795,9 +1901,7 @@ impl App {
             {
                 let cap = (screen * f32::from(self.preferences.max_height.clamp(30, 100)) / 100.)
                     .max(self.current.minimum());
-                let height = if self.current.cards.is_empty() && self.current.notice.is_none() {
-                    self.current.minimum().min(cap)
-                } else if !self.current.pinned
+                let height = if !self.current.pinned
                     && self
                         .current
                         .cards

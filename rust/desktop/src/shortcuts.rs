@@ -271,10 +271,12 @@ pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) ->
         ("-", _) => Message::FontStep(-1),
         ("a", true) => Message::AnkiFirst,
         ("f", true) => Message::Favorites,
+        ("f", false) => Message::Find,
         ("i", true) => Message::Migrate(true),
         #[cfg(target_os = "macos")]
         ("d", true) => Message::Link(QuickLink::Dictionary),
         (",", _) => Message::OpenPreferences,
+        ("/", false) => Message::Actions,
         (n, _) if matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => {
             Message::Number(usize::from(n.as_bytes()[0] - b'1'))
         }

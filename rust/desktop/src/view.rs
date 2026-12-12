@@ -1,3 +1,8 @@
+mod components;
+mod icons;
+use components::*;
+use icons::*;
+pub(crate) mod actions;
 mod preview;
 use super::{
     App, Card, Message, Mode, OptionKey as O, Outcome, Pane, Section, Service, WindowKind,
@@ -12,7 +17,7 @@ use iced::{Alignment, Border, Color, Element, Fill, keyboard};
 use std::sync::LazyLock;
 use transio_services::PROFILES;
 
-pub(super) const TITLE_HEIGHT: f32 = 29.;
+pub(super) const TITLE_HEIGHT: f32 = 38.;
 
 type Ui<'a> = Element<'a, Message, Theme>;
 
@@ -21,103 +26,8 @@ fn scrollable<'a>(content: impl Into<Ui<'a>>) -> iced::widget::Scrollable<'a, Me
     iced::widget::scrollable(content).direction(Direction::Vertical(Scrollbar::hidden()))
 }
 
-macro_rules! asset {
-    ($name:ident, $path:literal) => {
-        static $name: LazyLock<image::Handle> = LazyLock::new(|| {
-            image::Handle::from_bytes(
-                include_bytes!(concat!("../assets/controls/", $path)).as_slice(),
-            )
-        });
-    };
-}
-asset!(GOOGLE, "google.png");
-asset!(YOUDAO, "youdao.png");
-asset!(OLLAMA, "ollama.png");
-asset!(OPENAI, "openai.png");
-asset!(DEEPL, "deepl.png");
-asset!(MDICT, "mdict.png");
+use theme::card as panel;
 
-asset!(ICON_ANTIGRAVITYCLI, "icon-antigravitycli.png");
-asset!(ICON_APPLE, "icon-apple.png");
-asset!(ICON_APPLEDICTIONARY, "icon-appledictionary.png");
-asset!(ICON_BAIDU, "icon-baidu.png");
-asset!(ICON_CAIYUN, "icon-caiyun.png");
-asset!(ICON_CLAUDE, "icon-claude.png");
-asset!(ICON_CLAUDECODE, "icon-claudecode.png");
-asset!(ICON_CODEXCLI, "icon-codexcli.png");
-asset!(ICON_CUSTOMOPENAI, "icon-customopenai.png");
-asset!(ICON_DEEPSEEK, "icon-deepseek.png");
-asset!(ICON_DOUBAO, "icon-doubao.png");
-asset!(ICON_GEMINI, "icon-gemini.png");
-asset!(ICON_GITHUBCOPILOT, "icon-githubcopilot.png");
-asset!(ICON_GROQ, "icon-groq.png");
-asset!(ICON_MINIMAX, "icon-minimax.png");
-asset!(ICON_NIUTRANS, "icon-niutrans.png");
-asset!(ICON_QIANFAN, "icon-qianfan.png");
-asset!(ICON_TOKENHUB, "icon-tokenhub.png");
-asset!(ICON_VOLCANO, "icon-volcano.png");
-asset!(ICON_ZHIPU, "icon-zhipu.png");
-
-fn profile_icon(name: &str) -> &'static LazyLock<image::Handle> {
-    match name {
-        "AntigravityCLI" => &ICON_ANTIGRAVITYCLI,
-        "Apple" => &ICON_APPLE,
-        "AppleDictionary" => &ICON_APPLEDICTIONARY,
-        "Baidu" => &ICON_BAIDU,
-        "Caiyun" => &ICON_CAIYUN,
-        "Claude" => &ICON_CLAUDE,
-        "ClaudeCode" => &ICON_CLAUDECODE,
-        "CodexCLI" => &ICON_CODEXCLI,
-        "CustomOpenAI" => &ICON_CUSTOMOPENAI,
-        "DeepSeek" => &ICON_DEEPSEEK,
-        "Doubao" => &ICON_DOUBAO,
-        "Gemini" => &ICON_GEMINI,
-        "GitHubCopilot" => &ICON_GITHUBCOPILOT,
-        "Groq" => &ICON_GROQ,
-        "MiniMax" => &ICON_MINIMAX,
-        "NiuTrans" => &ICON_NIUTRANS,
-        "Qianfan" => &ICON_QIANFAN,
-        "TokenHub" => &ICON_TOKENHUB,
-        "Volcano" => &ICON_VOLCANO,
-        "Zhipu" => &ICON_ZHIPU,
-        _ => &OPENAI,
-    }
-}
-
-asset!(AUDIO, "audio.png");
-asset!(AUDIO_DARK, "audio-dark.png");
-asset!(COPY, "copy.png");
-asset!(COPY_DARK, "copy-dark.png");
-asset!(CLEAR, "clear.png");
-asset!(SWAP, "swap.png");
-asset!(SWAP_DARK, "swap-dark.png");
-asset!(PIN, "pin.png");
-asset!(PINNED, "pinned.png");
-asset!(SETTINGS, "settings.png");
-asset!(EUDIC, "eudic.png");
-asset!(BROWSER, "browser.png");
-asset!(LOOKUP, "lookup.png");
-
-// The original NSColor+MyColors palette defines distinct tones for a card and its header.
-fn surface(theme: &Theme, light: u32, dark: u32) -> container::Style {
-    container::Style {
-        background: Some(original_color(theme, light, dark).into()),
-        border: Border {
-            radius: theme::CARD.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-fn panel(theme: &Theme) -> container::Style {
-    surface(theme, 0xf4f4f4, 0x303132)
-}
-fn header(theme: &Theme) -> container::Style {
-    container::Style {
-        border: Border::default().rounded(10),
-        ..surface(theme, 0xf1f1f1, 0x2c2d2e)
-    }
-}
 fn language_menu(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let mut style = pick_list::default(theme, status);
     style.border = Border::default().rounded(theme::CONTROL);
@@ -129,55 +39,90 @@ fn language_menu(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     style
 }
 
+// Only localized language names and their automatic variants reach this
+// cache. No query text is stored or shaped again during a window resize.
+fn language_width(value: &str, size: u8) -> f32 {
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local! {
+        static WIDTHS: RefCell<HashMap<(String, u8), f32>> = RefCell::default();
+    }
+    WIDTHS.with_borrow_mut(|cache| {
+        *cache.entry((value.to_owned(), size)).or_insert_with(|| {
+            use iced::advanced::text::{self, Paragraph};
+            <iced::Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+                content: value,
+                bounds: iced::Size::INFINITE,
+                size: iced::Pixels(f32::from(size)),
+                font: STRONG,
+                line_height: text::LineHeight::default(),
+                align_x: text::Alignment::Default,
+                align_y: iced::alignment::Vertical::Center,
+                shaping: text::Shaping::Advanced,
+                wrapping: text::Wrapping::None,
+            })
+            .min_width()
+            .ceil()
+        })
+    })
+}
+
+fn fit_language<'a>(name: &'a str, automatic: Option<&'a str>, available: f32) -> (&'a str, u8) {
+    if let Some(label) = automatic.filter(|s| language_width(s, 13) <= available) {
+        return (label, 13);
+    }
+    let size = [13, 12]
+        .into_iter()
+        .find(|&size| language_width(name, size) <= available)
+        .unwrap_or(11);
+    (name, size)
+}
+
 fn language_picker<'a>(
+    app: &'a App,
     choices: &'a [crate::Language],
     selected: Option<crate::Language>,
+    resolved: Option<&'a str>,
+    auto_label: &'static str,
     change: impl Fn(crate::Language) -> Message + 'a,
 ) -> Ui<'a> {
-    // Fit five whole rows above the language bar without overlapping macOS title buttons.
-    const FONT_SIZE: f32 = 12.;
-    const PAD: f32 = 3.;
-    let line = text::LineHeight::default().to_absolute(iced::Pixels(FONT_SIZE));
     let control = pick_list(choices, selected, change)
         .handle(pick_list::Handle::None)
         .width(Fill)
-        .text_size(FONT_SIZE)
-        .padding([PAD, 5.])
-        .menu_height(5. * (line.0 + PAD * 2.))
+        .text_size(13)
+        .padding([7, 4])
+        .menu_height(183)
         .style(|theme, status| pick_list::Style {
             text_color: Color::TRANSPARENT,
             ..language_menu(theme, status)
         });
-    let name = selected.map(|value| value.to_string()).unwrap_or_default();
-    let size = if name.chars().count() > 17 { 11 } else { 13 };
-    let label = row![text("▾").size(14), text(name).size(size)]
-        .spacing(5)
+    let name = resolved.unwrap_or_else(|| selected.map_or("", |v| v.name));
+    let automatic = resolved.map(|value| format!("{value} · {auto_label}"));
+    let label = iced::widget::responsive(move |bounds| {
+        const GAP: f32 = 5.;
+        // Keep the chevron visible. Drop only the redundant auto suffix
+        // before reducing type or allowing a second line for a long name.
+        let available = (bounds.width - CHEVRON_SIZE - GAP - 2.).max(1.);
+        let (display, size) = fit_language(name, automatic.as_deref(), available);
+        let line_height = if size == 11 { 14. } else { 18. };
+        let label = row![
+            container(
+                text(display.to_owned())
+                    .font(STRONG)
+                    .size(f32::from(size))
+                    .line_height(text::LineHeight::Absolute(iced::Pixels(line_height)))
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .center()
+            )
+            .max_width(available),
+            chevron(app, true)
+        ]
+        .spacing(GAP)
         .align_y(Alignment::Center);
-    iced::widget::stack![control, container(label).center(Fill)].into()
+        container(label).center(Fill).into()
+    });
+    iced::widget::stack![control, label].into()
 }
 
-fn tool<'a>(asset: &image::Handle, label: &'a str, message: Option<Message>) -> Ui<'a> {
-    tooltip(
-        button(image(asset.clone()).width(15).height(15))
-            .on_press_maybe(message)
-            .padding([3, 4])
-            .style(theme::quiet),
-        container(text(label).size(12)).padding(5).style(panel),
-        tooltip::Position::Bottom,
-    )
-    .into()
-}
-fn glyph<'a>(symbol: &'a str, label: &'a str, message: Option<Message>) -> Ui<'a> {
-    tooltip(
-        button(text(symbol).size(15))
-            .on_press_maybe(message)
-            .padding([1, 5])
-            .style(theme::quiet),
-        container(text(label).size(12)).padding(5).style(panel),
-        tooltip::Position::Bottom,
-    )
-    .into()
-}
 fn service_title<'a>(app: &App, service: &'a Service) -> &'a str {
     if app.preferences.chinese {
         match service {
@@ -193,14 +138,6 @@ fn service_title<'a>(app: &App, service: &'a Service) -> &'a str {
     } else {
         service.name()
     }
-}
-
-fn subtle<'a>(label: &'a str, message: Option<Message>) -> Ui<'a> {
-    button(text(label).size(12))
-        .on_press_maybe(message)
-        .style(theme::quiet)
-        .padding([4, 6])
-        .into()
 }
 
 fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
@@ -247,70 +184,13 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
     let input = pane.editor.text();
     let typed = !input.trim().is_empty();
-    let editor = text_editor(&pane.editor)
-        .id(pane.input_id())
-        .size(15)
-        .padding([5, 5])
-        .height((73.0 + input.lines().count().saturating_sub(3) as f32 * 19.).min(174.))
-        .placeholder(l(
-            "`Enter` to query, `Shift + Enter` to newline",
-            "输入内容，Enter 查询，Shift + Enter 换行",
-        ))
-        .on_action(Message::Edit)
-        .key_binding(editor_key)
-        .style(|theme: &Theme, status| {
-            let mut s = text_editor::default(theme, status);
-            s.border = Border::default().rounded(theme::CONTROL);
-            s.placeholder = original_color(theme, 0x858585, 0xb2b2b2);
-            s.background = Color::TRANSPARENT.into();
-            s
-        });
-
-    let speak = if app.is_dark() { &*AUDIO_DARK } else { &*AUDIO };
-    let copy = if app.is_dark() { &*COPY_DARK } else { &*COPY };
-    let swap = if app.is_dark() { &*SWAP_DARK } else { &*SWAP };
-    let mut actions = row![
-        tool(
-            speak,
-            l("Speak", "朗读"),
-            typed.then(|| Message::Speak(input.clone(), pane.source.clone()))
-        ),
-        tool(
-            copy,
-            l("Copy", "拷贝文本"),
-            typed.then(|| Message::Copy(input.clone()))
-        )
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
-    if let Some(q) = &pane.request
-        && q.text == input.trim()
-        && pane.source == "auto"
-    {
-        let name = app
-            .languages
+    let current = pane.request.as_ref().filter(|q| q.text == input.trim());
+    let resolve = |code: &str| {
+        app.languages
             .iter()
-            .find(|x| x.code == q.source)
-            .map_or(q.source.as_str(), |x| x.name);
-        actions = actions.push(text(format!("{} {name}", l("Detected", "识别为"))).size(11));
-    }
-    if typed {
-        actions = actions
-            .push(space::horizontal())
-            .push(tool(
-                &LOOKUP,
-                l("Query", "查询"),
-                typed.then_some(Message::Submit),
-            ))
-            .push(tool(
-                &CLEAR,
-                l("Clear", "清空"),
-                typed.then_some(Message::Clear),
-            ));
-    }
-    let box_view = container(column![editor, actions].spacing(2))
-        .padding(6)
-        .style(panel);
+            .find(|v| v.code == code)
+            .map(|v| v.name)
+    };
     let source = app
         .source_languages
         .iter()
@@ -321,91 +201,174 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         .iter()
         .find(|l| l.code == pane.target)
         .copied();
-    let languages = container(
-        row![
-            language_picker(&app.source_languages, source, Message::Source),
-            tool(
-                swap,
-                l("Swap languages", "交换翻译语言"),
-                (typed || pane.source != "auto").then_some(Message::Swap)
-            ),
-            language_picker(&app.target_languages, target, Message::Target)
-        ]
-        .align_y(Alignment::Center),
-    )
-    .padding([7, 5])
-    .style(header);
-    use transio_platform::QuickLink;
-    let tools = row![
-        space().width(if cfg!(target_os = "macos") { 68 } else { 0 }),
-        tool(
-            if pane.pinned { &PINNED } else { &PIN },
-            l("Pin window", "窗口置顶"),
-            Some(Message::Pin)
+    let languages = row![
+        language_picker(
+            app,
+            &app.source_languages,
+            source,
+            current
+                .filter(|_| pane.source == "auto")
+                .and_then(|q| resolve(&q.source)),
+            l("Auto", "自动"),
+            Message::Source
         ),
-        space::horizontal(),
-        O::EudicLink.enabled(&app.preferences).then(|| tool(
-            &EUDIC,
-            l("Open in Eudic", "在欧路词典中打开"),
-            Some(Message::Link(QuickLink::Eudic))
-        )),
-    ];
-    #[cfg(target_os = "macos")]
-    let tools = tools.push(O::AppleLink.enabled(&app.preferences).then(|| {
-        tool(
-            &ICON_APPLEDICTIONARY,
-            l("Open in Dictionary", "在系统词典中打开"),
-            Some(Message::Link(QuickLink::Dictionary)),
+        swap_button(app, typed || pane.source != "auto"),
+        language_picker(
+            app,
+            &app.target_languages,
+            target,
+            current
+                .filter(|_| pane.target == "auto")
+                .and_then(|q| resolve(&q.target)),
+            l("Auto", "自动"),
+            Message::Target
         )
-    }));
-    let tools = tools
-        .push(O::GoogleLink.enabled(&app.preferences).then(|| {
-            tool(
-                &BROWSER,
-                l("Search in browser", "在浏览器中搜索"),
-                Some(Message::Link(QuickLink::Search)),
-            )
-        }))
-        .push((pane.kind != WindowKind::Main).then(|| {
-            glyph(
-                if pane.show_input { "−" } else { "+" },
-                l("Toggle input", "显示或隐藏输入框"),
-                Some(Message::ToggleInput),
-            )
-        }))
-        .push(O::ActionLink.enabled(&app.preferences).then(|| {
-            if pane.actions_open {
-                Ui::from(
-                    button(image(SETTINGS.clone()).width(15).height(15))
-                        .padding([3, 4])
-                        .style(theme::quiet)
-                        .on_press(Message::Actions),
-                )
-            } else {
-                tool(
-                    &SETTINGS,
-                    l("Quick actions", "快捷操作"),
-                    Some(Message::Actions),
-                )
-            }
-        }))
-        .align_y(Alignment::Center)
-        .spacing(5);
-    let mut content = column![].spacing(7).padding([5, 10]);
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    let mut content = column![].spacing(9).padding([5, 12]);
     if pane.show_input {
-        content = content.push(box_view);
-    } else if let Some(q) = &pane.request {
-        content = content.push(
-            row![
-                text(&q.text).size(16).width(Fill),
-                tool(copy, l("Copy", "复制"), Some(Message::Copy(q.text.clone())))
-            ]
-            .align_y(Alignment::Center),
-        );
+        let editor = text_editor(&pane.editor)
+            .id(pane.input_id())
+            .size(16)
+            .padding([9, 8])
+            .height((80.0 + pane.editor.line_count().saturating_sub(3) as f32 * 21.).min(195.))
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .placeholder(if pane.composing {
+                ""
+            } else {
+                l("Type or paste text to translate", "输入或粘贴要翻译的文本")
+            })
+            .on_action(Message::Edit)
+            .key_binding(move |event| {
+                if pane.actions_open
+                    && matches!(
+                        event.key,
+                        keyboard::Key::Named(
+                            keyboard::key::Named::ArrowUp
+                                | keyboard::key::Named::ArrowDown
+                                | keyboard::key::Named::Enter
+                        )
+                    )
+                {
+                    return None;
+                }
+                editor_key(event)
+            })
+            .style(|t: &Theme, status| {
+                let mut s = text_editor::default(t, status);
+                s.border = Border::default().rounded(theme::CONTROL);
+                if matches!(status, text_editor::Status::Focused { .. }) {
+                    s.border = s
+                        .border
+                        .width(if t.high_contrast { 2. } else { 1.5 })
+                        .color(theme::link(t).scale_alpha(if t.high_contrast { 1. } else { 0.72 }));
+                }
+                s.value = theme::ink(t);
+                s.placeholder = theme::muted(t);
+                s.background = theme::paper(t).into();
+                s
+            });
+        let mut actions = row![].spacing(3).align_y(Alignment::Center);
+        if typed {
+            actions = actions
+                .push(speak_button(
+                    app,
+                    input.clone(),
+                    current.map_or_else(|| pane.source.clone(), |q| q.source.clone()),
+                ))
+                .push(copy_button(app, pane, None));
+        } else {
+            actions = actions.push(
+                button(text(l("Paste", "粘贴")).size(13).font(STRONG))
+                    .style(theme::quiet)
+                    .padding([7, 10])
+                    .on_press(Message::Paste),
+            );
+        }
+        actions = actions
+            .push(space::horizontal())
+            .push((!input.is_empty() || !pane.cards.is_empty()).then(|| {
+                symbol(
+                    app,
+                    "trash",
+                    "⌫",
+                    if cfg!(target_os = "macos") {
+                        l("Clear text and results  ⇧⌘K", "清空原文和结果  ⇧⌘K")
+                    } else {
+                        l(
+                            "Clear text and results  Ctrl+Shift+K",
+                            "清空原文和结果  Ctrl+Shift+K",
+                        )
+                    },
+                    Some(Message::Clear),
+                )
+            }))
+            .push(primary_action(l("Query", "查询"), typed.then_some(Message::Submit)).height(26));
+        let mut input_box = column![].spacing(7);
+        if pane.show_languages {
+            input_box = input_box.push(languages);
+        }
+        input_box = input_box.push(editor).push(actions);
+        content = content.push(section_card(input_box).padding(9));
+    } else {
+        if typed {
+            content = content.push(
+                row![
+                    text(input)
+                        .size(16)
+                        .font(STRONG)
+                        .width(Fill)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    copy_button(app, pane, None)
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        if pane.show_languages {
+            content = content.push(section_card(languages).padding(6));
+        }
     }
-    if pane.show_languages {
-        content = content.push(languages);
-    }
+    let tools = row![
+        pin_button(app, pane.pinned, Message::Pin),
+        space::horizontal(),
+        O::GoogleLink
+            .enabled(&app.preferences)
+            .then(|| search_button(app)),
+    ]
+    .push((pane.kind != WindowKind::Main).then(|| {
+        symbol(
+            app,
+            if pane.show_input {
+                "chevron.up"
+            } else {
+                "chevron.down"
+            },
+            if pane.show_input { "−" } else { "+" },
+            if pane.show_input {
+                l("Hide input", "隐藏输入框")
+            } else {
+                l("Show input", "显示输入框")
+            },
+            Some(Message::ToggleInput),
+        )
+    }))
+    .push(O::ActionLink.enabled(&app.preferences).then(|| {
+        symbol(
+            app,
+            "ellipsis.circle",
+            "⋯",
+            if cfg!(target_os = "macos") {
+                l("Quick actions  ⌘/", "快捷操作  ⌘/")
+            } else {
+                l("Quick actions  Ctrl+/", "快捷操作  Ctrl+/")
+            },
+            Some(Message::Actions),
+        )
+    }))
+    .align_y(Alignment::Center)
+    .spacing(2);
     if pane.mode != Mode::Standard {
         content = content.push(row![
             text(pane.mode.label(app)).size(12),
@@ -416,36 +379,72 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
             )
         ]);
     }
-    if let Some(notice) = &pane.notice {
-        content = content.push(text(notice).size(13));
+    if pane.empty_clipboard && pane.show_input {
+        content = content.push(
+            text(l("No text on the clipboard.", "剪贴板中没有可粘贴的文字。"))
+                .size(13)
+                .style(theme::caption),
+        );
     }
-    if pane.cards.is_empty() {
-        for s in App::services_for(&app.preferences, pane.kind) {
-            let name = service_title(app, &s).to_owned();
-            content = content.push(
-                container(
-                    row![
-                        icon(&s),
-                        text(name).size(13),
-                        space::horizontal(),
-                        text("‹").size(16)
-                    ]
-                    .spacing(7)
-                    .align_y(Alignment::Center),
-                )
+    if let Some(notice) = &pane.notice {
+        content = content.push(text(notice).size(13).wrapping(text::Wrapping::WordOrGlyph));
+    }
+    if pane.cards.is_empty() && pane.detecting.is_none() {
+        let services = App::services_for(&app.preferences, pane.kind);
+        let mut summary = row![].spacing(7).align_y(Alignment::Center);
+        for s in services.iter().take(3) {
+            summary = summary.push(icon(s));
+        }
+        let title = match services.len() {
+            0 => l("Add a translation service", "添加翻译服务").to_owned(),
+            1 => service_title(app, &services[0]).to_owned(),
+            n => format!("{n} {}", l("services enabled", "项服务已启用")),
+        };
+        summary = summary
+            .push(text(title).size(13).width(Fill))
+            .push(container(chevron(app, false)).center_y(25));
+        content = content.push(section_card(
+            button(summary)
                 .width(Fill)
-                .padding([5, 8])
-                .style(header),
+                .padding([10, 12])
+                .style(theme::quiet)
+                .on_press(Message::ManageServices),
+        ));
+        if pane.show_input && !typed && !pane.empty_clipboard && pane.notice.is_none() {
+            content = content.push(
+                text(l(
+                    "Enter to query  ·  Shift + Enter for a new line",
+                    "按 Enter 查询，Shift + Enter 换行",
+                ))
+                .size(12)
+                .width(Fill)
+                .center()
+                .style(theme::caption),
             );
         }
     } else {
+        if current.is_none() && !pane.cards.is_empty() {
+            content = content.push(
+                text(l("Previous results", "上次翻译结果"))
+                    .size(12)
+                    .style(theme::caption),
+            );
+        }
         for (i, card) in pane.cards.iter().enumerate() {
             content = content.push(result(app, pane, i, card));
         }
     }
     let page = column![
-        iced::widget::mouse_area(container(tools).center_y(TITLE_HEIGHT).padding([0, 8]))
-            .on_press(Message::Drag),
+        title_strip(
+            app,
+            container(tools).padding(
+                iced::Padding::default()
+                    .left(app.title_bar.leading)
+                    .right(8)
+            ),
+            TITLE_HEIGHT,
+            Message::Drag
+        ),
         // Measure intrinsic content, independent of the scroll viewport's minimum height.
         scrollable(
             container(iced::widget::sensor(content).on_resize(Message::ContentHeight)).width(Fill)
@@ -456,78 +455,13 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     if !pane.actions_open {
         return page.into();
     }
-    let action = |label, msg| {
-        button(text(label).size(13))
-            .width(Fill)
-            .padding([7, 10])
-            .on_press(msg)
-            .style(theme::quiet)
-    };
-    let mut menu_items = column![
-        action(l("Translate selection", "划词翻译"), Message::Selection),
-        action(l("Translate clipboard", "剪贴板翻译"), Message::Clipboard),
-        action(l("Screenshot OCR", "截图 OCR"), Message::Capture),
-        action(l("Open image…", "打开图片…"), Message::PickImage),
-        action(
-            l("OCR Preview", "OCR 预览"),
-            Message::Preview(crate::preview::Action::Open)
-        ),
-        action(l("Clipboard OCR", "剪贴板图片识别"), Message::ClipboardOcr),
-        action(l("Preferences…", "设置…"), Message::OpenPreferences),
-        action(l("Favorites", "收藏"), Message::Favorites)
-    ];
-    for (kind, en, zh) in [
-        (WindowKind::Main, "Main window    ⌘1", "主窗口    ⌘1"),
-        (WindowKind::Mini, "Mini window    ⌘2", "迷你窗口    ⌘2"),
-        (WindowKind::Fixed, "Fixed window    ⌘3", "固定窗口    ⌘3"),
-    ] {
-        if pane.kind != kind {
-            menu_items = menu_items.push(action(
-                l(en, zh),
-                Message::Window(kind, typed.then(|| input.clone())),
-            ))
-        }
-    }
-    if pane.kind != WindowKind::Main {
-        menu_items = menu_items.push(action(
-            l("Show/hide language bar", "显示或隐藏语言栏"),
-            Message::ToggleLanguages,
-        ))
-    }
-    if typed {
-        for mode in [
-            Mode::Dictionary,
-            Mode::Sentence,
-            Mode::Polishing,
-            Mode::Summary,
-            Mode::Explain,
-        ] {
-            menu_items = menu_items.push(action(mode.label(app), Message::SetMode(mode)));
-        }
-        menu_items = menu_items.push(action(
-            l("Copy first result", "复制首条结果"),
-            Message::CopyFirst,
-        ))
-    }
-    menu_items = menu_items.push(action(l("Quit Transio", "退出 Transio"), Message::Quit));
-    let menu = container(scrollable(menu_items))
-        .width(172)
-        .padding(5)
-        .style(|theme| container::Style {
-            shadow: theme::menu_shadow(),
-            border: Border {
-                color: original_color(theme, 0xdadade, 0x646468),
-                width: 1.,
-                radius: theme::CARD.into(),
-            },
-            ..surface(theme, 0xf9f9fa, 0x37373a)
-        });
+    let menu = actions::menu(app, pane);
     iced::widget::stack![
         page,
         iced::widget::mouse_area(space().width(Fill).height(Fill)).on_press(Message::Actions),
         container(iced::widget::opaque(menu))
             .padding(iced::Padding {
-                top: 30.,
+                top: TITLE_HEIGHT,
                 right: 8.,
                 bottom: 6.,
                 left: 8.
@@ -537,52 +471,43 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     .into()
 }
 
-fn icon(service: &Service) -> iced::widget::Image {
-    let handle = match service {
-        Service::Google => &GOOGLE,
-        Service::Ollama => &OLLAMA,
-        Service::OpenAi => &OPENAI,
-        Service::DeepL => &DEEPL,
-        Service::Youdao => &YOUDAO,
-        Service::Dictionary(_) => &MDICT,
-        Service::Named(i) => profile_icon(PROFILES[*i].id),
-        #[cfg(target_os = "macos")]
-        Service::AppleDictionary => profile_icon("AppleDictionary"),
-        #[cfg(target_os = "macos")]
-        Service::AppleTranslation => profile_icon("Apple"),
-    };
-    image((**handle).clone()).width(16).height(16)
-}
-
 fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
-    let arrow = if card.expanded { "⌄" } else { "›" };
     let heading = button(
         row![
             icon(&card.service),
-            text(service_title(app, &card.service)).size(13),
-            text(card.model.as_deref().unwrap_or("")).size(12),
-            space::horizontal(),
-            text(arrow).size(16)
+            text(service_title(app, &card.service))
+                .font(STRONG)
+                .size(14)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            card.model.as_ref().map(|m| text(m)
+                .size(12)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .style(theme::caption)),
+            container(chevron(app, card.expanded)).center_y(21)
         ]
         .spacing(7)
         .align_y(Alignment::Center),
     )
     .on_press(Message::Toggle(i))
-    .padding([4, 5])
+    .padding([6, 8])
     .width(Fill)
     .style(theme::quiet);
-    let mut body = column![container(heading).width(Fill).style(header)].spacing(4);
+    let mut body = column![heading].spacing(3);
     if card.expanded {
         let panel: Ui = match &card.outcome {
             Outcome::Pending => row![
-                text(if card.partial.is_empty() {
-                    l("Looking up…", "查询中…")
-                } else {
-                    &card.partial
-                })
-                .size(14),
-                space::horizontal(),
+                reading_text(
+                    if card.partial.is_empty() {
+                        l("Looking up…", "查询中…")
+                    } else {
+                        &card.partial
+                    },
+                    app.preferences.font_size
+                )
+                .width(Fill),
                 subtle(l("Stop", "停止"), Some(Message::Stop(i)))
             ]
             .align_y(Alignment::Center)
@@ -599,31 +524,32 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
                     }
                 }),
                 row![
-                    tool(
-                        if app.is_dark() { &AUDIO_DARK } else { &AUDIO },
-                        l("Speak", "朗读"),
-                        Some(Message::Speak(
-                            s.clone(),
-                            pane.request
-                                .as_ref()
-                                .map_or_else(String::new, |q| q.target.clone())
-                        ))
+                    speak_button(
+                        app,
+                        s.clone(),
+                        pane.request
+                            .as_ref()
+                            .map_or_else(String::new, |q| q.target.clone())
                     ),
-                    tool(
-                        if app.is_dark() { &COPY_DARK } else { &COPY },
-                        l("Copy", "拷贝文本"),
-                        Some(Message::Copy(s.clone()))
-                    ),
+                    copy_button(app, pane, Some(i)),
                     if let Some(q) = &pane.request
                         && app.records.favorites.iter().any(|r| r.text == q.text)
                     {
-                        glyph(
+                        symbol(
+                            app,
+                            "star.fill",
                             "★",
                             l("Remove favorite", "取消收藏"),
                             Some(Message::DeleteRecord(false, q.text.clone())),
                         )
                     } else {
-                        glyph("☆", l("Favorite", "收藏"), Some(Message::Favorite(i)))
+                        symbol(
+                            app,
+                            "star",
+                            "☆",
+                            l("Favorite", "收藏"),
+                            Some(Message::Favorite(i)),
+                        )
                     },
                     app.preferences.anki.enabled.then(|| subtle(
                         l("Add to Anki", "添加到 Anki"),
@@ -637,7 +563,10 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
                 .size(14)
                 .into(),
             Outcome::Error(s) => column![
-                text(s).size(13),
+                text(s)
+                    .size(13)
+                    .style(theme::warning)
+                    .wrapping(text::Wrapping::WordOrGlyph),
                 subtle(l("Retry", "重试"), Some(Message::Retry(i)))
             ]
             .into(),
@@ -649,13 +578,9 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
             .align_y(Alignment::Center)
             .into(),
         };
-        body = body.push(container(panel).width(Fill).padding([5, 7]));
+        body = body.push(container(panel).width(Fill).padding([4, 9]));
     }
-    container(body)
-        .padding([3, 5])
-        .width(Fill)
-        .style(panel)
-        .into()
+    section_card(body).padding([5, 6]).into()
 }
 
 fn definition<'a>(
@@ -664,21 +589,20 @@ fn definition<'a>(
     size: u8,
 ) -> Ui<'a> {
     let Some(entry) = entry else {
-        return text(text_value).size(f32::from(size)).into();
+        return reading_text(text_value, size).into();
     };
-    let mut content = column![].spacing(4);
+    let detail = size.saturating_sub(1).max(13).min(size);
+    let mut content = column![].spacing(5);
     if !entry.phonetics.is_empty() {
-        content = content.push(
-            text(
-                entry
-                    .phonetics
-                    .iter()
-                    .map(|p| format!("{} /{}/", p.accent, p.value))
-                    .collect::<Vec<_>>()
-                    .join("    "),
-            )
-            .size(13),
-        );
+        content = content.push(reading_text(
+            entry
+                .phonetics
+                .iter()
+                .map(|p| format!("{} /{}/", p.accent, p.value))
+                .collect::<Vec<_>>()
+                .join("    "),
+            detail,
+        ));
     }
     if entry.parts.is_empty()
         || entry
@@ -687,33 +611,41 @@ fn definition<'a>(
             .flat_map(|p| &p.means)
             .all(|m| !text_value.contains(m))
     {
-        content = content.push(text(text_value).size(f32::from(size)));
+        content = content.push(reading_text(text_value, size));
     }
     for part in &entry.parts {
-        content = content.push(
-            text(
-                format!(
-                    "{} {}",
-                    part.part.as_deref().unwrap_or(""),
-                    part.means.join("；")
-                )
-                .trim()
-                .to_owned(),
+        content = content.push(reading_text(
+            format!(
+                "{} {}",
+                part.part.as_deref().unwrap_or(""),
+                part.means.join("；")
             )
-            .size(f32::from(size)),
-        );
+            .trim()
+            .to_owned(),
+            size,
+        ));
     }
     for exchange in &entry.exchanges {
-        content = content
-            .push(text(format!("{}  {}", exchange.name, exchange.words.join(" / "))).size(12));
+        content = content.push(reading_text(
+            format!("{}  {}", exchange.name, exchange.words.join(" / ")),
+            detail,
+        ));
     }
     for item in entry.simple_words.iter().take(4) {
         content = content.push(
             row![
-                subtle(&item.word, Some(Message::EntryLink(item.word.clone()))),
-                text(item.means.join("；")).size(13)
+                button(
+                    reading_text(item.word.as_str(), detail).style(|t| text::Style {
+                        color: Some(theme::link(t))
+                    })
+                )
+                .style(theme::quiet)
+                .padding([3, 5])
+                .on_press(Message::EntryLink(item.word.clone())),
+                reading_text(item.means.join("；"), detail)
             ]
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap(),
         )
     }
     for (heading, parts) in [
@@ -722,21 +654,21 @@ fn definition<'a>(
         ("·", &entry.collocation),
     ] {
         for part in parts.iter().take(3) {
-            content = content.push(
-                text(format!(
+            content = content.push(reading_text(
+                format!(
                     "{heading} {} {}",
                     part.part.as_deref().unwrap_or(""),
                     part.means.join("；")
-                ))
-                .size(12),
-            );
+                ),
+                detail,
+            ));
         }
     }
     if let Some(value) = &entry.etymology {
-        content = content.push(text(value).size(12))
+        content = content.push(reading_text(value.as_str(), size))
     }
     if !entry.tags.is_empty() {
-        content = content.push(text(entry.tags.join("   ")).size(11));
+        content = content.push(reading_text(entry.tags.join("   "), detail).style(theme::caption));
     }
     content.into()
 }
@@ -763,6 +695,7 @@ fn key_buttons<'a>(app: &App, slot: Slot, can_save: bool) -> Ui<'a> {
         )
     ]
     .spacing(4)
+    .wrap()
     .into()
 }
 mod form;
@@ -908,9 +841,7 @@ fn preferences(app: &App) -> Ui<'_> {
                         tooltip(
                             column![
                                 text(title).size(13),
-                                text(file.to_string())
-                                    .size(11)
-                                    .color(Color::from_rgb8(140, 140, 145))
+                                text(file.to_string()).size(11).style(theme::caption)
                             ]
                             .spacing(2)
                             .width(Fill),
@@ -1031,75 +962,176 @@ fn preferences(app: &App) -> Ui<'_> {
         contents = form::sections(app, p);
     }
     if app.section == Section::Records {
-        contents = column![
-            row![
-                subtle(
-                    l("Favorites", "收藏"),
-                    app.history_tab.then_some(Message::HistoryTab(false))
-                ),
-                subtle(
-                    l("History", "历史"),
-                    (!app.history_tab).then_some(Message::HistoryTab(true))
-                )
-            ]
-            .spacing(6)
-        ]
-        .spacing(8);
         let records = if app.history_tab {
             &app.records.history
         } else {
             &app.records.favorites
         };
-        contents = contents.push(row![
-            subtle(l("Import CSV", "导入 CSV"), Some(Message::ImportCsv)),
-            subtle(
-                l("Export CSV", "导出 CSV"),
-                (!records.is_empty()).then_some(Message::ExportCsv)
-            ),
-            space::horizontal(),
-            subtle(
-                l("Clear all", "清空"),
-                (!records.is_empty()).then_some(Message::ClearRecords)
-            ),
-        ]);
-        if records.is_empty() {
-            contents = contents.push(text(l("No records", "暂无记录")).size(14));
-        }
-        contents = contents.push(
-            text_input(l("Search", "搜索"), &app.record_search)
-                .on_input(Message::RecordSearch)
-                .size(13),
-        );
-        let needle = app.record_search.to_lowercase();
-        for r in records.iter().filter(|r| {
-            needle.is_empty()
-                || r.text.to_lowercase().contains(&needle)
-                || r.translation
-                    .as_ref()
-                    .is_some_and(|v| v.to_lowercase().contains(&needle))
-        }) {
-            let head = button(text(&r.text).size(15))
-                .on_press(Message::OpenRecord(r.clone()))
-                .style(theme::quiet);
-            let mut entry = column![
-                row![
-                    head,
-                    space::horizontal(),
-                    subtle(
-                        l("Remove", "移除"),
-                        Some(Message::DeleteRecord(app.history_tab, r.text.clone()))
-                    )
-                ]
-                .align_y(Alignment::Center),
-                text(format!("{} → {} · {}", r.source, r.target, r.timestamp)).size(11)
+        let segment = |history, title| {
+            button(container(text(title).size(13)).center_x(Fill))
+                .padding([6, 10])
+                .width(92)
+                .style(if history == app.history_tab {
+                    theme::selected
+                } else {
+                    theme::quiet
+                })
+                .on_press(Message::HistoryTab(history))
+        };
+        let selector = container(
+            row![
+                segment(false, l("Favorites", "收藏")),
+                segment(true, l("History", "历史"))
             ]
-            .spacing(3);
-            if let Some(result) = &r.translation {
-                entry = entry.push(text(result).size(13))
+            .spacing(2),
+        )
+        .style(panel)
+        .padding(3);
+        let search = text_input(
+            l("Search text and translations", "搜索原文或译文"),
+            &app.record_search,
+        )
+        .id("record-search")
+        .size(13)
+        .padding([8, 10])
+        .on_input(Message::RecordSearch);
+        let needle = app.record_search.trim().to_lowercase();
+        let mut matches = records
+            .iter()
+            .filter(|r| {
+                needle.is_empty()
+                    || r.text.to_lowercase().contains(&needle)
+                    || r.translation
+                        .as_ref()
+                        .is_some_and(|v| v.to_lowercase().contains(&needle))
+            })
+            .peekable();
+        contents = column![
+            row![selector, search]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            row![
+                subtle(l("Import CSV…", "导入 CSV…"), Some(Message::ImportCsv)),
+                subtle(
+                    l("Export all…", "导出全部…"),
+                    (!records.is_empty()).then_some(Message::ExportCsv)
+                ),
+                space::horizontal(),
+                button(text(l("Clear all…", "清空全部…")).size(13))
+                    .padding([6, 8])
+                    .style(theme::destructive)
+                    .on_press_maybe(
+                        (!records.is_empty() && needle.is_empty()).then_some(Message::ClearRecords)
+                    )
+            ]
+            .align_y(Alignment::Center)
+        ]
+        .spacing(12);
+        if matches.peek().is_none() {
+            let (title, hint) = if !needle.is_empty() {
+                (
+                    l("No matches", "没有匹配的记录"),
+                    l(
+                        "Try another word or clear the search.",
+                        "请尝试其他关键词，或清除搜索。",
+                    ),
+                )
+            } else if !app.history_tab {
+                (
+                    l("No favorites yet", "还没有收藏"),
+                    l(
+                        "Click the star on a translation to save it here.",
+                        "点击翻译结果中的星标，即可在这里查看收藏。",
+                    ),
+                )
+            } else if !app.preferences.history_enabled {
+                (
+                    l("History is off", "尚未开启历史记录"),
+                    l(
+                        "Enable local history in Privacy to keep your searches.",
+                        "在“隐私”中开启历史记录，即可在本机保存查询。",
+                    ),
+                )
+            } else {
+                (
+                    l("No history yet", "还没有历史记录"),
+                    l(
+                        "Your next search will appear here.",
+                        "下次查询后，记录会显示在这里。",
+                    ),
+                )
+            };
+            let mut empty = column![
+                text(title).font(STRONG).size(17),
+                text(hint).size(13).style(theme::caption)
+            ]
+            .align_x(Alignment::Center)
+            .spacing(8);
+            if !needle.is_empty() {
+                empty = empty.push(subtle(
+                    l("Clear search", "清除搜索"),
+                    Some(Message::RecordSearch(String::new())),
+                ));
+            } else if app.history_tab && !app.preferences.history_enabled {
+                empty = empty.push(subtle(
+                    l("Open Privacy", "打开隐私设置"),
+                    Some(Message::Section(Section::Privacy)),
+                ));
             }
-            contents = contents.push(container(entry).padding(7).width(Fill).style(panel));
+            contents = contents.push(section_card(empty).center_x(Fill).padding([50, 16]));
+        }
+        for r in matches {
+            let mut entry = column![
+                text(&r.text)
+                    .size(15)
+                    .font(STRONG)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                text(format!("{} → {} · {}", r.source, r.target, r.timestamp))
+                    .size(12)
+                    .style(theme::caption)
+            ]
+            .spacing(5);
+            if let Some(result) = &r.translation {
+                entry = entry.push(text(result).size(14).wrapping(text::Wrapping::WordOrGlyph));
+            }
+            contents = contents.push(
+                section_card(
+                    row![
+                        button(entry.width(Fill))
+                            .width(Fill)
+                            .padding(10)
+                            .on_press(Message::OpenRecord(r.clone()))
+                            .style(theme::quiet),
+                        button(text(l("Remove", "移除")).size(13))
+                            .padding(8)
+                            .style(theme::destructive)
+                            .on_press(Message::DeleteRecord(app.history_tab, r.text.clone()))
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(5),
+            );
         }
     }
 
     frame(app, contents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_language, language_width};
+
+    #[test]
+    fn keep_language_and_arrow_when_auto_suffix_does_not_fit() {
+        let name = "Portuguese (Brazil)";
+        let full = "Portuguese (Brazil) · Auto";
+        let width = language_width(name, 13);
+        assert_eq!(fit_language(name, Some(full), width), (name, 13));
+        assert_eq!(
+            fit_language(name, Some(full), language_width(full, 13)),
+            (full, 13)
+        );
+        assert_eq!(fit_language(name, Some(full), 1.), (name, 11));
+    }
 }

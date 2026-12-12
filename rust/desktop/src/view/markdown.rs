@@ -80,5 +80,8 @@ pub(super) fn render(value: &str, size: u8) -> Ui<'_> {
                 }),
         );
     }
-    rich_text(spans).into()
+    rich_text(spans)
+        .line_height(1.45)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
 }

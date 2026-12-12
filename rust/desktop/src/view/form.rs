@@ -11,15 +11,18 @@ pub(super) fn line<'a>(name: impl Into<String>, widget: Ui<'a>) -> Ui<'a> {
     use iced::widget::rule;
     container(column![
         container(
-            row![text(name.into()).size(13).width(Fill), widget]
-                .spacing(10)
-                .align_y(Alignment::Center)
+            row![
+                text(name.into())
+                    .size(13)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                widget
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
         )
-        .center_y(36),
-        rule::horizontal(1).style(|t| rule::Style {
-            color: original_color(t, 0xededed, 0x414143),
-            ..rule::default(t)
-        })
+        .padding([6, 0]),
+        rule::horizontal(1)
     ])
     .width(Fill)
     .padding([0, 10])
@@ -33,16 +36,13 @@ pub(super) fn group<'a>(name: &'static str, rows: Rows<'a>) -> Ui<'a> {
             ..Font::DEFAULT
         }))
         .padding([0, 10]),
-        container(rows.width(Fill))
-            .width(Fill)
-            .padding([1, 0])
-            .style(|t| surface(t, 0xf8f8f8, 0x303032))
+        section_card(rows).padding([3, 0])
     ]
     .spacing(9)
     .into()
 }
 fn switch<'a>(name: &'static str, on: bool, change: impl Fn(bool) -> Message + 'a) -> Ui<'a> {
-    line(name, toggler(on).size(18).on_toggle(change).into())
+    line(name, toggler(on).size(20).on_toggle(change).into())
 }
 /// The list retains its full hit area and keyboard handling. Draw the
 /// current value at the trailing edge, like a macOS Form picker.
@@ -67,7 +67,8 @@ fn picker<'a, T: Clone + PartialEq + ToString + 'a>(
         .center(20)
         .style(|t| container::Style {
             border: Border::default().rounded(10),
-            ..surface(t, 0xe8e8e8, 0xb8b8bb)
+            background: Some(original_color(t, 0xe8e8e8, 0xb8b8bb).into()),
+            ..Default::default()
         });
     let label = row![text(value).size(13), mark]
         .align_y(Alignment::Center)
@@ -103,7 +104,7 @@ fn arrows() -> image::Handle {
 struct LanguageChoice(Language);
 impl std::fmt::Display for LanguageChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") && !self.0.flag.is_empty() {
             write!(f, "{}  {}", self.0.flag, self.0.name)
         } else {
             f.write_str(self.0.name)
@@ -141,7 +142,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             Message::SetOption(key, v)
         })
     };
-    let mut out = column![].spacing(29);
+    let mut out = column![].spacing(22);
     match app.section {
         Section::General => {
             let first = app.languages.iter().find(|v| v.code == p.primary).copied();
@@ -270,12 +271,6 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                     l("Quick links", "快捷链接"),
                     column![
                         opt(O::GoogleLink, "Google", "Google 搜索"),
-                        opt(O::EudicLink, "Eudic", "欧路词典"),
-                        cfg!(target_os = "macos").then(|| opt(
-                            O::AppleLink,
-                            "Apple Dictionary",
-                            "系统词典"
-                        )),
                         opt(O::ActionLink, "Quick actions", "快捷操作")
                     ],
                 ))
@@ -300,14 +295,11 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         ),
                         line(
                             l("Result font size", "翻译结果字号"),
-                            pick_list(
+                            picker(
                                 (11..=24u8).collect::<Vec<_>>(),
                                 Some(p.font_size),
                                 Message::FontSize
                             )
-                            .style(language_menu)
-                            .text_size(13)
-                            .into()
                         ),
                         opt(
                             O::Markdown,
@@ -375,16 +367,12 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         .clone();
                     fields = fields.push(line(
                         name,
-                        pick_list(models.clone(), Some(selected), move |v| {
+                        picker(models.clone(), Some(selected), move |v| {
                             Message::ReplacementModel(
                                 i,
                                 if v == disabled { String::new() } else { v },
                             )
-                        })
-                        .style(language_menu)
-                        .text_size(13)
-                        .padding([4, 6])
-                        .into(),
+                        }),
                     ));
                 }
                 out = out.push(group(l("Send selection to", "将选中文本发送给"), fields));
@@ -471,11 +459,19 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 (Position::Former, l("Previous", "上次位置")),
                 (Position::Center, l("Center", "屏幕中央")),
             ];
-            let excluded = app
-                .source_languages
+            let none = LanguageChoice(Language {
+                code: "",
+                name: l("None", "无"),
+                flag: "",
+            });
+            let excluded = std::iter::once(none)
+                .chain(app.languages.iter().copied().map(LanguageChoice))
+                .collect::<Vec<_>>();
+            let selected = excluded
                 .iter()
-                .find(|v| v.code == p.excluded_language)
-                .copied();
+                .find(|v| v.0.code == p.excluded_language)
+                .copied()
+                .unwrap_or(none);
             out = out
                 .push(group(
                     l("Text selection", "划词"),
@@ -487,27 +483,15 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         ),
                         line(
                             l("Minimum selection length", "最少字符数"),
-                            pick_list(
+                            picker(
                                 (0..=100).collect::<Vec<usize>>(),
                                 Some(p.selection_min),
                                 Message::Minimum
                             )
-                            .text_size(13)
-                            .style(language_menu)
-                            .into()
                         ),
                         line(
                             l("Excluded language", "排除语言"),
-                            row![
-                                pick_list(app.languages.as_slice(), excluded, |lang| {
-                                    Message::Excluded(lang.code.into())
-                                })
-                                .placeholder(l("None", "无"))
-                                .text_size(13)
-                                .style(language_menu),
-                                subtle("×", Some(Message::Excluded(String::new())))
-                            ]
-                            .into()
+                            picker(excluded, Some(selected), |lang| Message::Excluded(lang.0.code.into()))
                         ),
                         opt(
                             O::ReplaceNewline,
@@ -573,14 +557,11 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         ),
                         line(
                             l("Maximum height (%)", "窗口最大高度 (%)"),
-                            pick_list(
+                            picker(
                                 (30..=100u8).collect::<Vec<_>>(),
                                 Some(p.max_height),
                                 Message::MaxHeight
                             )
-                            .text_size(13)
-                            .style(language_menu)
-                            .into()
                         ),
                         opt(O::ShowMiniInput, "Mini input", "迷你窗口显示输入框"),
                         opt(
@@ -735,40 +716,38 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
     let mut tabs = row![].spacing(0);
     for (i, section) in App::TABS.into_iter().enumerate() {
-        let title = section.name(app);
+        let title = if section == Section::Disabled {
+            l("Excluded", "禁止名单")
+        } else {
+            section.name(app)
+        };
         let active = section == app.section
             || (app.section == Section::Anki && section == Section::Advanced);
-        let symbol = toolbar_icon(i);
+        let symbol = toolbar_icon(i, app.is_dark());
         let label = column![
             container(symbol).center_x(Fill).center_y(24),
-            text(title).size(11)
+            text(title).size(12)
         ]
         .align_x(Alignment::Center)
         .spacing(1);
         let item = button(container(label).center_x(Fill).center_y(48))
-            .width(if app.preferences.chinese { 56 } else { 86 })
+            .width(Fill)
             .padding(0)
             .on_press(Message::Section(section))
-            .style(move |t: &Theme, status| {
-                let mut s = theme::quiet(t, status);
-                s.text_color = if active {
-                    original_color(t, 0x1579e5, 0x68afff)
-                } else {
-                    original_color(t, 0x565659, 0xcacacc)
-                };
-                if active || status == button::Status::Hovered {
-                    s.background = Some(original_color(t, 0xededee, 0x414143).into());
-                    s.border.radius = 9.into();
-                }
-                s
+            .style(if active {
+                theme::selected
+            } else {
+                theme::quiet
             });
         tabs = tabs.push(item)
     }
     let top = column![
-        container(text(app.section.name(app)).size(13))
+        container(text(app.section.name(app)).size(13).font(STRONG))
             .center_x(Fill)
-            .center_y(30),
-        container(tabs).center_x(Fill)
+            .center_y(app.title_bar.row_height),
+        container(container(tabs).max_width(680).width(Fill))
+            .center_x(Fill)
+            .padding([0, 8])
     ]
     .spacing(1);
     let header =
@@ -789,84 +768,49 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
         .into()
     };
     let footer = row![
-        app.current.notice.as_ref().map(|v| text(v).size(12)),
-        space::horizontal(),
-        button(text(l("Cancel", "取消")).size(13))
+        container(
+            app.current
+                .notice
+                .as_ref()
+                .map(|v| text(v).size(12).wrapping(text::Wrapping::WordOrGlyph))
+        )
+        .width(Fill),
+        button(container(text(l("Cancel", "取消")).size(13)).center_y(30))
             .on_press(Message::ClosePreferences)
             .style(theme::secondary)
-            .padding([4, 16]),
-        button(text(l("Save", "保存")).size(13))
-            .on_press(Message::SavePreferences)
-            .padding([4, 16])
+            .padding([0, 18]),
+        primary_action(l("Save", "保存"), Some(Message::SavePreferences))
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    column![header, page, container(footer).padding([8, 18])].into()
+    column![
+        header,
+        iced::widget::rule::horizontal(1),
+        page,
+        iced::widget::rule::horizontal(1),
+        container(footer).padding([10, 18])
+    ]
+    .into()
 }
 
-fn toolbar_icon(index: usize) -> Ui<'static> {
+fn toolbar_icon(index: usize, _dark: bool) -> Ui<'static> {
     #[cfg(target_os = "macos")]
     {
-        use std::sync::OnceLock;
-        static ICONS: OnceLock<Vec<Option<image::Handle>>> = OnceLock::new();
-        let icons = ICONS.get_or_init(|| {
-            [
-                "gear",
-                "briefcase",
-                "star",
-                "nosign",
-                "command.square",
-                "gearshape.2",
-                "hand.raised.square",
-                "info.bubble",
-            ]
-            .into_iter()
-            .map(system_symbol)
-            .collect()
-        });
-        if let Some(icon) = &icons[index] {
-            return image(icon.clone()).height(21).width(26).into();
+        let name = [
+            "gear",
+            "briefcase",
+            "star",
+            "nosign",
+            "command.square",
+            "gearshape.2",
+            "hand.raised.square",
+            "info.bubble",
+        ][index];
+        if let Some(icon) = symbol_image(name, _dark) {
+            return image(icon).height(21).width(26).into();
         }
     }
     text(["⚙", "▣", "☆", "⊘", "⌘", "⚙", "◇", "ⓘ"][index])
         .size(21)
         .into()
-}
-
-#[cfg(target_os = "macos")]
-fn system_symbol(name: &str) -> Option<image::Handle> {
-    use objc2::{class, msg_send, runtime::AnyObject};
-    use objc2_foundation::NSString;
-    let symbol = NSString::from_str(name);
-    // SAFETY: Called on the AppKit thread while the view is built. Copy the
-    // autoreleased NSData contents into Rust-owned pixels before returning.
-    unsafe {
-        let native: *mut AnyObject = msg_send![class!(NSImage),imageWithSystemSymbolName:&*symbol,accessibilityDescription:std::ptr::null::<AnyObject>()];
-        if native.is_null() {
-            return None;
-        }
-        let config: *mut AnyObject = msg_send![class!(NSImageSymbolConfiguration), configurationWithPointSize:44.0_f64, weight:0.0_f64];
-        let scaled: *mut AnyObject = msg_send![native, imageWithSymbolConfiguration:config];
-        let data: *mut AnyObject = msg_send![scaled, TIFFRepresentation];
-        if data.is_null() {
-            return None;
-        }
-        let length: usize = msg_send![data, length];
-        let bytes: *const std::ffi::c_void = msg_send![data, bytes];
-        if bytes.is_null() || length == 0 {
-            return None;
-        }
-        let mut bitmap =
-            ::image::load_from_memory(std::slice::from_raw_parts(bytes.cast::<u8>(), length))
-                .ok()?
-                .to_rgba8();
-        for pixel in bitmap.pixels_mut() {
-            pixel.0[..3].fill(139)
-        }
-        Some(image::Handle::from_rgba(
-            bitmap.width(),
-            bitmap.height(),
-            bitmap.into_raw(),
-        ))
-    }
 }

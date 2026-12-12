@@ -10,7 +10,7 @@ impl App {
         self.editing = Some((self.preferences.clone(), self.credentials.clone()));
         self.current.notice = None;
         let mut settings = main_settings();
-        settings.size = self.section.size();
+        settings.size = iced::Size::new(900., 680.);
         settings.min_size = Some(iced::Size::new(570., 280.));
         let (id, task) = window::open(settings);
         self.settings_id = Some(id);
@@ -210,10 +210,20 @@ impl App {
             Message::Voices(Ok(voices)) => self.voices = voices,
             #[cfg(target_os = "macos")]
             Message::AppleNames(Err(e)) | Message::Voices(Err(e)) => self.current.notice = Some(e),
-            Message::ServiceSearch(q) => self.service_search = q,
+            Message::ServiceSearch(q) => {
+                self.service_search = q;
+                return operation::snap_to(
+                    "service-list",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
+            }
             Message::ServiceKind(kind) => {
                 self.service_kind = kind;
                 self.service_detail = None;
+                return operation::snap_to(
+                    "service-detail",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
             }
             Message::ServiceDetail(detail) => {
                 self.service_detail = detail;

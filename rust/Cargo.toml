@@ -2,3 +2,7 @@
 resolver = "3"
 members = ["desktop", "mdict", "platform", "services", "server"]
 default-members = ["desktop"]
+
+# CPU glyph and small-icon filtering, see vendor/iced_tiny_skia/README.md.
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

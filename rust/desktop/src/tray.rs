@@ -112,6 +112,9 @@ fn items(zh: bool) -> [(Item, &'static str); 14] {
     ]
 }
 
+#[cfg(target_os = "macos")]
+const ICON: &[u8] = include_bytes!("../assets/TransioTemplate.png");
+#[cfg(not(target_os = "macos"))]
 const ICON: &[u8] = include_bytes!("../assets/Transio-32.png");
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -136,9 +139,17 @@ impl Tray {
                 actions.push((item.id().clone(), action));
             }
             let rgba = image::load_from_memory(ICON).ok()?.into_rgba8();
-            let icon = Icon::from_rgba(rgba.into_raw(), 32, 32).ok()?;
-            let tray = TrayIconBuilder::new()
-                .with_icon(icon)
+            let (width, height) = rgba.dimensions();
+            let builder = TrayIconBuilder::new();
+            // The 2x mask occupies 18 points. AppKit supplies the foreground
+            // color, including when the menu is open or the wallpaper changes.
+            #[cfg(target_os = "macos")]
+            let builder = builder.with_icon_templated(
+                Icon::from_rgba_with_scale(rgba.into_raw(), width, height, 2.0).ok()?,
+            );
+            #[cfg(target_os = "windows")]
+            let builder = builder.with_icon(Icon::from_rgba(rgba.into_raw(), width, height).ok()?);
+            let tray = builder
                 .with_tooltip("Transio")
                 .with_menu(Box::new(menu))
                 .build()

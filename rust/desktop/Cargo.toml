@@ -52,6 +52,7 @@ version = "0.10"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSWindow", "NSView", "NSResponder", "NSControl", "NSButton"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString", "objc2-core-services"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

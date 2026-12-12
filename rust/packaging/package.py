@@ -64,6 +64,7 @@ def mac_bundle(staging, binary, server):
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream)
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
+    shutil.copy2(ROOT / "rust/vendor/iced_tiny_skia/LICENSE", resources / "LICENSE-iced.txt")
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     return app
 
@@ -86,6 +87,7 @@ def package(args):
             if args.server:
                 shutil.copy2(args.server, folder / ("transio-server" + suffix))
             shutil.copy2(ROOT / "LICENSE", folder / "LICENSE")
+            shutil.copy2(ROOT / "rust/vendor/iced_tiny_skia/LICENSE", folder / "LICENSE-iced.txt")
             shutil.copy2(ROOT / "rust/README.md", folder / "README.md")
             if target == "linux":
                 shutil.copy2(ICONS / "Transio-512.png", folder / "transio.png")

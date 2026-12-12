@@ -18,6 +18,7 @@ pub enum Action {
     Pin,
     Highlight(usize),
     Copy,
+    DismissCopy(std::time::Instant),
     Translate,
     SelectText,
     Select(text_editor::Action),
@@ -163,6 +164,7 @@ pub struct Preview {
     pub selected: Option<usize>,
     pub pinned: bool,
     pub busy: bool,
+    pub copied: Option<std::time::Instant>,
     pub error: Option<String>,
     version: u64,
     hidden: bool,
@@ -271,15 +273,38 @@ impl Preview {
                 }
                 Task::none()
             }
-            Action::Translate => self.document.as_ref().map_or_else(Task::none, |doc| {
-                Task::done(Message::Window(
-                    crate::WindowKind::Fixed,
-                    Some(self.text_to_use(doc)),
+            Action::Translate if self.busy => Task::none(),
+            Action::Translate => self
+                .document
+                .as_ref()
+                .filter(|doc| !doc.page.text.trim().is_empty())
+                .map_or_else(Task::none, |doc| {
+                    Task::done(Message::Window(
+                        crate::WindowKind::Fixed,
+                        Some(self.text_to_use(doc)),
+                    ))
+                }),
+            Action::Copy => {
+                let Some(doc) = &self.document else {
+                    return Task::none();
+                };
+                let text = self.text_to_use(doc);
+                if text.is_empty() || self.busy {
+                    return Task::none();
+                }
+                let stamp = std::time::Instant::now();
+                self.copied = Some(stamp);
+                iced::clipboard::write(text).chain(Task::perform(
+                    tokio::time::sleep(std::time::Duration::from_millis(1400)),
+                    move |_| Message::Preview(Action::DismissCopy(stamp)),
                 ))
-            }),
-            Action::Copy => self.document.as_ref().map_or_else(Task::none, |doc| {
-                iced::clipboard::write(self.text_to_use(doc))
-            }),
+            }
+            Action::DismissCopy(stamp) => {
+                if self.copied == Some(stamp) {
+                    self.copied = None;
+                }
+                Task::none()
+            }
             Action::Highlight(i) => {
                 if let Some(doc) = &self.document
                     && doc.page.bands.iter().flatten().nth(i).is_some()
@@ -296,6 +321,7 @@ impl Preview {
                     return Task::none();
                 }
                 self.busy = true;
+                self.copied = None;
                 self.error = None;
                 self.version += 1;
                 let version = self.version;

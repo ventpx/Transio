@@ -222,8 +222,6 @@ impl OptionKey {
                 | QuerySelection
                 | QueryOcr
                 | GoogleLink
-                | EudicLink
-                | AppleLink
                 | ActionLink
                 | ShowFixedInput
                 | ShowFixedLanguages
