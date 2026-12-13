@@ -72,7 +72,7 @@ impl Export {
         .map_err(err)??;
         let link = if self.output == Output::Upload {
             let endpoint = https(&self.endpoint)?;
-            let response = reqwest::Client::builder()
+            let mut response = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(45))
                 .build()
@@ -85,13 +85,14 @@ impl Export {
                 .map_err(err)?
                 .error_for_status()
                 .map_err(err)?;
-            let body = response.text().await.map_err(err)?;
-            let json = serde_json::from_str::<serde_json::Value>(&body).ok();
-            let url = json
-                .as_ref()
-                .and_then(|j| j.get("url")?.as_str())
-                .unwrap_or(body.trim());
-            Some(https(url)?.to_string())
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(err)? {
+                if bytes.len() + chunk.len() > 65536 {
+                    return Err("Upload reply too large / 上传响应过大".into());
+                }
+                bytes.extend_from_slice(&chunk)
+            }
+            Some(upload_link(std::str::from_utf8(&bytes).map_err(err)?)?)
         } else {
             None
         };
@@ -108,4 +109,30 @@ fn https(value: &str) -> Result<reqwest::Url, String> {
         .ok()
         .filter(|url| url.scheme() == "https" && url.host().is_some())
         .ok_or_else(|| "Expected an HTTPS URL / 需要 HTTPS 链接".into())
+}
+
+fn upload_link(body: &str) -> Result<String, String> {
+    let json = serde_json::from_str::<serde_json::Value>(body).ok();
+    let url = json
+        .as_ref()
+        .and_then(|j| j.get("url")?.as_str())
+        .unwrap_or(body.trim());
+    Ok(https(url)?.to_string())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accepts_only_https_links() {
+        assert!(https("http://example.test").is_err());
+        assert!(upload_link(r#"{"url":"file:///example"}"#).is_err());
+        assert_eq!(
+            upload_link("https://example.test/a.png\n").unwrap(),
+            "https://example.test/a.png"
+        );
+        assert_eq!(
+            upload_link(r#"{"url":"https://example.test/b.png"}"#).unwrap(),
+            "https://example.test/b.png"
+        );
+    }
 }

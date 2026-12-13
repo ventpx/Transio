@@ -351,7 +351,10 @@ pub fn place(id: Id, screen: &Screen) -> Task<Action> {
             .frame()
             .size
             .height;
+        use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+        win.setCollectionBehavior(Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary);
         win.setLevel(25);
+        win.makeKeyAndOrderFront(None);
         win.setFrame_display(
             NSRect::new(
                 NSPoint::new(b.x as f64, height - (b.y + b.height) as f64),
@@ -435,6 +438,33 @@ fn capture(monitor: &xcap::Monitor) -> Result<RgbaImage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires Screen Recording permission and a live macOS desktop"]
+    fn live_monitor_geometry_and_recapture() {
+        assert!(core_graphics::access::ScreenCaptureAccess.preflight());
+        // Never persist a live screen or include pixels in diagnostics.
+        for screen in screens().unwrap() {
+            let b = screen.bounds;
+            let (w, h) = screen.pixels.dimensions();
+            eprintln!(
+                "display {} × {} pt → {w} × {h} px, {} windows",
+                b.width,
+                b.height,
+                screen.windows.len()
+            );
+            assert!(w >= b.width as u32 && h >= b.height as u32);
+            let region = screen.crop(Rectangle {
+                x: 10.,
+                y: 10.,
+                width: 100.,
+                height: 60.,
+            });
+            let recaptured = region.sample().unwrap();
+            assert_eq!(recaptured.dimensions(), (region.w, region.h));
+        }
+    }
+
     #[test]
     fn retina_negative_origin_and_reversed_drag() {
         let screen = Screen {

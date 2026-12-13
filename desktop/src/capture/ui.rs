@@ -542,7 +542,12 @@ impl canvas::Program<Action, Theme> for Area<'_> {
         let iced::Event::Mouse(e) = event else {
             return None;
         };
-        let p = local(cursor, b).or(g.pointer)?;
+        // A burst of queued events can share the latest cursor position.
+        // Preserve individual motion samples, including the point before a press.
+        let p = match e {
+            mouse::Event::CursorMoved { position } => local(mouse::Cursor::Available(*position), b),
+            _ => g.pointer.or_else(|| local(cursor, b)),
+        }?;
         match e {
             mouse::Event::CursorMoved { .. } => g.pointer = Some(p),
             mouse::Event::ButtonPressed(mouse::Button::Left) => g.start = Some(p),
@@ -662,6 +667,11 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
             return None;
         };
         let position = || {
+            let cursor = if let mouse::Event::CursorMoved { position } = e {
+                mouse::Cursor::Available(*position)
+            } else {
+                cursor
+            };
             local(cursor, b)
                 .map(|p| Point::new(p.x / self.scale - self.pad, p.y / self.scale - self.pad))
         };

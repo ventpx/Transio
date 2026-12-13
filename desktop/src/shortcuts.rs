@@ -154,7 +154,17 @@ impl Shortcuts {
                 let _ = send.try_send(*index);
             }
         }));
-        match parse(keys) {
+        // A bad experimental binding in an imported config must not
+        // disable the existing translation shortcuts at launch.
+        let parsed = parse(keys).or_else(|error| {
+            if keys.len() == COUNT + 1 {
+                owner.unavailable.push(error);
+                parse(&keys[..COUNT])
+            } else {
+                Err(error)
+            }
+        });
+        match parsed {
             Ok(keys) => {
                 for (key, index) in keys {
                     match manager.register(key) {
@@ -326,6 +336,22 @@ mod tests {
         assert_eq!(p.keys[..9], keys);
         assert!(p.keys[9..].iter().all(String::is_empty));
         assert!(p.replacement_models.iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn capture_binding_is_separate_from_legacy_translation_keys() {
+        let mut prefs = crate::Preferences::default();
+        assert_eq!(prefs.active_keys(), defaults());
+        prefs.capture.enabled = true;
+        prefs.capture.shortcut = "Ctrl+Shift+4".into();
+        let active = prefs.active_keys();
+        assert_eq!(parse(&active).unwrap().last().unwrap().1, COUNT);
+        assert_eq!(tray_item(COUNT), Some(Item::Studio));
+        assert_eq!(tray_item(2), Some(Item::Screenshot));
+        prefs.capture.shortcut = "Alt+S".into();
+        assert!(parse(&prefs.active_keys()).is_err());
+        prefs.capture.enabled = false;
+        assert_eq!(prefs.active_keys(), defaults());
     }
 
     #[test]

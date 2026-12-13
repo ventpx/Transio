@@ -819,3 +819,50 @@ fn floating(p: Point, size: Size) -> window::Settings {
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_a_multi_monitor_selection_discards_every_overlay() {
+        let mut studio = Studio::default();
+        let config = Config {
+            enabled: true,
+            ..Default::default()
+        };
+        let screens = (0..2)
+            .map(|monitor| Screen {
+                monitor,
+                bounds: Rectangle {
+                    x: monitor as f32 * 50.,
+                    y: 0.,
+                    width: 50.,
+                    height: 40.,
+                },
+                windows: vec![],
+                pixels: Arc::new(RgbaImage::new(100, 80)),
+            })
+            .collect();
+        let _ = studio.update(Action::Loaded(Ok(Some(Source::Screens(screens)))), &config);
+        assert_eq!(studio.screens.len(), 2);
+        let id = *studio.screens.keys().next().unwrap();
+        let _ = studio.close(id);
+        assert!(!studio.active());
+        assert!(studio.library.items.is_empty());
+        let _ = studio.update(
+            Action::Chosen(id, Rectangle::with_size(Size::new(10., 10.))),
+            &config,
+        );
+        assert!(studio.session.is_none());
+    }
+
+    #[test]
+    fn disabled_capture_does_not_open_windows_or_history() {
+        let mut studio = Studio::default();
+        for a in [Action::Start, Action::Open, Action::Color, Action::Library] {
+            let _ = studio.update(a, &Config::default());
+            assert!(!studio.active());
+        }
+    }
+}
