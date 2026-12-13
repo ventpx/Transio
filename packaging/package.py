@@ -3,12 +3,11 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
-import tarfile
 import tempfile
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS = ROOT / "desktop/assets"
@@ -38,7 +37,6 @@ def mac_icon(staging, output):
 
 
 def windows_icon():
-    # Portable builds can also use this multi-size ICO for custom shortcuts.
     sizes = [16, 32, 48, 64, 128, 256]
     offset = 6 + 16 * len(sizes)
     directory = [struct.pack("<HHH", 0, 1, len(sizes))]
@@ -52,7 +50,7 @@ def windows_icon():
     return b"".join(directory + images)
 
 
-def mac_bundle(staging, binary, server):
+def mac_bundle(staging, binary, server, version):
     app = staging / "Transio.app"
     contents = app / "Contents"
     programs = contents / "MacOS"
@@ -63,7 +61,6 @@ def mac_bundle(staging, binary, server):
     if server:
         shutil.copy2(server, programs / "transio-server")
     mac_icon(staging, resources / "Transio.icns")
-    version = os.environ.get("TRANSIO_VERSION", "0.1.0")
     info = {
         "CFBundleName": "Transio", "CFBundleDisplayName": "Transio",
         "CFBundleIdentifier": "com.ventpx.Transio", "CFBundleExecutable": "Transio",
@@ -88,42 +85,109 @@ def mac_bundle(staging, binary, server):
     return app
 
 
+def mac_installer(staging, binary, server, version, output):
+    app = mac_bundle(staging, binary, server, version)
+    image = staging / "image"
+    image.mkdir()
+    app.rename(image / app.name)
+    (image / "Applications").symlink_to("/Applications")
+    subprocess.run(["hdiutil", "create", "-volname", "Transio", "-fs", "HFS+",
+                    "-srcfolder", image, "-format", "UDZO", output], check=True)
+    subprocess.run(["hdiutil", "verify", output], check=True)
+
+
+def windows_installer(staging, binary, server, version, output):
+    compiler = shutil.which("makensis")
+    if not compiler:
+        compiler = Path(os.environ.get("ProgramFiles(x86)", "")) / "NSIS/makensis.exe"
+        if not compiler.is_file():
+            raise SystemExit("NSIS 3 is required to build the Windows installer.")
+    payload = staging / "payload"
+    payload.mkdir()
+    shutil.copy2(binary, payload / "Transio.exe")
+    if server:
+        shutil.copy2(server, payload / "transio-server.exe")
+    copy_documentation(payload)
+    (payload / "Transio.ico").write_bytes(windows_icon())
+
+    # Only remove files installed by Transio. Leave user-created files in place.
+    with (staging / "uninstall-files.nsh").open("w", encoding="utf-8") as script:
+        for path in sorted(payload.rglob("*"), reverse=True):
+            relative = str(path.relative_to(payload)).replace("/", "\\")
+            command = "RMDir" if path.is_dir() else "Delete"
+            script.write(f'{command} "$INSTDIR\\{relative}"\n')
+    shutil.copy2(ROOT / "packaging/windows.nsi", staging)
+    flag = "/" if os.name == "nt" else "-"
+    subprocess.run([compiler, flag + "V2", flag + "DVERSION=" + version,
+                    flag + "DNUMERIC_VERSION=" + version.split("-", 1)[0],
+                    "windows.nsi"], cwd=staging, check=True)
+    (staging / "Transio-Setup.exe").rename(output)
+
+
+def linux_installer(staging, binary, server, version, output):
+    if subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip() != "amd64":
+        raise SystemExit("The Linux installer currently targets amd64.")
+    root = staging / "package"
+    programs = root / "usr/bin"
+    share = root / "usr/share"
+    icons = share / "icons/hicolor/512x512/apps"
+    for directory in (root / "DEBIAN", programs, share / "applications", icons):
+        directory.mkdir(parents=True)
+    for source, name in ((binary, "transio"), (server, "transio-server")):
+        if source:
+            shutil.copy2(source, programs / name)
+            (programs / name).chmod(0o755)
+    shutil.copy2(ROOT / "packaging/transio.desktop", share / "applications")
+    shutil.copy2(ICONS / "Transio-512.png", icons / "transio.png")
+    copy_documentation(share / "doc/transio")
+
+    # Debian sorts '~' before the matching stable release.
+    deb_version = version.replace("-preview.", "~preview.")
+    control = f"""Package: transio
+Version: {deb_version}
+Architecture: amd64
+Section: utils
+Priority: optional
+Maintainer: Transio contributors <ventpx@users.noreply.github.com>
+Homepage: https://github.com/ventpx/Transio
+Depends: libc6 (>= 2.39), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxi6, libxrandr2, libxcursor1, libwayland-client0, libasound2t64 | libasound2
+Recommends: tesseract-ocr, tesseract-ocr-eng, espeak-ng, xdg-utils, xclip, wl-clipboard
+Description: Desktop translator and dictionary
+ Translate selected text and screenshots, look up words in local dictionaries
+ and access translation services through a local HTTP API.
+"""
+    (root / "DEBIAN/control").write_text(control, encoding="utf-8")
+    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", root, output], check=True)
+
+
+INSTALLERS = {
+    "macos": (".dmg", mac_installer),
+    "windows": (".exe", windows_installer),
+    "linux": (".deb", linux_installer),
+}
+
+
 def package(args):
-    target = args.target
+    version = os.environ.get("TRANSIO_VERSION", "0.1.0")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]*)?", version):
+        raise SystemExit("Expected TRANSIO_VERSION=X.Y.Z or X.Y.Z-preview.N")
+    extension, installer = INSTALLERS[args.target]
     output = args.output.resolve()
+    if output.suffix.lower() != extension:
+        raise SystemExit(f"Expected a {extension} output for {args.target}")
+    if output in (args.binary.resolve(), args.server.resolve() if args.server else None):
+        raise SystemExit("The installer must use a different path from its inputs.")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         staging = Path(tmp)
-        archive = staging / output.name
-        if target == "macos":
-            app = mac_bundle(staging, args.binary, args.server)
-            subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(app), str(archive)], check=True)
-        else:
-            folder = staging / "Transio"
-            folder.mkdir()
-            suffix = ".exe" if target == "windows" else ""
-            shutil.copy2(args.binary, folder / ("Transio.exe" if target == "windows" else "transio"))
-            if args.server:
-                shutil.copy2(args.server, folder / ("transio-server" + suffix))
-            copy_documentation(folder)
-            if target == "linux":
-                shutil.copy2(ICONS / "Transio-512.png", folder / "transio.png")
-                shutil.copy2(ROOT / "packaging/transio.desktop", folder / "transio.desktop")
-                with tarfile.open(archive, "w:gz") as tar:
-                    tar.add(folder, arcname=folder.name)
-            else:
-                (folder / "Transio.ico").write_bytes(windows_icon())
-                shutil.copy2(ROOT / "packaging/Register-Transio.ps1", folder)
-                with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-                    for file in sorted(folder.rglob("*")):
-                        if file.is_file():
-                            zipped.write(file, arcname=file.relative_to(staging))
-        os.replace(archive, output)
+        result = staging / ("Transio" + extension)
+        installer(staging, args.binary, args.server, version, result)
+        os.replace(result, output)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=("linux", "macos", "windows"), required=True)
+    parser.add_argument("--target", choices=INSTALLERS, required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--server", type=Path)
     parser.add_argument("--output", type=Path, required=True)

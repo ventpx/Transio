@@ -2,11 +2,13 @@
 
 [项目首页](../README.md) · [开发与打包](development.md) · [本地 HTTP 服务](../server/README.md)
 
-## 从压缩包启动
+## 安装与启动
 
-- macOS 打开 `Transio.app` 后默认只在右上角菜单栏显示图标，Dock 中不显示应用图标。点击菜单栏图标，选择「输入翻译」即可打开主窗口。若希望启动时直接显示主窗口，可在「设置 → 高级 → 窗口」中关闭「启动时隐藏主窗口」。
-- Linux 解压后运行 `./transio`。使用桌面入口时，将 `transio` 放入 PATH，将 `transio.desktop` 放入 `~/.local/share/applications/`，将 `transio.png` 放入 `~/.local/share/icons/hicolor/512x512/apps/`。
-- Windows 解压后双击 `Transio.exe`。要启用 `transio://` 链接，在解压目录的 PowerShell 中运行 `./Register-Transio.ps1`。移动或移除应用前运行 `./Register-Transio.ps1 -Unregister`。脚本只操作当前用户的注册项。
+从 [GitHub Releases](https://github.com/ventpx/Transio/releases) 下载对应系统的安装包。更新前请先从菜单栏或托盘退出正在运行的 Transio。
+
+- **macOS（Apple Silicon）** 打开 `.dmg`，将 Transio 拖到「应用程序」，推出磁盘映像后从「应用程序」启动。默认只显示菜单栏图标。点击图标选择「输入翻译」即可打开主窗口。若希望启动时直接显示主窗口，可在「设置 → 高级 → 窗口」中关闭「启动时隐藏主窗口」。
+- **Windows x64** 运行 `.exe` 安装程序，按向导安装后从开始菜单打开。安装程序为当前用户注册 `transio://` 链接，并保留已有的其他程序关联。卸载时前往「设置 → 应用 → 已安装的应用」。
+- **Ubuntu / Debian amd64（glibc 2.39 及以上）** 双击 `.deb` 安装，或在下载目录执行 `sudo apt install ./文件名.deb`，将文件名替换为实际下载的包名。安装后从应用菜单或终端运行 `transio`。卸载时执行 `sudo apt remove transio`。
 
 系统注册成功后，打开 `transio://query?text=hello` 即可查询 hello。从源码启动请参阅[开发与打包](development.md)。
 

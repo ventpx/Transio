@@ -48,9 +48,13 @@ Once all three builds pass, the workflow uploads the following files, generates 
 
 | 平台 / Platform | 文件 / File |
 | --- | --- |
-| Windows x86-64 | `Transio-<tag>-windows-x86_64.zip` |
-| Linux x86-64 | `Transio-<tag>-linux-x86_64.tar.gz` |
-| macOS Apple Silicon | `Transio-<tag>-macos-arm64.zip` |
+| Windows x86-64 | `Transio-<tag>-windows-x86_64.exe` |
+| Ubuntu / Debian amd64 (glibc 2.39+) | `Transio-<tag>-linux-x86_64.deb` |
+| macOS Apple Silicon | `Transio-<tag>-macos-arm64.dmg` |
+
+升级前请先退出 Transio。Windows 运行安装向导，macOS 将应用拖到「应用程序」，Ubuntu 和 Debian 使用系统软件安装器打开 DEB。安装方法见[使用指南](usage.md)。
+
+Quit Transio before upgrading. Run the Windows installer, drag Transio into Applications on macOS, or open the DEB with your system package installer on Ubuntu or Debian. See the [user guide](usage.md) for details.
 
 在下载目录校验文件。macOS 和 Linux 可将校验命令的输出与 `SHA256SUMS` 对照，Windows 可在 PowerShell 中使用 `Get-FileHash`。
 
@@ -58,13 +62,13 @@ Verify downloads against `SHA256SUMS`. Run the command for your platform in the 
 
 ```sh
 # macOS
-shasum -a 256 Transio-v0.2.0-macos-arm64.zip
+shasum -a 256 Transio-v0.2.0-macos-arm64.dmg
 # Linux
-sha256sum Transio-v0.2.0-linux-x86_64.tar.gz
+sha256sum Transio-v0.2.0-linux-x86_64.deb
 ```
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Transio-v0.2.0-windows-x86_64.zip
+Get-FileHash -Algorithm SHA256 .\Transio-v0.2.0-windows-x86_64.exe
 ```
 
 ## 权限与重试 / Permissions and retries

@@ -52,20 +52,20 @@ jobs:
             platform: linux-x86_64
             system: linux
             suffix: ''
-            format: tar.gz
+            format: deb
           - runner: windows-2025
             platform: windows-x86_64
             system: windows
             suffix: '.exe'
-            format: zip
+            format: exe
           - runner: macos-15
             platform: macos-arm64
             system: macos
             suffix: ''
-            format: zip
+            format: dmg
     env:
       TRANSIO_VERSION: ${{ needs.version.outputs.version }}
-      ARCHIVE: Transio-${{ github.ref_name }}-${{ matrix.platform }}.${{ matrix.format }}
+      INSTALLER: Transio-${{ github.ref_name }}-${{ matrix.platform }}.${{ matrix.format }}
       PYTHON: ${{ matrix.system == 'windows' && 'python' || 'python3' }}
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -79,7 +79,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev tesseract-ocr tesseract-ocr-eng xvfb xauth dbus-x11 libxcursor1 libxrandr2 libxi6 libxinerama1 fonts-noto-cjk
+          sudo apt-get install -y dpkg-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev tesseract-ocr tesseract-ocr-eng xvfb xauth dbus-x11 libxcursor1 libxrandr2 libxi6 libxinerama1 fonts-noto-cjk
       - run: rustup update stable && rustup default stable
       - run: rustup component add rustfmt clippy
       - name: 验证软件渲染 / Verify software renderer
@@ -93,24 +93,56 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p iced_tiny_skia --lib
       - if: runner.os == 'Windows'
-        run: choco install tesseract --yes --no-progress
+        run: choco install tesseract nsis --yes --no-progress
       - run: cargo test --locked -p transio-platform --test recognition recognizes_local_english_image -- --ignored
         timeout-minutes: 5
       - run: cargo build --locked --release --workspace
-      - if: runner.os == 'Linux'
-        run: dbus-run-session -- xvfb-run -a python3 desktop/verification/smoke.py target/release/Transio
-      - if: runner.os != 'Linux'
-        run: $PYTHON desktop/verification/smoke.py target/release/Transio${{ matrix.suffix }}
       - name: 打包 / Package
         run: |
           "$PYTHON" packaging/package.py --target ${{ matrix.system }} \
             --binary target/release/Transio${{ matrix.suffix }} \
             --server target/release/transio-server${{ matrix.suffix }} \
-            --output "dist/$ARCHIVE"
+            --output "dist/$INSTALLER"
+      - name: 安装并验证 DEB / Install and test DEB
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends "./dist/$INSTALLER"
+          test -x /usr/bin/transio-server
+          test -f /usr/share/applications/transio.desktop
+          dbus-run-session -- xvfb-run -a python3 desktop/verification/smoke.py /usr/bin/transio
+      - name: 挂载并验证 DMG / Mount and test DMG
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/TransioVolume"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "dist/$INSTALLER"
+          trap 'hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          ditto "$mount/Transio.app" "$RUNNER_TEMP/Transio.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Transio.app"
+          test -x "$RUNNER_TEMP/Transio.app/Contents/MacOS/transio-server"
+          python3 desktop/verification/smoke.py "$RUNNER_TEMP/Transio.app/Contents/MacOS/Transio"
+      - name: 安装并卸载 EXE / Install and uninstall EXE
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Transio'
+          $setup = Start-Process -FilePath "dist\$env:INSTALLER" -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup failed ($($setup.ExitCode))" }
+          if (!(Test-Path "$app\transio-server.exe")) { throw 'Server missing' }
+          $protocol = 'HKCU:\Software\Classes\transio\shell\open\command'
+          if ((Get-Item $protocol).GetValue('') -ne ('"{0}\Transio.exe" "%1"' -f $app)) {
+            throw 'URL registration failed'
+          }
+          python desktop/verification/smoke.py "$app\Transio.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop test failed' }
+          $remove = Start-Process -FilePath "$app\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$app\Transio.exe") -or (Test-Path $protocol)) {
+            throw 'Uninstall failed'
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}
-          path: dist/${{ env.ARCHIVE }}
+          path: dist/${{ env.INSTALLER }}
           compression-level: 0
           if-no-files-found: error
           overwrite: true
@@ -138,10 +170,10 @@ jobs:
           CHANNEL: ${{ needs.version.outputs.channel }}
         run: |
           tag="$GITHUB_REF_NAME"
-          files=("Transio-$tag-linux-x86_64.tar.gz" "Transio-$tag-windows-x86_64.zip" "Transio-$tag-macos-arm64.zip")
-          tar -tzf "${files[0]}" > /dev/null
-          unzip -tq "${files[1]}"
-          unzip -tq "${files[2]}"
+          files=("Transio-$tag-linux-x86_64.deb" "Transio-$tag-windows-x86_64.exe" "Transio-$tag-macos-arm64.dmg")
+          dpkg-deb --info "${files[0]}"
+          test "$(head -c 2 "${files[1]}")" = MZ
+          test "$(tail -c 512 "${files[2]}" | head -c 4)" = koly
           sha256sum "${files[@]}" > SHA256SUMS
           if [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" != "$GITHUB_SHA" ]]; then
             echo '::error::Tag no longer points to the commit that was built'
@@ -162,5 +194,6 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+          notes="$notes"$'\n\nWindows x64 · .exe | macOS Apple Silicon · .dmg | Ubuntu/Debian amd64 (glibc 2.39+) · .deb'
           gh release create "$tag" --verify-tag --title "Transio $tag" --generate-notes \
             --notes "$notes" "${flags[@]}" "${files[@]}" SHA256SUMS
