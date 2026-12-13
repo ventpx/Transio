@@ -509,7 +509,14 @@ impl Studio {
                     .content_fit(iced::ContentFit::Fill)
                     .width(Fill)
                     .height(Fill),
-                canvas(Drawing { scale, pad, ed }).width(Fill).height(Fill)
+                canvas(Drawing {
+                    scale,
+                    pad,
+                    ed,
+                    zoomed: s.zoom > 1.
+                })
+                .width(Fill)
+                .height(Fill)
             ]
             .width(pixels.width * scale)
             .height(pixels.height * scale);
@@ -855,16 +862,23 @@ impl canvas::Program<Action, Theme> for Area<'_> {
     }
 }
 
+#[derive(Default)]
+struct StrokeInput {
+    pointer: Option<Point>,
+    dragging: bool,
+}
+
 struct Drawing<'a> {
+    zoomed: bool,
     scale: f32,
     pad: f32,
     ed: &'a Editor,
 }
 impl canvas::Program<Action, Theme> for Drawing<'_> {
-    type State = bool;
+    type State = StrokeInput;
     fn update(
         &self,
-        drag: &mut bool,
+        input: &mut StrokeInput,
         event: &iced::Event,
         b: Rectangle,
         cursor: mouse::Cursor,
@@ -872,26 +886,35 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
         let iced::Event::Mouse(e) = event else {
             return None;
         };
-        let position = || {
-            let cursor = if let mouse::Event::CursorMoved { position } = e {
-                mouse::Cursor::Available(*position)
-            } else {
-                cursor
-            };
-            local(cursor, b)
-                .map(|p| Point::new(p.x / self.scale - self.pad, p.y / self.scale - self.pad))
-        };
+        let source =
+            |p: Point| Point::new(p.x / self.scale - self.pad, p.y / self.scale - self.pad);
         let change = match e {
+            mouse::Event::CursorMoved { position } => {
+                // In a burst, the shared cursor can already be at mouse-up.
+                // Retain the event immediately before the press. A zoomed
+                // scrollable supplies translated coordinates via the cursor.
+                let sample = if self.zoomed {
+                    cursor.land()
+                } else {
+                    mouse::Cursor::Available(*position)
+                };
+                input.pointer = sample.position_in(b);
+                if !input.dragging {
+                    return (self.ed.tool == Tool::Mosaic).then(canvas::Action::request_redraw);
+                }
+                Edit::Move(source(local(sample, b)?))
+            }
             mouse::Event::ButtonPressed(mouse::Button::Left) if cursor.is_over(b) => {
-                *drag = true;
-                Edit::Down(position()?, 6. / self.scale)
+                let p = input
+                    .pointer
+                    .take()
+                    .filter(|_| !self.zoomed)
+                    .or_else(|| cursor.position_in(b))?;
+                input.dragging = true;
+                Edit::Down(source(p), 6. / self.scale)
             }
-            mouse::Event::CursorMoved { .. } if *drag => Edit::Move(position()?),
-            mouse::Event::CursorMoved { .. } if self.ed.tool == Tool::Mosaic => {
-                return Some(canvas::Action::request_redraw());
-            }
-            mouse::Event::ButtonReleased(mouse::Button::Left) if *drag => {
-                *drag = false;
+            mouse::Event::ButtonReleased(mouse::Button::Left) if input.dragging => {
+                *input = StrokeInput::default();
                 Edit::Up
             }
             _ => return None,
@@ -900,7 +923,7 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
     }
     fn draw(
         &self,
-        _: &bool,
+        _: &StrokeInput,
         renderer: &iced::Renderer,
         _: &Theme,
         b: Rectangle,
@@ -924,8 +947,15 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
         }
         vec![frame.into_geometry()]
     }
-    fn mouse_interaction(&self, drag: &bool, _: Rectangle, _: mouse::Cursor) -> mouse::Interaction {
-        if *drag && self.ed.tool == Tool::Select {
+    fn mouse_interaction(
+        &self,
+        input: &StrokeInput,
+        b: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if !cursor.is_over(b) && !input.dragging {
+            mouse::Interaction::None
+        } else if input.dragging && self.ed.tool == Tool::Select {
             mouse::Interaction::Grabbing
         } else if self.ed.tool == Tool::Select {
             mouse::Interaction::Pointer
@@ -938,6 +968,50 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_mouse_events_preserve_the_start_of_a_brush_stroke() {
+        use canvas::Program;
+        let mut editor = Editor::new(3.);
+        editor.tool = Tool::Mosaic;
+        let drawing = Drawing {
+            zoomed: false,
+            scale: 0.5,
+            pad: 0.,
+            ed: &editor,
+        };
+        let mut state = StrokeInput::default();
+        let bounds = Rectangle {
+            x: 100.,
+            y: 50.,
+            width: 300.,
+            height: 200.,
+        };
+        let end = Point::new(310., 110.);
+        let mut send = |event| {
+            drawing
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(event),
+                    bounds,
+                    mouse::Cursor::Available(end),
+                )
+                .and_then(|action| action.into_inner().0)
+        };
+        send(mouse::Event::CursorMoved {
+            position: Point::new(120., 90.),
+        });
+        assert!(
+            matches!(send(mouse::Event::ButtonPressed(mouse::Button::Left)),Some(Action::Change(Edit::Down(p,_))) if p == Point::new(40.,80.))
+        );
+        assert!(
+            matches!(send(mouse::Event::CursorMoved{position:end}),Some(Action::Change(Edit::Move(p))) if p == Point::new(420.,120.))
+        );
+        assert!(matches!(
+            send(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            Some(Action::Change(Edit::Up))
+        ));
+    }
 
     #[test]
     fn toolbar_follows_selection_without_covering_the_art() {
