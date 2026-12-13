@@ -239,7 +239,6 @@ struct App {
     blocked_input: String,
     pending_import: Option<Box<migration::Import>>,
     metadata: Option<transio_services::anki::Metadata>,
-    capture_only: bool,
     preview: preview::Preview,
     #[cfg(target_os = "macos")]
     replacing: bool,
@@ -499,7 +498,10 @@ enum Message {
     Capture,
     Selection,
     Show,
-    ExternalDone(window::Id, window::Mode, u64, Result<String, String>),
+    CaptureFailed(window::Mode, String),
+    ScreenshotReady(u64, PathBuf),
+    ScreenshotPreview(u64, Option<iced::widget::image::Handle>),
+    SilentOcrDone(window::Mode, Result<String, String>),
     Escape,
 }
 
@@ -558,7 +560,6 @@ impl App {
             blocked_input: String::new(),
             pending_import: None,
             metadata: None,
-            capture_only: false,
             preview: Default::default(),
             #[cfg(target_os = "macos")]
             replacing: false,
@@ -989,6 +990,10 @@ impl App {
     }
 
     fn query(&mut self) -> Task<Message> {
+        // A pending typing debounce still refers to the previous editor contents.
+        if self.current.active_screenshot().is_some() {
+            return Task::none();
+        }
         let input = self.current.editor.text().trim().to_owned();
         if input.is_empty() {
             return Task::none();
@@ -2051,27 +2056,58 @@ impl App {
             Message::Capture | Message::CaptureOnly if !self.ocr_running => {
                 let ocr = recognition::Recognition::new(self);
                 let version = self.current.editor_version;
-                self.capture_only = matches!(message, Message::CaptureOnly);
+                let silent = matches!(message, Message::CaptureOnly);
                 self.ocr_running = true;
                 self.current.notice = None;
-                return Task::done(self.current.id).then(move |id| {
-                    let ocr = ocr.clone();
-                    window::mode(id).then(move |original_mode| {
-                        let ocr = ocr.clone();
-                        window::set_mode(id, window::Mode::Hidden).chain(Task::perform(
-                            async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                                ocr.run(recognition::Input::Selection).await
-                            },
-                            move |result| Message::ExternalDone(id, original_mode, version, result),
-                        ))
-                    })
+                let id = self.current.id;
+                return window::mode(id).then(move |mode| {
+                    window::set_mode(id, window::Mode::Hidden)
+                        .chain(ocr.clone().screenshot(mode, version, silent))
                 });
             }
-            Message::ExternalDone(id, mode, _, result) if self.capture_only => {
+            Message::CaptureFailed(mode, error) => {
                 self.ocr_running = false;
-                self.capture_only = false;
-                let restore = window::set_mode(id, mode);
+                self.current.notice = Some(error);
+                return window::set_mode(self.current.id, mode);
+            }
+            Message::ScreenshotReady(version, path) => {
+                if self.current.editor_version != version {
+                    return Task::none();
+                }
+                self.cancel_queries();
+                let token = self.generation;
+                self.current.screenshot = Some(windows::Screenshot {
+                    token,
+                    version,
+                    thumbnail: None,
+                });
+                // Preview decoding is optional and must never delay the window or OCR.
+                let preview = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || preview::thumbnail(&path))
+                            .await
+                            .ok()
+                            .flatten()
+                    },
+                    move |image| Message::ScreenshotPreview(token, image),
+                );
+                let id = self.current.id;
+                let show = self
+                    .position_pane(id, self.current.kind)
+                    .chain(window::set_mode(id, window::Mode::Windowed))
+                    .chain(window::gain_focus(id));
+                return Task::batch([show, preview]);
+            }
+            Message::ScreenshotPreview(token, image) => {
+                if let Some(progress) = &mut self.current.screenshot
+                    && progress.token == token
+                {
+                    progress.thumbnail = image;
+                }
+            }
+            Message::SilentOcrDone(mode, result) => {
+                self.ocr_running = false;
+                let restore = window::set_mode(self.current.id, mode);
                 return match result {
                     Ok(text) if !text.trim().is_empty() => {
                         restore.chain(iced::clipboard::write(text))
@@ -2082,18 +2118,6 @@ impl App {
                     }
                     _ => restore,
                 };
-            }
-            Message::ExternalDone(id, mode, version, result) => {
-                return window::set_mode(
-                    id,
-                    if result.is_ok() {
-                        window::Mode::Windowed
-                    } else {
-                        mode
-                    },
-                )
-                .chain(window::gain_focus(id))
-                .chain(self.update(Message::Recognized(version, result)));
             }
             Message::Capture | Message::CaptureOnly => {}
             Message::PickImage if !self.ocr_running => {
@@ -2116,13 +2140,17 @@ impl App {
                 let ocr = recognition::Recognition::new(self);
                 let version = self.current.editor_version;
                 self.ocr_running = true;
-                self.capture_only = false;
                 self.current.notice = None;
                 return Task::perform(ocr.run(input), move |r| Message::Recognized(version, r));
             }
             Message::ImagePicked(_) | Message::ClipboardOcr | Message::PickImage => {}
             Message::Recognized(version, result) => {
                 self.ocr_running = false;
+                if self.current.screenshot.take().is_some()
+                    && self.current.editor_version != version
+                {
+                    return Task::none();
+                }
                 match result {
                     Ok(value)
                         if self.current.editor_version == version && !value.trim().is_empty() =>
@@ -2130,6 +2158,7 @@ impl App {
                         self.current.editor = text_editor::Content::with_text(&value);
                         self.current.editor_version += 1;
                         self.current.show_input = true;
+                        self.current.selection_error = None;
                         let copy = if OptionKey::CopyOcr.enabled(&self.preferences) {
                             iced::clipboard::write(value)
                         } else {

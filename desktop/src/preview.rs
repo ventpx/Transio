@@ -33,6 +33,33 @@ pub struct Document {
     pixels: RgbaImage,
 }
 
+fn preview_pixels(path: &std::path::Path, max_w: u32, max_h: u32) -> Result<RgbaImage, String> {
+    let decoder = ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 40_000_000 {
+        return Err("Image exceeds the 40 megapixel preview limit.".into());
+    }
+    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    Ok(if w > max_w || h > max_h {
+        decoded.thumbnail(max_w, max_h).into_rgba8()
+    } else {
+        decoded.into_rgba8()
+    })
+}
+
+pub fn thumbnail(path: &std::path::Path) -> Option<Handle> {
+    let pixels = preview_pixels(path, 600, 260).ok()?;
+    Some(Handle::from_rgba(
+        pixels.width(),
+        pixels.height(),
+        pixels.into_raw(),
+    ))
+}
+
 impl Document {
     fn load(
         input: Action,
@@ -67,21 +94,7 @@ impl Document {
         if !path.is_file() {
             return Err("Choose an image file.".into());
         }
-        let decoder = ImageReader::open(&path)
-            .and_then(|r| r.with_guessed_format())
-            .map_err(|e| e.to_string())?
-            .into_decoder()
-            .map_err(|e| e.to_string())?;
-        let (w, h) = decoder.dimensions();
-        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 40_000_000 {
-            return Err("Image exceeds the 40 megapixel preview limit.".into());
-        }
-        let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-        let pixels = if w.max(h) > 1600 {
-            decoded.thumbnail(1600, 1600).into_rgba8()
-        } else {
-            decoded.into_rgba8()
-        };
+        let pixels = preview_pixels(&path, 1600, 1600)?;
         let handle = Handle::from_rgba(pixels.width(), pixels.height(), pixels.as_raw().clone());
         if sender.try_send(handle).is_err() {
             return Ok(None);

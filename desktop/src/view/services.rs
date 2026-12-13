@@ -61,7 +61,7 @@ pub(super) fn split<'a>(
         let active = app.service_detail.as_ref() == Some(s);
         let toggle = s.clone();
         let entry = button(
-            row![icon(s), text(name).size(13).width(Fill)]
+            row![icon(app, s), text(name).size(13).width(Fill)]
                 .spacing(7)
                 .align_y(Alignment::Center),
         )
@@ -141,7 +141,7 @@ pub(super) fn split<'a>(
         let on = order.iter().any(|k| *k == s.key());
         let service = s.clone();
         let header = row![
-            icon(s),
+            icon(app, s),
             text(service_title(app, s))
                 .size(17)
                 .font(STRONG)
@@ -220,7 +220,7 @@ pub(super) fn split<'a>(
                             .size(12)
                             .width(20)
                             .style(theme::caption),
-                        icon(service),
+                        icon(app, service),
                         text(name).size(13).width(Fill),
                         container(chevron(app, false)).center_y(22)
                     ]

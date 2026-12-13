@@ -1,14 +1,18 @@
 //! Acquire a single image, then run only the OCR engine the user requested.
 //! Local recognition never falls back to a network service.
-use crate::{App, OptionKey, Service, settings::OcrEngine};
+use crate::{App, Message, OptionKey, Service, settings::OcrEngine};
 use crate::{Credentials, Preferences};
+use iced::{
+    Task,
+    futures::{Stream, StreamExt, stream},
+    window,
+};
 use std::path::{Path, PathBuf};
 use transio_services::{PROFILES, Provider, ServiceError};
 
 pub enum Input {
     File(PathBuf),
     Clipboard,
-    Selection,
 }
 
 pub enum OcrTest {
@@ -204,23 +208,36 @@ impl Recognition {
             .contains("translation practice"))
     }
 
+    pub fn screenshot(self, mode: window::Mode, version: u64, silent: bool) -> Task<Message> {
+        Task::future(async move {
+            // Let the hidden window leave the screen before starting the system picker.
+            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            let captured = match self.config_error() {
+                Some(error) => Err(error.to_owned()),
+                None => temporary_image(transio_platform::capture_image).await,
+            };
+            (self, captured)
+        })
+        .then(move |(ocr, captured)| {
+            Task::stream(screenshot_events(
+                mode,
+                version,
+                silent,
+                captured,
+                async move |path| ocr.run(Input::File(path)).await,
+            ))
+        })
+    }
+
     pub async fn run(self, source: Input) -> Result<String, String> {
         let engine = self.engine?;
-        let (path, _guard) = tokio::task::spawn_blocking(move || {
-            if let Input::File(path) = source {
-                return Ok::<_, String>((path, None));
+        let (path, _guard) = match source {
+            Input::File(path) => (path, None),
+            Input::Clipboard => {
+                let (path, dir) = temporary_image(clipboard_png).await?;
+                (path, Some(dir))
             }
-            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let path = dir.path().join("selection.png");
-            match source {
-                Input::Selection => transio_platform::capture_image(&path)?,
-                Input::Clipboard => clipboard_png(&path)?,
-                Input::File(_) => unreachable!(),
-            }
-            Ok((path, Some(dir)))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        };
         let error = |e| error_message(e, self.chinese, self.ollama);
         match engine {
             Engine::Vision(model) => transio_services::vision_ocr(&model, &path, &self.language)
@@ -248,6 +265,46 @@ impl Recognition {
     }
 }
 
+// Yield the selection before the recognition future is even polled.
+fn screenshot_events(
+    mode: window::Mode,
+    version: u64,
+    silent: bool,
+    captured: Result<(PathBuf, tempfile::TempDir), String>,
+    recognize: impl AsyncFnOnce(PathBuf) -> Result<String, String>,
+) -> impl Stream<Item = Message> {
+    let ready = captured
+        .as_ref()
+        .ok()
+        .filter(|_| !silent)
+        .map(|(path, _)| Message::ScreenshotReady(version, path.clone()));
+    stream::iter(ready).chain(stream::once(async move {
+        let (path, _guard) = match captured {
+            Ok(image) => image,
+            Err(error) => return Message::CaptureFailed(mode, error),
+        };
+        let result = recognize(path).await;
+        if silent {
+            Message::SilentOcrDone(mode, result)
+        } else {
+            Message::Recognized(version, result)
+        }
+    }))
+}
+
+async fn temporary_image(
+    write: fn(&Path) -> Result<(), String>,
+) -> Result<(PathBuf, tempfile::TempDir), String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = dir.path().join("selection.png");
+        write(&path)?;
+        Ok((path, dir))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 pub(crate) fn clipboard_png(path: &Path) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     let pixels = clipboard.get_image().map_err(|e| e.to_string())?;
@@ -267,6 +324,67 @@ pub(crate) fn clipboard_png(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::futures::FutureExt;
+
+    #[test]
+    fn screenshot_is_visible_before_ocr_starts_and_cleaned_up_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selection.png");
+        std::fs::write(
+            &path,
+            include_bytes!("../../platform/tests/fixtures/english.png"),
+        )
+        .unwrap();
+        let started = std::cell::Cell::new(false);
+        let events = screenshot_events(
+            window::Mode::Hidden,
+            4,
+            false,
+            Ok((path.clone(), dir)),
+            async |file| {
+                started.set(true);
+                assert!(file.exists());
+                Err("OCR failed".to_owned())
+            },
+        );
+        let mut events = std::pin::pin!(events);
+        assert!(
+            matches!(events.next().now_or_never().unwrap(), Some(Message::ScreenshotReady(4, p)) if p == path)
+        );
+        assert!(!started.get());
+        assert!(
+            matches!(crate::preview::thumbnail(&path), Some(iced::widget::image::Handle::Rgba {width, height, ..}) if width <= 600 && height <= 260)
+        );
+        assert!(matches!(
+            events.next().now_or_never().unwrap(),
+            Some(Message::Recognized(4, Err(_)))
+        ));
+        assert!(started.get());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn cancelled_and_silent_screenshots_skip_progress() {
+        let hidden = window::Mode::Hidden;
+        let cancelled = screenshot_events(hidden, 1, false, Err("cancelled".into()), async |_| {
+            panic!("unexpected OCR")
+        });
+        assert!(matches!(
+            cancelled
+                .collect::<Vec<_>>()
+                .now_or_never()
+                .unwrap()
+                .as_slice(),
+            [Message::CaptureFailed(window::Mode::Hidden, _)]
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let captured = Ok((dir.path().join("selection.png"), dir));
+        let silent = screenshot_events(hidden, 2, true, captured, async |_| Ok("copied".into()));
+        assert!(
+            matches!(silent.collect::<Vec<_>>().now_or_never().unwrap().as_slice(),
+                [Message::SilentOcrDone(window::Mode::Hidden, Ok(s))] if s == "copied")
+        );
+    }
 
     #[test]
     fn service_cards_and_ocr_use_the_same_catalog_defaults() {

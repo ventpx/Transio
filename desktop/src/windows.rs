@@ -63,7 +63,14 @@ impl TitleBar {
     }
 }
 
+pub(super) struct Screenshot {
+    pub token: u64,
+    pub version: u64,
+    pub thumbnail: Option<iced::widget::image::Handle>,
+}
+
 pub(super) struct Pane {
+    pub screenshot: Option<Screenshot>,
     pub id: window::Id,
     pub kind: WindowKind,
     pub pinned: bool,
@@ -107,6 +114,7 @@ impl Pane {
             action_index: None,
             layout_version: 0,
             editor_version: 0,
+            screenshot: None,
             growth: Default::default(),
             query_size: size,
             notice: None,
@@ -126,6 +134,12 @@ impl Pane {
                 WindowKind::Fixed => OptionKey::ShowFixedLanguages.enabled(p),
             },
         }
+    }
+
+    pub fn active_screenshot(&self) -> Option<&Screenshot> {
+        self.screenshot
+            .as_ref()
+            .filter(|s| s.version == self.editor_version)
     }
 
     pub fn stop_detection(&mut self) {
@@ -309,6 +323,13 @@ impl App {
                 return self.save_preferences(true);
             }
             Message::CloseWindow(id) if self.pane(id).is_some() => (id, Message::CloseWindow(id)),
+            // Global shortcuts and the tray have no originating editor. Bind the
+            // whole capture, including its asynchronous replies, to the chosen pane.
+            Message::Capture if !self.ocr_running => {
+                let (id, open) = self.ensure_pane(self.preferences.shortcut_window);
+                let capture = self.route(Message::In(id, Box::new(Message::Capture)));
+                return open.chain(capture);
+            }
             Message::Window(kind, text) => return self.show_pane(kind, text),
             Message::SelectionReady(kind, version, result) => {
                 self.ocr_running = false;
@@ -431,62 +452,47 @@ impl App {
             .chain(operation::focus(self.current.input_id()))
     }
 
+    fn ensure_pane(&mut self, kind: WindowKind) -> (window::Id, Task<Message>) {
+        if let Some(pane) = self.find_kind(kind) {
+            return (pane.id, Task::none());
+        }
+        let mut settings = main_settings();
+        // Opening a capture target must not show it in the screenshot.
+        settings.visible = false;
+        settings.size = iced::Size::new(if kind == WindowKind::Mini { 340. } else { 380. }, 302.);
+        settings.min_size = Some(iced::Size::new(300., 112.));
+        if OptionKey::Pinned.enabled(&self.preferences) {
+            settings.level = window::Level::AlwaysOnTop;
+        }
+        let size = settings.size;
+        let (id, task) = window::open(settings);
+        self.others
+            .push(Pane::new(id, kind, &self.preferences, size));
+        (id, task.discard())
+    }
+
     fn show_pane(&mut self, kind: WindowKind, value: Option<String>) -> Task<Message> {
-        let mut open = Task::none();
-        let mut newly_opened = false;
-        let place = match kind {
-            WindowKind::Main => Position::Former,
-            WindowKind::Mini => self.preferences.mini_position,
-            WindowKind::Fixed => self.preferences.fixed_position,
-        };
-        let id = if kind == WindowKind::Main {
-            self.main_window
-        } else if let Some(pane) = self.others.iter().find(|p| p.kind == kind) {
-            pane.id
-        } else {
-            let mut settings = main_settings();
-            settings.size =
-                iced::Size::new(if kind == WindowKind::Mini { 340. } else { 380. }, 302.);
-            settings.min_size = Some(iced::Size::new(300., 112.));
-            if OptionKey::Pinned.enabled(&self.preferences) {
-                settings.level = window::Level::AlwaysOnTop;
-            }
-            let size = settings.size;
-            let (id, task) = window::open(settings);
-            self.others
-                .push(Pane::new(id, kind, &self.preferences, size));
-            newly_opened = true;
-            open = task.discard();
-            id
-        };
-        let pane = self.pane(id).unwrap();
-        let size = pane.query_size;
-        let cursor = selection::cursor();
-        let position = if place == Position::Former && !newly_opened {
-            Task::none()
-        } else {
-            window::monitor_size(id).then(move |screen| {
-                let Some(screen) = screen else {
-                    return Task::none();
-                };
-                let center = iced::Point::new(
-                    (screen.width - size.width) / 2.,
-                    (screen.height - size.height) / 2.,
-                );
-                let position = match place {
-                    Position::Mouse => {
-                        cursor.map_or(center, |point| limit_to_screen(point, screen, size))
-                    }
-                    Position::Right => {
-                        iced::Point::new((screen.width - size.width - 18.).max(0.), 55.)
-                    }
-                    _ => center,
-                };
-                window::move_to(id, position)
-            })
-        };
+        let (id, open) = self.ensure_pane(kind);
+        let position = self.position_pane(id, kind);
         let launch = self.route(Message::In(id, Box::new(Message::Present(value))));
         open.chain(position).chain(launch)
+    }
+
+    pub(super) fn position_pane(&self, id: window::Id, kind: WindowKind) -> Task<Message> {
+        let place = pane_position(&self.preferences, kind);
+        if place == Position::Former {
+            // A new pane already starts centered, as specified by main_settings.
+            return Task::none();
+        }
+        let cursor = selection::cursor();
+        let screen = display_frame(id, cursor);
+        screen.then(move |frame| {
+            let Some(frame) = frame else {
+                return Task::none();
+            };
+            window::size(id)
+                .then(move |size| window::move_to(id, placement(place, frame, size, cursor)))
+        })
     }
 
     pub fn present(&mut self, value: Option<String>) -> Task<Message> {
@@ -521,14 +527,58 @@ impl App {
     }
 }
 
-fn limit_to_screen(point: iced::Point, screen: iced::Size, size: iced::Size) -> iced::Point {
-    let mut p = point + iced::Vector::new(10., 14.);
-    // A global point outside the primary display belongs to another monitor.
-    if (0.0..=screen.width).contains(&point.x) && (0.0..=screen.height).contains(&point.y) {
-        p.x = p.x.min((screen.width - size.width - 6.).max(0.));
-        p.y = p.y.min((screen.height - size.height - 6.).max(0.));
+fn pane_position(prefs: &Preferences, kind: WindowKind) -> Position {
+    match kind {
+        WindowKind::Main => Position::Former,
+        WindowKind::Mini => prefs.mini_position,
+        WindowKind::Fixed => prefs.fixed_position,
     }
-    p
+}
+
+fn display_frame(id: window::Id, _cursor: Option<iced::Point>) -> Task<Option<iced::Rectangle>> {
+    // On macOS the hidden window may still be on a different display. Use the
+    // screen where the selection ended, including its global origin in points.
+    #[cfg(target_os = "macos")]
+    if let Some(point) = _cursor {
+        use core_graphics::display::CGDisplay;
+        if let Ok(displays) = CGDisplay::active_displays() {
+            for display in displays {
+                let bounds = CGDisplay::new(display).bounds();
+                let frame = iced::Rectangle {
+                    x: bounds.origin.x as f32,
+                    y: bounds.origin.y as f32,
+                    width: bounds.size.width as f32,
+                    height: bounds.size.height as f32,
+                };
+                if frame.contains(point) {
+                    return Task::done(Some(frame));
+                }
+            }
+        }
+    }
+    window::monitor_size(id).map(|size| size.map(iced::Rectangle::with_size))
+}
+
+fn placement(
+    place: Position,
+    frame: iced::Rectangle,
+    size: iced::Size,
+    cursor: Option<iced::Point>,
+) -> iced::Point {
+    let width = frame.width - size.width;
+    let height = frame.height - size.height;
+    match (place, cursor) {
+        (Position::Right, _) => iced::Point::new(frame.x + (width - 18.).max(0.), frame.y + 55.),
+        (Position::Mouse, Some(point)) => {
+            let mut p = point + iced::Vector::new(10., 14.);
+            if frame.contains(point) {
+                p.x = p.x.min(frame.x + (width - 6.).max(0.));
+                p.y = p.y.min(frame.y + (height - 6.).max(0.));
+            }
+            p
+        }
+        _ => iced::Point::new(frame.x + width / 2., frame.y + height / 2.),
+    }
 }
 
 fn selected_input(text: &str, p: &Preferences) -> String {
@@ -553,10 +603,72 @@ fn selected_input(text: &str, p: &Preferences) -> String {
         .join(join)
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn right_aligned_capture_stays_on_the_selected_display_regardless_of_cursor() {
+        let prefs = Preferences {
+            shortcut_window: WindowKind::Fixed,
+            fixed_position: Position::Right,
+            mini_position: Position::Mouse,
+            ..Preferences::default()
+        };
+        let place = pane_position(&prefs, prefs.shortcut_window);
+        let frame = iced::Rectangle {
+            x: -1440.,
+            y: -120.,
+            width: 1440.,
+            height: 900.,
+        };
+        let size = iced::Size::new(380., 302.);
+        for point in [iced::Point::new(-1370., 80.), iced::Point::new(-75., 740.)] {
+            assert_eq!(
+                placement(place, frame, size, Some(point)),
+                iced::Point::new(-398., -65.)
+            );
+        }
+        let mini = Preferences {
+            shortcut_window: WindowKind::Mini,
+            mini_position: Position::Right,
+            fixed_position: Position::Mouse,
+            ..prefs
+        };
+        let place = pane_position(&mini, mini.shortcut_window);
+        assert_eq!(
+            placement(place, frame, iced::Size::new(340., 302.), None),
+            iced::Point::new(-358., -65.)
+        );
+    }
+
+    #[test]
+    fn pane_placement_respects_center_mouse_and_previous_position() {
+        let prefs = Preferences {
+            mini_position: Position::Mouse,
+            fixed_position: Position::Center,
+            ..Preferences::default()
+        };
+        let frame = iced::Rectangle::with_size(iced::Size::new(1440., 900.));
+        let size = iced::Size::new(380., 302.);
+        let cursor = Some(iced::Point::new(120., 90.));
+        assert_eq!(
+            placement(pane_position(&prefs, WindowKind::Mini), frame, size, cursor),
+            iced::Point::new(130., 104.)
+        );
+        assert_eq!(
+            placement(
+                pane_position(&prefs, WindowKind::Fixed),
+                frame,
+                size,
+                cursor
+            ),
+            iced::Point::new(530., 299.)
+        );
+        assert_eq!(pane_position(&prefs, WindowKind::Main), Position::Former);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn returning_from_settings_only_clears_a_granted_permission() {
         let mut pane = Pane::new(
@@ -578,6 +690,7 @@ mod tests {
         assert_eq!(pane.selection_error, Some(SelectionError::NoSelection));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn title_controls_share_native_axis_and_clear_zoom_button() {
         for (center, right) in [(16., 69.), (14., 66.5), (11., 61.)] {

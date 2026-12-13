@@ -246,7 +246,46 @@ fn selection_notice<'a>(app: &App, error: &'a SelectionError) -> Ui<'a> {
     reading_text(message, 13).style(theme::caption).into()
 }
 
+fn screenshot_progress<'a>(app: &App, pane: &Pane, preview: Option<&image::Handle>) -> Ui<'a> {
+    let tools = row![
+        pin_button(app, pane.pinned, Message::Pin),
+        space::horizontal()
+    ];
+    let mut body = column![].spacing(12).align_x(Alignment::Center);
+    if let Some(handle) = preview {
+        body = body.push(
+            container(
+                image(handle.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(iced::ContentFit::Contain),
+            )
+            .max_height(130),
+        );
+    }
+    body = body.push(
+        text(app.label("Recognizing screenshot…", "正在识别截图…"))
+            .font(STRONG)
+            .size(15),
+    );
+    column![
+        title_strip(
+            app,
+            container(tools).padding(iced::Padding::default().left(app.title_bar.leading)),
+            TITLE_HEIGHT,
+            Message::Drag,
+        ),
+        container(section_card(body.width(Fill)).padding(12))
+            .padding([5, 12])
+            .center_y(Fill)
+    ]
+    .into()
+}
+
 fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
+    if let Some(progress) = pane.active_screenshot() {
+        return screenshot_progress(app, pane, progress.thumbnail.as_ref());
+    }
     let l = |en, zh| app.label(en, zh);
     let input = pane.editor.text();
     let typed = !input.trim().is_empty();
@@ -462,7 +501,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         let services = App::services_for(&app.preferences, pane.kind);
         let mut summary = row![].spacing(7).align_y(Alignment::Center);
         for s in services.iter().take(3) {
-            summary = summary.push(icon(s));
+            summary = summary.push(icon(app, s));
         }
         let title = match services.len() {
             0 => l("Add a translation service", "添加翻译服务").to_owned(),
@@ -549,7 +588,7 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
     let l = |en, zh| app.label(en, zh);
     let heading = button(
         row![
-            icon(&card.service),
+            icon(app, &card.service),
             text(service_title(app, &card.service))
                 .font(STRONG)
                 .size(14)

@@ -657,7 +657,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                             |v| Message::SelectionWindow(true, v)
                         ),
                         choose(
-                            l("On selection shortcut", "快捷键划词"),
+                            l("Selection & screenshot shortcuts", "快捷键划词与截图翻译"),
                             modes,
                             p.shortcut_window,
                             |v| Message::SelectionWindow(false, v)

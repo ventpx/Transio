@@ -31,14 +31,34 @@ asset!(ICON_DOUBAO, "icon-doubao.png");
 asset!(ICON_GEMINI, "icon-gemini.png");
 asset!(ICON_GITHUBCOPILOT, "icon-githubcopilot.png");
 asset!(ICON_GROQ, "icon-groq.png");
+// The software renderer ignores image corner radii. Clip the square site
+// icon once at its original resolution, before the renderer downsamples it.
+static ICON_MIMO: LazyLock<image::Handle> = LazyLock::new(|| {
+    let mut pixels =
+        ::image::load_from_memory(include_bytes!("../../assets/controls/icon-mimo.png"))
+            .expect("bundled MiMo PNG")
+            .into_rgba8();
+    let (w, h) = pixels.dimensions();
+    let radius = w.min(h) as f32 * 4.0 / 18.0;
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        let dx = (radius - x.min(w - 1 - x) as f32 - 0.5).max(0.0);
+        let dy = (radius - y.min(h - 1 - y) as f32 - 0.5).max(0.0);
+        if dx * dx + dy * dy > radius * radius {
+            pixel[3] = 0;
+        }
+    }
+    image::Handle::from_rgba(w, h, pixels.into_raw())
+});
 asset!(ICON_MINIMAX, "icon-minimax.png");
 asset!(ICON_NIUTRANS, "icon-niutrans.png");
 asset!(ICON_QIANFAN, "icon-qianfan.png");
+asset!(ICON_QWEN, "icon-qwen.png");
+asset!(ICON_QWEN_DARK, "icon-qwen-dark.png");
 asset!(ICON_TOKENHUB, "icon-tokenhub.png");
 asset!(ICON_VOLCANO, "icon-volcano.png");
 asset!(ICON_ZHIPU, "icon-zhipu.png");
 
-fn profile_icon(name: &str) -> &'static LazyLock<image::Handle> {
+fn profile_icon(name: &str, dark: bool) -> &'static LazyLock<image::Handle> {
     match name {
         "AntigravityCLI" => &ICON_ANTIGRAVITYCLI,
         "Apple" => &ICON_APPLE,
@@ -54,9 +74,12 @@ fn profile_icon(name: &str) -> &'static LazyLock<image::Handle> {
         "Gemini" => &ICON_GEMINI,
         "GitHubCopilot" => &ICON_GITHUBCOPILOT,
         "Groq" => &ICON_GROQ,
+        "MiMo" => &ICON_MIMO,
         "MiniMax" => &ICON_MINIMAX,
         "NiuTrans" => &ICON_NIUTRANS,
         "Qianfan" => &ICON_QIANFAN,
+        "Qwen" if dark => &ICON_QWEN_DARK,
+        "Qwen" => &ICON_QWEN,
         "TokenHub" => &ICON_TOKENHUB,
         "Volcano" => &ICON_VOLCANO,
         "Zhipu" => &ICON_ZHIPU,
@@ -74,18 +97,7 @@ asset!(SWAP_DARK, "swap-dark.png");
 asset!(PIN, "pin.png");
 asset!(PINNED, "pinned.png");
 
-fn monogram(letter: &'static str, color: Color) -> Ui<'static> {
-    container(text(letter).size(12).font(STRONG).color(Color::WHITE))
-        .center(18)
-        .style(move |_| container::Style {
-            background: Some(color.into()),
-            border: Border::default().rounded(5),
-            ..Default::default()
-        })
-        .into()
-}
-
-pub(super) fn icon(service: &Service) -> Ui<'static> {
+pub(super) fn icon(app: &App, service: &Service) -> Ui<'static> {
     let handle = match service {
         Service::Google => &GOOGLE,
         Service::Ollama => &OLLAMA,
@@ -93,17 +105,13 @@ pub(super) fn icon(service: &Service) -> Ui<'static> {
         Service::DeepL => &DEEPL,
         Service::Youdao => &YOUDAO,
         Service::Dictionary(_) => &MDICT,
-        Service::Named(i) => match PROFILES[*i].id {
-            "MiMo" => return monogram("M", Color::from_rgb8(221, 79, 0)),
-            "Qwen" => return monogram("Q", Color::from_rgb8(98, 77, 218)),
-            id => profile_icon(id),
-        },
+        Service::Named(i) => profile_icon(PROFILES[*i].id, app.is_dark()),
         #[cfg(target_os = "macos")]
-        Service::AppleDictionary => profile_icon("AppleDictionary"),
+        Service::AppleDictionary => profile_icon("AppleDictionary", app.is_dark()),
         #[cfg(target_os = "macos")]
-        Service::AppleTranslation => profile_icon("Apple"),
+        Service::AppleTranslation => profile_icon("Apple", app.is_dark()),
     };
-    image((**handle).clone()).width(18).height(18).into()
+    glyph((**handle).clone())
 }
 
 fn glyph(handle: image::Handle) -> Ui<'static> {
