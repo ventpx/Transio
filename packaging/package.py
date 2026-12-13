@@ -16,7 +16,8 @@ ICONS = ROOT / "desktop/assets"
 
 def copy_documentation(destination):
     # Keep the README's relative links and icon usable in offline packages.
-    for path in ("LICENSE", "README.md", "CONTRIBUTING.md", "docs/usage.md", "docs/development.md", "docs/models.md",
+    for path in ("LICENSE", "README.md", "CONTRIBUTING.md", "docs/usage.md",
+                 "docs/development.md", "docs/models.md", "docs/releases.md",
                  "server/README.md", "desktop/assets/Transio-128.png"):
         output = destination / path
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -62,10 +63,13 @@ def mac_bundle(staging, binary, server):
     if server:
         shutil.copy2(server, programs / "transio-server")
     mac_icon(staging, resources / "Transio.icns")
+    version = os.environ.get("TRANSIO_VERSION", "0.1.0")
     info = {
         "CFBundleName": "Transio", "CFBundleDisplayName": "Transio",
         "CFBundleIdentifier": "com.ventpx.Transio", "CFBundleExecutable": "Transio",
-        "CFBundleVersion": "1", "CFBundleShortVersionString": "0.1.0", "CFBundlePackageType": "APPL",
+        "CFBundleVersion": os.environ.get("GITHUB_RUN_NUMBER", "1"),
+        "CFBundleShortVersionString": version.split("-", 1)[0],
+        "CFBundleGetInfoString": f"Transio {version}", "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "Transio", "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",

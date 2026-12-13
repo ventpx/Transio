@@ -815,7 +815,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         text(format!(
                             "{} {}  ·  GPL-3.0",
                             l("Version", "版本"),
-                            env!("CARGO_PKG_VERSION")
+                            env!("TRANSIO_VERSION")
                         ))
                         .size(12),
                         row![

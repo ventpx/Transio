@@ -1,6 +1,6 @@
 # 开发与打包
 
-[返回项目首页](../README.md) · [使用指南](usage.md) · [HTTP 接口](../server/README.md)
+[返回项目首页](../README.md) · [标签发布 / Tagged releases](releases.md) · [使用指南](usage.md) · [HTTP 接口](../server/README.md)
 
 以下命令均在仓库根目录执行。使用稳定版 Rust 工具链，安装 `rustfmt` 和 `clippy` 组件。打包和桌面集成测试还需要 Python 3。
 

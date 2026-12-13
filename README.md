@@ -8,7 +8,9 @@ Transio 是一款用 Rust 编写的跨平台桌面翻译与词典应用，支持
 
 Transio 的大部分界面设计、交互方式和功能源自 [Easydict](https://github.com/tisfeng/Easydict)。项目使用 [rust-anything](https://github.com/erkamyaman/rust-anything) 完成了初步的 Rust 重构。详见[项目来源与致谢](#项目来源与致谢)。
 
-[使用指南](docs/usage.md) · [本地 HTTP 服务](server/README.md) · [开发与打包](docs/development.md) · [贡献指南 / Contributing](CONTRIBUTING.md) · [提交问题 / New issue](https://github.com/ventpx/Transio/issues/new/choose) · [许可证](LICENSE)
+[使用指南](docs/usage.md) · [本地 HTTP 服务](server/README.md) · [开发与打包](docs/development.md) · [许可证](LICENSE)
+
+[贡献指南 / Contributing](CONTRIBUTING.md) · [提交问题 / New issue](https://github.com/ventpx/Transio/issues/new/choose) · [版本发布 / Releases](docs/releases.md)
 
 ## 主要功能
 

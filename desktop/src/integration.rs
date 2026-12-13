@@ -469,7 +469,7 @@ async fn check_latest(zh: bool) -> Result<String, String> {
         .into());
     };
     let remote = semver::Version::parse(tag.trim_start_matches('v')).map_err(|e| e.to_string())?;
-    let installed = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+    let installed = semver::Version::parse(env!("TRANSIO_VERSION")).map_err(|e| e.to_string())?;
     Ok(if remote > installed {
         if zh {
             format!("有新版本 {remote}，可前往发布页下载。")
