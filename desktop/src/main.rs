@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod accessibility;
 mod diagnostics;
 mod dictionaries;
 mod instance;
@@ -386,6 +388,10 @@ enum Message {
     Project,
     #[cfg(target_os = "macos")]
     PrivacyPanel(PrivacyPanel),
+    #[cfg(target_os = "macos")]
+    RepairAccessibility,
+    #[cfg(target_os = "macos")]
+    RefreshAccessibility,
 
     Focus(window::Id, bool),
     #[cfg(target_os = "macos")]

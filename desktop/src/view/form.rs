@@ -793,7 +793,15 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                     column![
                         line(
                             l("Accessibility", "辅助功能"),
-                            permission(access, crate::PrivacyPanel::Accessibility)
+                            row![
+                                (!access).then(|| subtle(
+                                    l("Reauthorize…", "重新授权…"),
+                                    Some(Message::RepairAccessibility)
+                                )),
+                                permission(access, crate::PrivacyPanel::Accessibility)
+                            ]
+                            .spacing(4)
+                            .into()
                         ),
                         line(
                             l("Screen Recording", "屏幕录制"),

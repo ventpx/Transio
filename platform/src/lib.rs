@@ -258,8 +258,8 @@ pub fn query_from_url(input: &str) -> Result<String, String> {
 
 #[cfg(target_os = "macos")]
 pub use backend::{
-    accessibility_allowed, apple_translate, frontmost_bundle_id, screen_recording_allowed,
-    speak_with_voice, system_voices,
+    accessibility_allowed, apple_translate, frontmost_bundle_id, request_accessibility,
+    screen_recording_allowed, speak_with_voice, system_voices,
 };
 #[cfg(target_os = "macos")]
 mod apple_dictionary;

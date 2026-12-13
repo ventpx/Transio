@@ -199,6 +199,10 @@ impl App {
                 );
             }
             #[cfg(target_os = "macos")]
+            Message::RepairAccessibility => return accessibility::repair(self),
+            #[cfg(target_os = "macos")]
+            Message::RefreshAccessibility => self.refresh_accessibility(),
+            #[cfg(target_os = "macos")]
             Message::PrivacyPanel(panel) => {
                 use objc2_app_kit::NSWorkspace;
                 use objc2_foundation::{NSString, NSURL};
@@ -226,6 +230,8 @@ impl App {
                 {
                     self.current.selection_error = None;
                     self.current.notice = Some(fallback.into());
+                } else if matches!(panel, PrivacyPanel::Accessibility) {
+                    return accessibility::wait_for_grant();
                 }
             }
             #[cfg(target_os = "macos")]

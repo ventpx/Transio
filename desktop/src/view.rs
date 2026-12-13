@@ -196,8 +196,8 @@ fn selection_notice<'a>(app: &App, error: &'a SelectionError) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
     let message = match error {
         SelectionError::AccessibilityRequired => l(
-            "To read selected text, turn on Transio in Accessibility settings.",
-            "要读取所选文字，请在「辅助功能」中开启 Transio。",
+            "Allow Accessibility for Transio. If it’s already on, choose Reauthorize.",
+            "请为 Transio 开启辅助功能。若已开启，请点「重新授权」。",
         ),
         SelectionError::Blocked => l(
             "Selection is disabled in this app.",
@@ -224,17 +224,17 @@ fn selection_notice<'a>(app: &App, error: &'a SelectionError) -> Ui<'a> {
     };
     #[cfg(target_os = "macos")]
     if *error == SelectionError::AccessibilityRequired {
-        let settings = button(
-            text(l("Open System Settings…", "打开系统设置…"))
-                .size(13)
-                .font(STRONG),
-        )
-        .style(theme::selected)
-        .padding([6, 11])
-        .on_press(Message::PrivacyPanel(crate::PrivacyPanel::Accessibility));
+        let settings = button(text(l("Settings…", "打开系统设置…")).size(13).font(STRONG))
+            .style(theme::selected)
+            .padding([6, 11])
+            .on_press(Message::PrivacyPanel(crate::PrivacyPanel::Accessibility));
         let actions = row![
             space::horizontal(),
             subtle(l("Not Now", "稍后"), Some(Message::DismissSelectionError)),
+            subtle(
+                l("Reauthorize…", "重新授权…"),
+                Some(Message::RepairAccessibility)
+            ),
             settings
         ]
         .align_y(Alignment::Center)

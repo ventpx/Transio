@@ -239,6 +239,22 @@ pub fn accessibility_allowed() -> bool {
     unsafe { accessibility_sys::AXIsProcessTrusted() }
 }
 
+/// Ask macOS to register this running copy after an explicit user request.
+/// The prompt is asynchronous. Never use this from the selection monitor.
+pub fn request_accessibility() {
+    use accessibility_sys::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
+    use core_foundation::{
+        base::TCFType, boolean::CFBoolean, dictionary::CFDictionary, string::CFString,
+    };
+    // SAFETY: The key is a framework-owned constant. The dictionary and its
+    // contents remain live until the synchronous check returns.
+    unsafe {
+        let key = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
+        let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
+}
+
 /// Check Screen Recording access without requesting it.
 pub fn screen_recording_allowed() -> bool {
     core_graphics::access::ScreenCaptureAccess.preflight()

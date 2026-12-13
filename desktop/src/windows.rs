@@ -193,6 +193,15 @@ impl Section {
 }
 
 impl App {
+    #[cfg(target_os = "macos")]
+    pub(super) fn refresh_accessibility(&mut self) {
+        // One permission covers all windows, even when returning to Preferences.
+        let allowed = std::cell::LazyCell::new(transio_platform::accessibility_allowed);
+        for pane in std::iter::once(&mut self.current).chain(&mut self.others) {
+            pane.refresh_accessibility(|| *allowed);
+        }
+    }
+
     pub const TABS: [Section; 8] = [
         Section::General,
         Section::Services,
@@ -279,8 +288,8 @@ impl App {
             }
             Message::Focus(id, focused) => {
                 #[cfg(target_os = "macos")]
-                if focused && let Some(pane) = self.pane_mut(id) {
-                    pane.refresh_accessibility(transio_platform::accessibility_allowed);
+                if focused {
+                    self.refresh_accessibility();
                 }
                 if !focused && let Some(pane) = self.pane_mut(id) {
                     pane.composing = false;
