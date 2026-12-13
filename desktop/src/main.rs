@@ -277,6 +277,7 @@ struct App {
     generation: u64,
 
     ocr_running: bool,
+    ocr_test: Option<recognition::OcrTest>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +337,10 @@ enum Message {
     DictionaryAnchor(iced::widget::Id),
     DictionaryAudio(dictionaries::Audio),
     OcrEngine(settings::OcrEngine),
+    OcrModel(String),
+    ConfigureOcr(Service),
+    TestOcr,
+    OcrTested(std::time::Instant, Result<bool, String>),
     SetOption(OptionKey, bool),
     Shortcut(usize, String),
     ResetShortcuts,
@@ -590,6 +595,7 @@ impl App {
             generation: 0,
 
             ocr_running: false,
+            ocr_test: None,
         };
         app.set_source_languages();
         app.configure_listener();
@@ -833,52 +839,50 @@ impl App {
     }
 
     fn model(&self, service: &Service) -> Option<String> {
+        Self::configured_model(&self.preferences, service)
+    }
+
+    fn configured_model(p: &Preferences, service: &Service) -> Option<String> {
         match service {
-            Service::Ollama => Some(self.preferences.ollama_model.clone()),
-            Service::OpenAi => Some(self.preferences.openai_model.clone()),
+            Service::Ollama => Some(p.ollama_model().to_owned()),
+            Service::OpenAi => Some(p.openai_model().to_owned()),
             Service::Named(i) => {
                 let profile = &PROFILES[*i];
-                self.preferences
-                    .profiles
-                    .get(profile.id)
-                    .map(|c| c.model.as_str())
-                    .filter(|s| !s.is_empty())
-                    .or(profile.default_model)
-                    .map(str::to_owned)
+                let configured = p.profiles.get(profile.id).map_or("", |c| c.model.as_str());
+                profile.model(configured).map(str::to_owned)
             }
             _ => None,
         }
     }
 
     fn provider(&self, service: &Service) -> Option<Provider> {
+        Self::configured_provider(&self.preferences, &self.credentials, service)
+    }
+
+    fn configured_provider(
+        p: &Preferences,
+        keys: &Credentials,
+        service: &Service,
+    ) -> Option<Provider> {
         match service {
             Service::Google => Some(Provider::Google),
             Service::Youdao => Some(Provider::Youdao),
             Service::Ollama => Some(Provider::Ollama {
-                base_url: self.preferences.ollama_url.clone(),
-                model: self.preferences.ollama_model.clone(),
+                base_url: p.ollama_url.clone(),
+                model: p.ollama_model().to_owned(),
             }),
             Service::OpenAi => Some(Provider::OpenAi {
-                endpoint: self.preferences.openai_url.clone(),
-                model: self.preferences.openai_model.clone(),
-                api_key: self.credentials.openai.clone(),
+                endpoint: p.openai_url.clone(),
+                model: p.openai_model().to_owned(),
+                api_key: keys.openai.clone(),
             }),
             Service::DeepL => Some(Provider::DeepL {
-                api_key: self.credentials.deepl.clone(),
+                api_key: keys.deepl.clone(),
             }),
             Service::Named(i) => {
                 let profile = &PROFILES[*i];
-                let config = self
-                    .preferences
-                    .profiles
-                    .get(profile.id)
-                    .cloned()
-                    .unwrap_or_default();
-                let key = self
-                    .credentials
-                    .profiles
-                    .get(profile.id)
-                    .map_or("", String::as_str);
+                let config = p.profiles.get(profile.id).cloned().unwrap_or_default();
+                let key = keys.profiles.get(profile.id).map_or("", String::as_str);
                 Some(profile.provider(&config.model, &config.account, key))
             }
             _ => None,
@@ -1207,6 +1211,25 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.ocr_test.is_some()
+            && matches!(
+                &message,
+                Message::OcrEngine(_)
+                    | Message::OcrModel(_)
+                    | Message::ProfileKey(..)
+                    | Message::ProfileModel(..)
+                    | Message::ProfileAccount(..)
+                    | Message::KeyResult(..)
+                    | Message::OpenAiKey(_)
+                    | Message::OpenAiUrl(_)
+                    | Message::OpenAiModel(_)
+                    | Message::OllamaUrl(_)
+                    | Message::OllamaModel(_)
+                    | Message::Migrated(..)
+            )
+        {
+            self.ocr_test = None;
+        }
         if self.current.actions_open
             && !matches!(
                 message,
@@ -2194,7 +2217,12 @@ impl App {
                             p.profiles.entry(PROFILES[i].id.into()).or_default().model = v
                         }
                         Message::ProfileAccount(i, v) => {
-                            p.profiles.entry(PROFILES[i].id.into()).or_default().account = v
+                            let profile = PROFILES[i];
+                            let cfg = p.profiles.entry(profile.id.into()).or_default();
+                            if profile.custom_endpoint() && cfg.account != v {
+                                keys.profiles.remove(profile.id);
+                            }
+                            cfg.account = v;
                         }
                         Message::ProfileKey(i, v) => {
                             keys.profiles.insert(PROFILES[i].id.into(), v.0);

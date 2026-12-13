@@ -135,6 +135,145 @@ fn choose<'a, T: Copy + PartialEq + 'a, const N: usize>(
         }),
     )
 }
+fn ocr_settings<'a>(app: &'a App, p: &'a Preferences) -> Ui<'a> {
+    use crate::recognition::{OcrTest, Recognition};
+    let l = |en, zh| app.label(en, zh);
+    let mut engines = vec![
+        (OcrEngine::Local, l("On device", "本机识别")),
+        (OcrEngine::Youdao, l("Youdao", "有道")),
+        (OcrEngine::Ollama, "Ollama"),
+        (OcrEngine::OpenAi, "OpenAI"),
+    ];
+    for profile in PROFILES.iter().filter(|v| v.accepts_image_requests()) {
+        engines.push((
+            OcrEngine::Profile(profile.id.to_owned()),
+            profile_title(app, profile),
+        ));
+    }
+    let chosen = engines
+        .iter()
+        .find(|(id, _)| *id == p.ocr_engine)
+        .map(|(_, label)| *label);
+    let names = engines.iter().map(|(_, label)| *label).collect();
+    let mut rows = column![line(
+        l("OCR service", "OCR 服务"),
+        picker(names, chosen, move |name| {
+            let id = &engines
+                .iter()
+                .find(|(_, label)| *label == name)
+                .expect("listed OCR service")
+                .0;
+            Message::OcrEngine(id.clone())
+        })
+    )];
+    if p.ocr_engine == OcrEngine::Local {
+        rows = rows
+            .push(switch(
+                l("Merge lines and detect columns", "分栏识别与合并断行"),
+                O::OcrMerge.enabled(p),
+                |v| Message::SetOption(O::OcrMerge, v),
+            ))
+            .push(switch(
+                l("Normalize recognized text", "规范化识别结果"),
+                O::OcrNormalize.enabled(p),
+                |v| Message::SetOption(O::OcrNormalize, v),
+            ));
+    } else {
+        let service = p.ocr_engine.model_service();
+        if let Some(s) = &service {
+            let model = p.ocr_models.get(&s.key()).map_or("", String::as_str);
+            let inherited = App::configured_model(p, s).filter(|m| !m.is_empty());
+            let placeholder = inherited.map_or_else(
+                || l("Enter model ID", "填写模型 ID").to_owned(),
+                |m| format!("{} · {m}", l("Use service model", "跟随服务")),
+            );
+            rows = rows.push(line(
+                l("OCR model", "识别模型"),
+                row![
+                    text_input(&placeholder, model)
+                        .size(13)
+                        .width(250)
+                        .padding([5, 8])
+                        .on_input(Message::OcrModel),
+                    (!model.is_empty()).then(|| subtle(
+                        l("Reset", "重置"),
+                        Some(Message::OcrModel(String::new()))
+                    ))
+                ]
+                .align_y(Alignment::Center)
+                .spacing(4)
+                .into(),
+            ));
+        }
+        let target = if p.ocr_engine == OcrEngine::Youdao {
+            PROFILES
+                .iter()
+                .position(|v| v.id == "YoudaoCloud")
+                .map(Service::Named)
+        } else {
+            service
+        };
+        let (_, keys) = app.editing.as_ref().expect("settings draft");
+        let config = Recognition::configured(p, keys, "auto");
+        let running = matches!(app.ocr_test, Some(OcrTest::Running(_)));
+        let test = subtle(
+            if running {
+                l("Testing…", "测试中…")
+            } else {
+                l("Test with sample", "测试识别")
+            },
+            (!running && config.config_error().is_none()).then_some(Message::TestOcr),
+        );
+        let actions = row![
+            target.map(|s| subtle(
+                l("Configure service…", "配置服务…"),
+                Some(Message::ConfigureOcr(s))
+            )),
+            test
+        ]
+        .spacing(6);
+        let hint = if p.ocr_engine == OcrEngine::Youdao {
+            l(
+                "Images go to Youdao. Without cloud credentials, anonymous OCR may be rejected.",
+                "图片将发送到有道。未配置有道智云密钥时使用匿名识别，可能被拒绝。",
+            )
+        } else {
+            l(
+                "Images go to the selected service. Enter a vision model for OCR only, or leave blank to use the service model.",
+                "图片将发送给所选服务。识别模型可单独填写，留空则跟随服务设置。",
+            )
+        };
+        let mut detail = column![
+            text(hint).size(12).style(theme::caption),
+            text(l(
+                "Testing sends only the built-in sample and may incur charges.",
+                "测试只发送内置样图，可能产生费用。"
+            ))
+            .size(12)
+            .style(theme::caption)
+        ]
+        .spacing(5);
+        if let Some(error) = config.config_error() {
+            detail = detail.push(text(error.to_owned()).size(12).style(theme::warning));
+        } else if let Some(OcrTest::Done(result)) = &app.ocr_test {
+            detail = detail.push(match result {
+                Ok(true) => text(l("Sample recognized successfully.", "样图识别成功。")).size(12),
+                Ok(false) => text(l(
+                    "The sample text did not match. Check that the model supports images.",
+                    "识别结果与样图不符，请确认模型支持图片。",
+                ))
+                .size(12)
+                .style(theme::warning),
+                Err(e) => text(e).size(12).style(theme::warning),
+            });
+        }
+        rows = rows
+            .push(container(detail).padding([8, 10]))
+            .push(container(actions).padding([0, 3]).align_right(Fill));
+    }
+    group("OCR", rows)
+}
+
 pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
     let l = |en, zh| app.label(en, zh);
     let opt = |key: O, en, zh| {
@@ -491,7 +630,9 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         ),
                         line(
                             l("Excluded language", "排除语言"),
-                            picker(excluded, Some(selected), |lang| Message::Excluded(lang.0.code.into()))
+                            picker(excluded, Some(selected), |lang| Message::Excluded(
+                                lang.0.code.into()
+                            ))
                         ),
                         opt(
                             O::ReplaceNewline,
@@ -505,23 +646,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         )
                     ],
                 ))
-                .push(group(
-                    "OCR",
-                    column![
-                        choose(l("OCR service","OCR 服务"),[(OcrEngine::Local,l("On device","本机识别")),(OcrEngine::Youdao,"Youdao"),(OcrEngine::Ollama,"Ollama"),(OcrEngine::OpenAi,"OpenAI")],p.ocr_engine,Message::OcrEngine),
-                        (p.ocr_engine!=OcrEngine::Local).then(||container(text(l("Images and screenshots will be sent to the chosen service. Model and endpoint follow Services.","所选图片、剪贴板图片和截图将发送给该服务。模型及地址在服务页设置。")).size(12)).padding(10)),
-                        opt(
-                            O::OcrMerge,
-                            "Merge lines and detect columns",
-                            "分栏识别与合并断行"
-                        ),
-                        opt(
-                            O::OcrNormalize,
-                            "Normalize recognized text",
-                            "规范化识别结果"
-                        )
-                    ],
-                ))
+                .push(ocr_settings(app, p))
                 .push(group(
                     l("Windows", "窗口"),
                     column![

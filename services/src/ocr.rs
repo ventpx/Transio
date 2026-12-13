@@ -24,8 +24,8 @@ impl EncodedImage {
 async fn encode(path: &Path, max_bytes: usize) -> Result<EncodedImage> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        let invalid = || ServiceError::Invalid("Could not decode the OCR image.");
-        let large = || ServiceError::Invalid("The image is too large for the OCR service.");
+        let invalid = || ServiceError::InvalidImage;
+        let large = || ServiceError::ImageTooLarge;
         if !path.is_file() {
             return Err(invalid());
         }
@@ -108,9 +108,7 @@ fn parse(response: &Value) -> Result<YoudaoOcr> {
     };
     let text = lines("context")?;
     if text.trim().is_empty() {
-        return Err(ServiceError::Invalid(
-            "No text was recognized in this image.",
-        ));
+        return Err(ServiceError::NoRecognizedText);
     }
     Ok(YoudaoOcr {
         source: language("lanFrom")?,
@@ -130,9 +128,7 @@ pub async fn youdao_ocr(path: &Path) -> Result<YoudaoOcr> {
         .form(&[("imgBase", url)]);
     let response: Value = request_json(request).await?;
     if response["code"] == 401 || response["code"] == "401" {
-        return Err(ServiceError::Invalid(
-            "Youdao rejected anonymous OCR. Configure Youdao Cloud Image Translation or select local OCR.",
-        ));
+        return Err(ServiceError::AnonymousOcrRejected);
     }
     parse(&response)
 }
@@ -169,50 +165,8 @@ pub async fn youdao_cloud_ocr(path: &Path, account: &str, key: &str) -> Result<Y
     parse(&request_json(request).await?)
 }
 
-/// Submit one transcription request to the explicitly selected vision model.
-/// Unsupported providers are rejected without dispatch to any other engine.
-pub async fn vision_ocr(provider: &crate::Provider, path: &Path, source: &str) -> Result<String> {
-    let source = if source == "auto" {
-        "auto"
-    } else {
-        let name = crate::languages::language_name(source)
-            .ok_or(ServiceError::Invalid("Unknown source language."))?;
-        crate::prompt_name(name)
-    };
-    let (url, model, key) = match provider {
-        crate::Provider::OpenAi {
-            endpoint,
-            model,
-            api_key,
-        } => (
-            crate::endpoint_url(endpoint)?,
-            model,
-            Some(api_key.as_str()),
-        ),
-        crate::Provider::Ollama { base_url, model } => {
-            (crate::ollama_endpoint(base_url)?, model, None)
-        }
-        _ => {
-            return Err(ServiceError::Invalid(
-                "Select an OpenAI-compatible vision model or Ollama for OCR.",
-            ));
-        }
-    };
-    let image = encode(path, 10 * 1024 * 1024).await?;
-    let message = serde_json::json!({
-        "role":"user","content":[
-            {"type":"text","text":crate::prompts::vision_prompt(source)},
-            {"type":"image_url","image_url":{"url":image.data_url()}}
-        ]
-    });
-    let request = crate::chat_request(&client()?, url, model, key, vec![message], true)?;
-    let stream = crate::open_chat_stream(request).await?;
-    Ok(crate::stream::collect(stream, |_| {})
-        .await?
-        .text
-        .trim()
-        .to_owned())
-}
+mod vision;
+pub use vision::{validate_vision, vision_ocr};
 
 #[cfg(test)]
 mod tests {

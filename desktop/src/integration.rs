@@ -42,6 +42,7 @@ impl App {
 
     pub fn close_preferences(&mut self) -> Task<Message> {
         self.editing = None;
+        self.ocr_test = None;
         self.pending_import = None;
         self.current.notice = None;
         self.metadata = None;
@@ -233,6 +234,31 @@ impl App {
             Message::Voices(Ok(voices)) => self.voices = voices,
             #[cfg(target_os = "macos")]
             Message::AppleNames(Err(e)) | Message::Voices(Err(e)) => self.current.notice = Some(e),
+            Message::ConfigureOcr(service) => {
+                self.service_search.clear();
+                self.service_detail = Some(service);
+                return self
+                    .update(Message::Section(Section::Services))
+                    .chain(operation::snap_to(
+                        "service-detail",
+                        iced::widget::scrollable::RelativeOffset::START,
+                    ));
+            }
+            Message::TestOcr => {
+                if let Some((p, keys)) = &self.editing
+                    && !matches!(self.ocr_test, Some(recognition::OcrTest::Running(_)))
+                {
+                    let test = recognition::Recognition::configured(p, keys, "auto");
+                    let stamp = std::time::Instant::now();
+                    self.ocr_test = Some(recognition::OcrTest::Running(stamp));
+                    return Task::perform(test.test(), move |r| Message::OcrTested(stamp, r));
+                }
+            }
+            Message::OcrTested(stamp, result) => {
+                if matches!(self.ocr_test, Some(recognition::OcrTest::Running(id)) if id == stamp) {
+                    self.ocr_test = Some(recognition::OcrTest::Done(result));
+                }
+            }
             Message::ServiceSearch(q) => {
                 self.service_search = q;
                 return operation::snap_to(
@@ -318,7 +344,19 @@ impl App {
                     }
                     Message::Migrated(_, _, Err(e)) => self.current.notice = Some(e),
                     Message::Detection(mode) => p.detection = mode,
-                    Message::OcrEngine(value) => p.ocr_engine = value,
+                    Message::OcrEngine(value) => {
+                        p.ocr_engine = value;
+                        self.current.notice = None;
+                    }
+                    Message::OcrModel(value) => {
+                        if let Some(service) = p.ocr_engine.model_service() {
+                            if value.is_empty() {
+                                p.ocr_models.remove(&service.key());
+                            } else {
+                                p.ocr_models.insert(service.key(), value);
+                            }
+                        }
+                    }
                     Message::SetOption(k, v) => {
                         p.options.insert(k, v);
                     }

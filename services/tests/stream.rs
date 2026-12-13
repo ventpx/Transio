@@ -20,7 +20,7 @@ async fn endpoint() -> (Provider, TcpListener) {
     (provider, listener)
 }
 
-async fn receive_request(listener: TcpListener) -> TcpStream {
+async fn read_request(listener: TcpListener) -> (TcpStream, serde_json::Value) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut line = String::new();
@@ -39,7 +39,11 @@ async fn receive_request(listener: TcpListener) -> TcpStream {
     reader.read_exact(&mut body).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["stream"], true);
-    let mut socket = reader.into_inner();
+    (reader.into_inner(), json)
+}
+
+async fn receive_request(listener: TcpListener) -> TcpStream {
+    let (mut socket, _) = read_request(listener).await;
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n").await.unwrap();
     socket
 }
@@ -130,5 +134,67 @@ async fn truncated_malformed_and_provider_errors_do_not_complete_the_translation
         assert_eq!(partial, "你");
         assert!(result.is_err());
         server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn custom_vision_handles_json_streams_and_explicit_rejections() {
+    use transio_services::{PROFILES, ServiceError, vision_ocr};
+    let profile = PROFILES.iter().find(|p| p.custom_endpoint()).unwrap();
+    let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../platform/tests/fixtures/english.png");
+    for (status, content_type, body) in [
+        (
+            "200 OK",
+            "application/json",
+            r#"{"choices":[{"message":{"content":"Hello"}}]}"#,
+        ),
+        (
+            "200 OK",
+            "text/event-stream",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"Model does not support images"}}"#,
+        ),
+        (
+            "200 OK",
+            "text/event-stream",
+            "data: {\"error\":{\"message\":\"unsupported image input\"}}\n\n",
+        ),
+    ] {
+        let (_, listener) = endpoint().await;
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let provider = profile.provider("new-model", &url, "");
+        let server = tokio::spawn(async move {
+            let (mut socket, request) = read_request(listener).await;
+            assert_eq!(request["model"], "new-model");
+            let content = &request["messages"][0]["content"];
+            assert_eq!(content[0]["type"], "text");
+            assert!(
+                content[1]["image_url"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("data:image/png;base64,")
+            );
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let result = timeout(
+            Duration::from_secs(5),
+            vision_ocr(&provider, &image, "auto"),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        if body.contains("Hello") {
+            assert_eq!(result.unwrap(), "Hello");
+        } else {
+            assert!(matches!(result, Err(ServiceError::UnsupportedImage)));
+        }
     }
 }

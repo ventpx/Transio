@@ -39,7 +39,7 @@ macOS 下可传 `--apple-dictionary` 启用 `AppleDictionary`，传 `--apple-tra
 
 ```sh
 cargo run --locked -p transio-server -- \
-  --ollama-url http://127.0.0.1:11434 --model qwen2.5:0.5b
+  --ollama-url http://127.0.0.1:11434 --model gemma4:latest
 ```
 
 ```sh

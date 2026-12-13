@@ -1,6 +1,10 @@
-//! Connection profiles from the source application's service catalog.
+//! Translation and OCR share these defaults. See docs/models.md for the
+//! provider catalogs and the API identifiers checked for this release.
 
 use crate::Provider;
+
+pub const OPENAI_MODEL: &str = "gpt-6.3-astra";
+pub const OLLAMA_MODEL: &str = "gemma4:latest";
 
 #[derive(Clone, Copy)]
 pub struct ServiceProfile {
@@ -14,7 +18,8 @@ pub struct ServiceProfile {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Api {
-    Chat(&'static str),
+    // None uses the user's endpoint stored in the profile's account field.
+    Chat(Option<&'static str>),
     Claude,
     Cli(crate::cli::Backend),
     Baidu,
@@ -28,12 +33,24 @@ pub(crate) enum Api {
 }
 
 impl ServiceProfile {
+    /// The transport can send images. Individual model support is checked by the service.
+    pub fn accepts_image_requests(&self) -> bool {
+        matches!(self.api, Api::Chat(_) | Api::Claude)
+    }
+
+    pub fn custom_endpoint(&self) -> bool {
+        matches!(self.api, Api::Chat(None))
+    }
+
+    pub fn model<'a>(&self, configured: &'a str) -> Option<&'a str> {
+        match configured.trim() {
+            "" => self.default_model.filter(|s| !s.is_empty()),
+            name => Some(name),
+        }
+    }
+
     pub fn provider(&self, model: &str, account: &str, key: &str) -> Provider {
-        let model = if model.trim().is_empty() {
-            self.default_model.unwrap_or("")
-        } else {
-            model.trim()
-        };
+        let model = self.model(model).unwrap_or("");
         Provider::Named {
             profile: *self,
             model: model.to_owned(),
@@ -55,7 +72,7 @@ const fn chat(
         default_model: Some(model),
         account_label: None,
         needs_key: true,
-        api: Api::Chat(endpoint),
+        api: Api::Chat(Some(endpoint)),
     }
 }
 
@@ -67,40 +84,60 @@ pub const PROFILES: &[ServiceProfile] = &[
         "deepseek-flash",
     ),
     chat(
+        "MiMo",
+        "Xiaomi MiMo",
+        "https://api.xiaomimimo.com/v1/chat/completions",
+        "mimo-v2.6-flash",
+    ),
+    chat(
+        "Qwen",
+        "Qwen",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+        "qwen4-max",
+    ),
+    ServiceProfile {
+        id: "CustomModel",
+        name: "Custom model",
+        default_model: Some(""),
+        account_label: None,
+        needs_key: false,
+        api: Api::Chat(None),
+    },
+    chat(
         "Gemini",
         "Gemini",
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "gemini-flash-lite-latest",
+        "gemini-4-carbon",
     ),
     chat(
         "Groq",
         "Groq",
         "https://api.groq.com/openai/v1/chat/completions",
-        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
     ),
     chat(
         "Zhipu",
         "Zhipu",
         "https://open.bigmodel.cn/api/paas/v4/chat/completions",
-        "glm-4-flash-250414",
+        "glm-5.4",
     ),
     chat(
         "MiniMax",
         "MiniMax",
         "https://api.minimaxi.com/v1/chat/completions",
-        "MiniMax-M3.1-Flash",
+        "MiniMax-M4",
     ),
     chat(
         "TokenHub",
         "Tencent TokenHub",
         "https://tokenhub.tencentmaas.com/v1/chat/completions",
-        "hy-mt2-lite",
+        "hy-mt3-lite",
     ),
     chat(
         "Qianfan",
         "Baidu Qianfan",
         "https://qianfan.baidubce.com/v2/chat/completions",
-        "ernie-4.5-turbo-128k",
+        "ernie-5.1",
     ),
     ServiceProfile {
         id: "Claude",
@@ -185,7 +222,8 @@ pub const PROFILES: &[ServiceProfile] = &[
     ServiceProfile {
         id: "CodexCLI",
         name: "Codex",
-        default_model: Some("gpt-6.2-sol"),
+        // The installed CLI may expose a different model set from the API.
+        default_model: Some("gpt-6.2-astra"),
         account_label: None,
         needs_key: false,
         api: Api::Cli(crate::cli::Backend::Codex),
@@ -193,7 +231,7 @@ pub const PROFILES: &[ServiceProfile] = &[
     ServiceProfile {
         id: "AntigravityCLI",
         name: "Antigravity",
-        default_model: Some("gemini-4-hydrogen"),
+        default_model: Some("gemini-4-carbon-low"),
         account_label: None,
         needs_key: false,
         api: Api::Cli(crate::cli::Backend::Antigravity),
@@ -201,7 +239,7 @@ pub const PROFILES: &[ServiceProfile] = &[
     ServiceProfile {
         id: "GitHubCopilot",
         name: "GitHub Copilot",
-        default_model: Some("gpt-6-luna"),
+        default_model: Some(OPENAI_MODEL),
         account_label: None,
         needs_key: false,
         api: Api::Cli(crate::cli::Backend::Copilot),

@@ -15,11 +15,11 @@ mod cli;
 mod languages;
 mod ocr;
 mod official;
-pub use ocr::{YoudaoOcr, vision_ocr, youdao_cloud_ocr, youdao_ocr};
+pub use ocr::{YoudaoOcr, validate_vision, vision_ocr, youdao_cloud_ocr, youdao_ocr};
 mod signed;
 mod stream;
 mod tags;
-pub use catalog::{PROFILES, ServiceProfile};
+pub use catalog::{OLLAMA_MODEL, OPENAI_MODEL, PROFILES, ServiceProfile};
 pub use prompts::QueryMode;
 pub use stream::{
     ChatEvent, ChatStream, open_chat_stream, query_stream, translate_progressively,
@@ -85,6 +85,26 @@ pub enum ServiceError {
     Rejected(String),
     #[error("{0}")]
     Invalid(&'static str),
+    #[error("The image is too large for the OCR service.")]
+    ImageTooLarge,
+    #[error("Could not decode the OCR image.")]
+    InvalidImage,
+    #[error(
+        "Youdao rejected anonymous OCR. Configure Youdao Cloud Image Translation or select local OCR."
+    )]
+    AnonymousOcrRejected,
+    #[error("No text was recognized in this image.")]
+    NoRecognizedText,
+    #[error("The selected model does not support image input.")]
+    UnsupportedImage,
+    #[error("Enter or load the API key for the selected OCR service.")]
+    MissingOcrKey,
+    #[error("Select a model for image recognition.")]
+    MissingOcrModel,
+    #[error("Enter a valid OCR service URL.")]
+    InvalidOcrEndpoint,
+    #[error("The OCR service has insufficient credit.")]
+    OcrCredit,
     #[error("The translation service timed out.")]
     Timeout,
     #[error("The translation service returned HTTP {0}.")]
@@ -202,7 +222,7 @@ fn request_for_mode(
             profile,
             model,
             key,
-            ..
+            account,
         } => match profile.api {
             catalog::Api::Claude => {
                 if key.is_empty() {
@@ -218,10 +238,10 @@ fn request_for_mode(
                 .map(Some);
             }
             catalog::Api::Chat(url) => {
-                if key.is_empty() {
+                if profile.needs_key && key.is_empty() {
                     return Err(ServiceError::Invalid("Enter the service API key."));
                 }
-                (endpoint_url(url)?, model, Some(key.as_str()))
+                (chat_endpoint(url, account)?, model, Some(key.as_str()))
             }
             _ => return Ok(None),
         },
@@ -292,7 +312,7 @@ async fn translate_mode(
                 catalog::Api::Chat(url) => {
                     chat(
                         &client,
-                        endpoint_url(url)?,
+                        chat_endpoint(url, account)?,
                         model,
                         Some(key),
                         text,
@@ -419,6 +439,25 @@ fn endpoint_url(value: &str) -> Result<Url, ServiceError> {
         return Err(ServiceError::Invalid(
             "Enter an HTTP or HTTPS endpoint without embedded credentials.",
         ));
+    }
+    Ok(url)
+}
+
+fn chat_endpoint(fixed: Option<&str>, custom: &str) -> Result<Url, ServiceError> {
+    match fixed {
+        Some(url) => endpoint_url(url),
+        None => custom_chat_url(custom),
+    }
+}
+
+/// Accept a server root, an OpenAI base URL or a full chat endpoint.
+pub fn custom_chat_url(value: &str) -> Result<Url, ServiceError> {
+    let mut url = endpoint_url(value)?;
+    let path = url.path().trim_end_matches('/');
+    if path.is_empty() {
+        url.set_path("/v1/chat/completions");
+    } else if !path.ends_with("/chat/completions") {
+        url.set_path(&format!("{path}/chat/completions"));
     }
     Ok(url)
 }

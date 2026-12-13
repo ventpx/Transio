@@ -6,11 +6,15 @@ use std::{
     path::PathBuf,
 };
 
+pub const OLLAMA_URL: &str = "http://localhost:11434";
+pub const OPENAI_URL: &str = "https://api.openai.com/v1/chat/completions";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub detection: transio_services::Detection,
     pub ocr_engine: OcrEngine,
+    pub ocr_models: std::collections::BTreeMap<String, String>,
     #[serde(deserialize_with = "read_options")]
     pub options: std::collections::BTreeMap<OptionKey, bool>,
     pub replacement_models: [String; 2],
@@ -36,6 +40,9 @@ pub struct Preferences {
     pub disabled_dictionaries: std::collections::BTreeSet<PathBuf>,
     pub google: bool,
     pub youdao: bool,
+    // Older versions persisted the literal built-in model names on every save.
+    #[serde(default)]
+    pub model_defaults_version: u8,
     pub ollama: bool,
     pub ollama_url: String,
     pub ollama_model: String,
@@ -65,6 +72,7 @@ impl Default for Preferences {
         Self {
             detection: Default::default(),
             ocr_engine: OcrEngine::Local,
+            ocr_models: Default::default(),
             options: Default::default(),
             keys: crate::shortcuts::defaults(),
             replacement_models: Default::default(),
@@ -88,12 +96,13 @@ impl Default for Preferences {
             disabled_dictionaries: Default::default(),
             google: true,
             youdao: true,
+            model_defaults_version: 1,
             ollama: false,
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: "llama3.2".into(),
+            ollama_url: OLLAMA_URL.into(),
+            ollama_model: String::new(),
             openai: false,
-            openai_url: "https://api.openai.com/v1/chat/completions".into(),
-            openai_model: "gpt-4o-mini".into(),
+            openai_url: OPENAI_URL.into(),
+            openai_model: String::new(),
             deepl: false,
             dictionaries: Vec::new(),
             system_dictionary: cfg!(target_os = "macos"),
@@ -134,7 +143,36 @@ impl Preferences {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.to_string()),
         };
-        serde_json::from_reader(file.take(4 * 1024 * 1024)).map_err(|e| e.to_string())
+        let mut prefs: Self =
+            serde_json::from_reader(file.take(4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+        prefs.migrate_model_defaults();
+        Ok(prefs)
+    }
+
+    fn migrate_model_defaults(&mut self) {
+        if self.model_defaults_version == 0 {
+            if self.openai_url == OPENAI_URL && self.openai_model == "gpt-4o-mini" {
+                self.openai_model.clear();
+            }
+            if self.ollama_url == OLLAMA_URL && self.ollama_model == "llama3.2" {
+                self.ollama_model.clear();
+            }
+            self.model_defaults_version = 1;
+        }
+    }
+
+    pub fn openai_model(&self) -> &str {
+        match self.openai_model.trim() {
+            "" => transio_services::OPENAI_MODEL,
+            name => name,
+        }
+    }
+
+    pub fn ollama_model(&self) -> &str {
+        match self.ollama_model.trim() {
+            "" => transio_services::OLLAMA_MODEL,
+            name => name,
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -246,18 +284,60 @@ impl OptionKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OcrEngine {
     #[default]
     Local,
     Youdao,
     Ollama,
     OpenAi,
+    Profile(String),
 }
 
 #[cfg(test)]
 mod tests {
     use super::{OptionKey, Preferences};
+
+    #[test]
+    fn legacy_defaults_follow_the_catalog_but_explicit_models_stay_pinned() {
+        let mut p: Preferences = serde_json::from_str(
+            r#"{
+            "openai_model":"gpt-4o-mini","ollama_model":"llama3.2",
+            "ocr_models":{"OpenAI":"separate-vision"}
+        }"#,
+        )
+        .unwrap();
+        p.migrate_model_defaults();
+        assert_eq!(p.openai_model(), transio_services::OPENAI_MODEL);
+        assert_eq!(p.ollama_model(), transio_services::OLLAMA_MODEL);
+        assert_eq!(p.ocr_models["OpenAI"], "separate-vision");
+
+        // Selecting an older model after migration must still work.
+        p.openai_model = "gpt-4o-mini".to_owned();
+        p.ollama_model = "llama3.2".to_owned();
+        let mut saved: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        saved.migrate_model_defaults();
+        assert_eq!(saved.openai_model(), "gpt-4o-mini");
+        assert_eq!(saved.ollama_model(), "llama3.2");
+    }
+
+    #[test]
+    fn model_migration_skips_custom_endpoints_and_overrides() {
+        for (url, name) in [
+            ("https://custom.example/v1/chat/completions", "gpt-4o-mini"),
+            (super::OPENAI_URL, "custom-vision"),
+        ] {
+            let mut p: Preferences = serde_json::from_value(serde_json::json!({
+                "openai_url":url,"openai_model":name,
+                "ollama_url":"http://other.example:11434","ollama_model":"llama3.2"
+            }))
+            .unwrap();
+            p.migrate_model_defaults();
+            assert_eq!(p.openai_model(), name);
+            assert_eq!(p.ollama_model(), "llama3.2");
+        }
+    }
 
     #[test]
     fn hidden_startup_respects_explicit_preferences_on_every_platform() {

@@ -124,9 +124,20 @@ fn language_picker<'a>(
     iced::widget::stack![control, label].into()
 }
 
+fn profile_title(app: &App, profile: &transio_services::ServiceProfile) -> &'static str {
+    match profile.id {
+        "MiMo" => app.label("Xiaomi MiMo", "小米 MiMo"),
+        "Qwen" => app.label("Qwen", "通义千问"),
+        "CustomModel" => app.label("Custom model", "自定义模型"),
+        "Zhipu" => app.label("Zhipu", "智谱 GLM"),
+        _ => profile.name,
+    }
+}
+
 fn service_title<'a>(app: &App, service: &'a Service) -> &'a str {
     if app.preferences.chinese {
         match service {
+            Service::Named(i) => profile_title(app, &PROFILES[*i]),
             Service::Youdao => "有道词典",
             Service::Google => "Google 翻译",
             Service::DeepL => "DeepL 翻译",
@@ -818,21 +829,27 @@ fn preferences(app: &App) -> Ui<'_> {
             contents = contents
                 .push(text(l("Server URL", "服务器地址")).size(12))
                 .push(
-                    text_input("http://localhost:11434", &p.ollama_url)
+                    text_input(crate::settings::OLLAMA_URL, &p.ollama_url)
                         .on_input(Message::OllamaUrl),
                 )
                 .push(text(l("Model", "模型")).size(12))
-                .push(text_input("llama3.2", &p.ollama_model).on_input(Message::OllamaModel));
+                .push(
+                    text_input(transio_services::OLLAMA_MODEL, &p.ollama_model)
+                        .on_input(Message::OllamaModel),
+                );
         }
         if matches(&Service::OpenAi) {
             contents = contents
                 .push(text(l("Chat completions URL", "聊天补全地址")).size(12))
                 .push(
-                    text_input("https://api.openai.com/v1/chat/completions", &p.openai_url)
+                    text_input(crate::settings::OPENAI_URL, &p.openai_url)
                         .on_input(Message::OpenAiUrl),
                 )
                 .push(text(l("Model", "模型")).size(12))
-                .push(text_input("gpt-4o-mini", &p.openai_model).on_input(Message::OpenAiModel))
+                .push(
+                    text_input(transio_services::OPENAI_MODEL, &p.openai_model)
+                        .on_input(Message::OpenAiModel),
+                )
                 .push(text(l("API key", "API 密钥")).size(12))
                 .push(
                     text_input("OpenAI API key", &keys.openai)
@@ -861,7 +878,17 @@ fn preferences(app: &App) -> Ui<'_> {
             }
             let config = p.profiles.get(profile.id);
 
+            if profile.custom_endpoint() {
+                contents = contents.push(text(l("OpenAI-compatible URL","OpenAI 兼容接口地址")).size(12))
+                    .push(text_input("https://example.com/v1",config.map_or("", |c| c.account.as_str())).on_input(move |v| Message::ProfileAccount(i,v)))
+                    .push(text(l("Enter the API base URL or full Chat Completions URL. Changing it clears the current key.","填写 API 基础地址或完整的聊天补全地址。更改地址会清空当前密钥。")).size(12).style(theme::caption));
+            }
             if let Some(default) = profile.default_model {
+                let default = if profile.custom_endpoint() {
+                    l("Model ID", "模型 ID")
+                } else {
+                    default
+                };
                 contents = contents.push(text(l("Model", "模型")).size(12)).push(
                     text_input(default, config.map_or("", |c| c.model.as_str()))
                         .on_input(move |v| Message::ProfileModel(i, v)),
@@ -873,8 +900,13 @@ fn preferences(app: &App) -> Ui<'_> {
                         .on_input(move |v| Message::ProfileAccount(i, v)),
                 );
             }
-            if profile.needs_key {
-                contents = contents.push(text(l("API key", "API 密钥")).size(12)).push(
+            if profile.needs_key || profile.custom_endpoint() {
+                let key_title = if profile.needs_key {
+                    l("API key", "API 密钥")
+                } else {
+                    l("API key (optional)", "API 密钥（可选）")
+                };
+                contents = contents.push(text(key_title).size(12)).push(
                     text_input(
                         "API Key",
                         keys.profiles.get(profile.id).map_or("", String::as_str),

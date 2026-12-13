@@ -33,6 +33,16 @@ impl Slot {
         match self {
             Self::OpenAi => credentials::custom_id(&p.openai_url).map_err(|e| e.to_string()),
             Self::DeepL => Ok("DeepL".into()),
+            Self::Profile(i) if PROFILES[i].custom_endpoint() => {
+                let address = p
+                    .profiles
+                    .get(PROFILES[i].id)
+                    .map_or("", |c| c.account.as_str());
+                let url = transio_services::custom_chat_url(address).map_err(|e| e.to_string())?;
+                credentials::custom_id(url.as_str())
+                    .map(|id| format!("Model:{id}"))
+                    .map_err(|e| e.to_string())
+            }
             Self::Profile(i) => Ok(PROFILES[i].id.into()),
         }
     }
@@ -69,4 +79,34 @@ pub fn run(slot: Slot, id: String, action: Action, value: String) -> Task<Messag
         },
         move |result| Message::KeyResult(slot, target.clone(), action, result),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compatible_credentials_follow_the_normalized_endpoint() {
+        let index = PROFILES
+            .iter()
+            .position(|profile| profile.custom_endpoint())
+            .unwrap();
+        let mut prefs = Preferences::default();
+        let slot = Slot::Profile(index);
+        let mut id = |address: &str| {
+            prefs
+                .profiles
+                .entry(PROFILES[index].id.into())
+                .or_default()
+                .account = address.into();
+            slot.id(&prefs).unwrap()
+        };
+        let a = id("https://example.org/v1");
+        assert_eq!(a, id("https://example.org/v1/chat/completions"));
+        assert_ne!(a, id("https://elsewhere.example.org/v1"));
+        assert_ne!(
+            a,
+            credentials::custom_id("https://example.org/v1/chat/completions").unwrap()
+        );
+    }
 }

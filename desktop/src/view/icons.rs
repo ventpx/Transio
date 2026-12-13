@@ -48,7 +48,7 @@ fn profile_icon(name: &str) -> &'static LazyLock<image::Handle> {
         "Claude" => &ICON_CLAUDE,
         "ClaudeCode" => &ICON_CLAUDECODE,
         "CodexCLI" => &ICON_CODEXCLI,
-        "CustomOpenAI" => &ICON_CUSTOMOPENAI,
+        "CustomOpenAI" | "CustomModel" => &ICON_CUSTOMOPENAI,
         "DeepSeek" => &ICON_DEEPSEEK,
         "Doubao" => &ICON_DOUBAO,
         "Gemini" => &ICON_GEMINI,
@@ -74,7 +74,18 @@ asset!(SWAP_DARK, "swap-dark.png");
 asset!(PIN, "pin.png");
 asset!(PINNED, "pinned.png");
 
-pub(super) fn icon(service: &Service) -> iced::widget::Image {
+fn monogram(letter: &'static str, color: Color) -> Ui<'static> {
+    container(text(letter).size(12).font(STRONG).color(Color::WHITE))
+        .center(18)
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: Border::default().rounded(5),
+            ..Default::default()
+        })
+        .into()
+}
+
+pub(super) fn icon(service: &Service) -> Ui<'static> {
     let handle = match service {
         Service::Google => &GOOGLE,
         Service::Ollama => &OLLAMA,
@@ -82,13 +93,17 @@ pub(super) fn icon(service: &Service) -> iced::widget::Image {
         Service::DeepL => &DEEPL,
         Service::Youdao => &YOUDAO,
         Service::Dictionary(_) => &MDICT,
-        Service::Named(i) => profile_icon(PROFILES[*i].id),
+        Service::Named(i) => match PROFILES[*i].id {
+            "MiMo" => return monogram("M", Color::from_rgb8(221, 79, 0)),
+            "Qwen" => return monogram("Q", Color::from_rgb8(98, 77, 218)),
+            id => profile_icon(id),
+        },
         #[cfg(target_os = "macos")]
         Service::AppleDictionary => profile_icon("AppleDictionary"),
         #[cfg(target_os = "macos")]
         Service::AppleTranslation => profile_icon("Apple"),
     };
-    image((**handle).clone()).width(18).height(18)
+    image((**handle).clone()).width(18).height(18).into()
 }
 
 fn glyph(handle: image::Handle) -> Ui<'static> {

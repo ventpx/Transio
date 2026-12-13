@@ -46,6 +46,10 @@ pub async fn open_chat_stream(request: RequestBuilder) -> Result<ChatStream, Ser
     if !response.status().is_success() {
         return Err(ServiceError::Status(response.status()));
     }
+    decode_stream(response)
+}
+
+pub(crate) fn decode_stream(response: reqwest::Response) -> Result<ChatStream, ServiceError> {
     let is_sse = response
         .headers()
         .get(header::CONTENT_TYPE)
