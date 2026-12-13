@@ -159,6 +159,28 @@ pub struct Tray(Option<tray_icon::TrayIcon>);
 #[cfg(target_os = "linux")]
 pub struct Tray(bool);
 
+#[cfg(target_os = "macos")]
+pub(super) fn configure_dock(id: iced::window::Id, tray_active: bool) -> iced::Task<Message> {
+    // LSUIElement covers the bundle. After launch, winit also needs this for
+    // standalone binaries. Keep a Dock entry if the menu bar item failed.
+    iced::window::run(id, move |_| {
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let policy = if tray_active {
+            NSApplicationActivationPolicy::Accessory
+        } else {
+            NSApplicationActivationPolicy::Regular
+        };
+        if app.activationPolicy() != policy {
+            app.setActivationPolicy(policy);
+        }
+    })
+    .discard()
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Tray {
     fn menu(zh: bool, registered: &[(HotKey, usize)]) -> Option<Menu> {

@@ -1,8 +1,8 @@
 //! Local desktop services. Run blocking platform calls on a worker thread.
 use std::path::Path;
 
-mod links;
-pub use links::QuickLink;
+mod browser;
+pub use browser::open_in_browser;
 mod normalizer;
 mod ocr;
 mod ocr_geometry;

@@ -257,16 +257,11 @@ fn wayland_events() -> Subscription<Message> {
 /// Query-window actions from ShortcutManager+Default.swift.
 pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) -> Option<Message> {
     use iced::keyboard::{Key, key::Named};
-    use transio_platform::QuickLink;
     if !mods.command() {
         return None;
     }
     if let Key::Named(Named::Enter) = key {
-        return Some(Message::Link(if mods.shift() {
-            QuickLink::Eudic
-        } else {
-            QuickLink::Search
-        }));
+        return (!mods.shift()).then_some(Message::BrowserSearch);
     }
     let Key::Character(name) = key else {
         return None;
@@ -289,8 +284,6 @@ pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) ->
         ("f", true) => Message::Favorites,
         ("f", false) => Message::Find,
         ("i", true) => Message::Migrate(true),
-        #[cfg(target_os = "macos")]
-        ("d", true) => Message::Link(QuickLink::Dictionary),
         (",", _) => Message::OpenPreferences,
         ("/", false) => Message::Actions,
         (n, _) if matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => {

@@ -306,7 +306,7 @@ impl App {
                 return Task::none();
             }
             Message::CloseWindow(id) if Some(id) == self.settings_id => {
-                return self.update(Message::SavePreferences);
+                return self.save_preferences(true);
             }
             Message::CloseWindow(id) if self.pane(id).is_some() => (id, Message::CloseWindow(id)),
             Message::Window(kind, text) => return self.show_pane(kind, text),
@@ -368,7 +368,8 @@ impl App {
                 {
                     self.update(Message::Migrate(true))
                 }
-                Message::SpeakInput | Message::HidePane => self.update(Message::SavePreferences),
+                Message::SpeakInput => self.update(Message::SavePreferences),
+                Message::HidePane => self.save_preferences(true),
                 Message::Escape => self.update(Message::ClosePreferences),
                 _ => Task::none(),
             };

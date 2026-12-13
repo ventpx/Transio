@@ -60,6 +60,8 @@ cargo test --locked -p transio-platform --test recognition recognizes_local_engl
 cargo build --locked --release --workspace
 ```
 
+macOS 默认使用临时签名。若要在本机反复安装开发版，建议用 `security find-identity -v -p codesigning` 查看可用的 Apple Development 身份，将所选证书的 SHA-1 指纹设为环境变量 `TRANSIO_MACOS_SIGN_IDENTITY`，后续打包沿用同一身份。首次从临时签名切换到开发签名时，可能需要重新授予录屏和辅助功能权限。指定身份后若签名失败，打包会停止。
+
 按当前系统选择一条打包命令。输出文件位于 `dist/`。
 
 ```sh

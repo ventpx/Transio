@@ -270,7 +270,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 .push(group(
                     l("Quick links", "快捷链接"),
                     column![
-                        opt(O::GoogleLink, "Google", "Google 搜索"),
+                        opt(O::BrowserSearch, "Search in browser", "在浏览器中搜索"),
                         opt(O::ActionLink, "Quick actions", "快捷操作")
                     ],
                 ))
@@ -694,10 +694,14 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         ))
                         .size(12),
                         row![
-                            button(text(l("Releases", "发行版本")).size(13))
-                                .on_press(Message::Project)
-                                .style(theme::secondary)
-                                .padding([6, 14]),
+                            button(
+                                row![browser_icon(app), text(l("Releases", "发行版本")).size(13)]
+                                    .spacing(6)
+                                    .align_y(Alignment::Center)
+                            )
+                            .on_press(Message::Project)
+                            .style(theme::secondary)
+                            .padding([6, 14]),
                             button(text(l("Check for updates", "检查更新")).size(13))
                                 .on_press_maybe(
                                     (!app.checking_update).then_some(Message::CheckUpdate)

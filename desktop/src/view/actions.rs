@@ -2,7 +2,7 @@
 use super::*;
 use iced::Task;
 use iced::keyboard::key::Named;
-use iced::widget::{column, operation, rule, scrollable};
+use iced::widget::{column, operation, rule, scrollable::RelativeOffset};
 
 struct Item {
     label: &'static str,
@@ -149,7 +149,7 @@ pub(crate) fn navigate(app: &mut App, id: iced::window::Id, key: Named) -> Task<
     }
     operation::snap_to(
         scroll_id(id),
-        scrollable::RelativeOffset {
+        RelativeOffset {
             x: 0.,
             y: index as f32 / (entries.len() - 1) as f32,
         },
@@ -194,17 +194,7 @@ pub(super) fn menu<'a>(app: &App, pane: &Pane) -> Ui<'a> {
         }
         list = list.push(entry);
     }
-    let scroll = iced::widget::scrollable(list.padding([0, 5]))
-        .id(scroll_id(pane.id))
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new().width(4).scroller_width(4),
-        ))
-        .style(|t: &Theme, status| {
-            let mut style = scrollable::default(t, status);
-            style.vertical_rail.background = None;
-            style.vertical_rail.scroller.background = theme::muted(t).scale_alpha(0.48).into();
-            style
-        });
+    let scroll = scrollable(list.padding([0, 5])).id(scroll_id(pane.id));
     container(scroll)
         .width(235)
         .padding(5)

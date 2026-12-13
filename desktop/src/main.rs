@@ -389,7 +389,7 @@ enum Message {
     Composing(window::Id, bool),
     Actions,
     MenuKey(keyboard::key::Named),
-    Link(transio_platform::QuickLink),
+    BrowserSearch,
     SelectionIcon(bool),
     Dropped(PathBuf),
     ImportCsv,
@@ -519,8 +519,10 @@ impl App {
         let (listener, run_listener) = listener::Listener::new();
         let shortcuts = shortcuts::Shortcuts::install(&preferences.keys);
         let tray = tray::Tray::install(preferences.chinese, &shortcuts);
+        let tray_active = tray.active();
         let mut settings = main_settings();
-        settings.visible = !(OptionKey::HideMain.enabled(&preferences) && tray.active());
+        let show_main = !tray_active || !OptionKey::HideMain.enabled(&preferences);
+        settings.visible = show_main;
         if OptionKey::Pinned.enabled(&preferences) {
             settings.level = window::Level::AlwaysOnTop;
         }
@@ -537,7 +539,7 @@ impl App {
         let mut app = Self {
             title_bar: windows::TitleBar::default(),
             main_window,
-            focused: Some(main_window),
+            focused: show_main.then_some(main_window),
             current: Pane {
                 notice,
                 ..Pane::new(main_window, WindowKind::Main, &preferences, query_size)
@@ -563,7 +565,7 @@ impl App {
             voices: vec![],
             icon: None,
 
-            tray_active: tray.active(),
+            tray_active,
             tray,
 
             dark: false,
@@ -608,7 +610,13 @@ impl App {
         (
             app,
             open.discard().chain(Task::batch([
-                operation::focus("query"),
+                if show_main {
+                    operation::focus("query")
+                } else {
+                    Task::none()
+                },
+                #[cfg(target_os = "macos")]
+                tray::configure_dock(main_window, tray_active),
                 #[cfg(target_os = "macos")]
                 windows::TitleBar::measure(main_window),
                 initial,
@@ -1221,13 +1229,15 @@ impl App {
                 self.current.actions_open = !self.current.actions_open;
                 self.current.action_index = None;
             }
-            Message::Link(link) => {
+            Message::BrowserSearch => {
                 let query = self.current.editor.text();
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || link.open(&query))
-                            .await
-                            .map_err(|e| e.to_string())?
+                        tokio::task::spawn_blocking(move || {
+                            transio_platform::open_in_browser(&query)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
                     },
                     Message::ActionFinished,
                 );
@@ -1840,7 +1850,7 @@ impl App {
             }
             Message::OpenPreferences => return self.open_preferences(),
             Message::ClosePreferences => return self.close_preferences(),
-            Message::SavePreferences => return self.save_preferences(),
+            Message::SavePreferences => return self.save_preferences(false),
             Message::Dropped(path) => {
                 let ext = path
                     .extension()

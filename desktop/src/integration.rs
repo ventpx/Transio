@@ -50,7 +50,7 @@ impl App {
             .map_or_else(Task::none, window::close)
     }
 
-    pub fn save_preferences(&mut self) -> Task<Message> {
+    pub fn save_preferences(&mut self, close_after_save: bool) -> Task<Message> {
         let Some((p, keys)) = &self.editing else {
             return Task::none();
         };
@@ -168,7 +168,12 @@ impl App {
         self.credentials = keys.clone();
         self.set_source_languages();
         self.configure_listener();
-        self.close_preferences()
+        if close_after_save {
+            return self.close_preferences();
+        }
+        self.pending_import = None;
+        self.current.notice = None;
+        Task::none()
     }
 
     pub fn configure(&mut self, msg: Message) -> Task<Message> {
@@ -185,8 +190,9 @@ impl App {
             Message::Project => {
                 return Task::perform(
                     async {
-                        transio_platform::QuickLink::Search
-                            .open("https://github.com/ventpx/Transio/releases")
+                        transio_platform::open_in_browser(
+                            "https://github.com/ventpx/Transio/releases",
+                        )
                     },
                     Message::ActionFinished,
                 );

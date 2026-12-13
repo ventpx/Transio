@@ -73,7 +73,6 @@ asset!(SWAP, "swap.png");
 asset!(SWAP_DARK, "swap-dark.png");
 asset!(PIN, "pin.png");
 asset!(PINNED, "pinned.png");
-asset!(BROWSER, "browser.png");
 
 pub(super) fn icon(service: &Service) -> iced::widget::Image {
     let handle = match service {
@@ -182,13 +181,40 @@ pub(super) fn swap_button(app: &App, enabled: bool) -> Ui<'static> {
     )
 }
 
+// Draw the same neutral globe at 4× for every browser action, regardless of platform.
+fn globe(ink: u8) -> image::Handle {
+    let pixels = ::image::RgbaImage::from_fn(72, 72, |x, y| {
+        let x = (x as f32 - 35.5).abs();
+        let y = (y as f32 - 35.5).abs();
+        let radius = x.hypot(y);
+        let outline = (radius - 31.).abs() <= 2.5;
+        let longitude = ((2. * x).hypot(y) - 31.).abs() <= 4.;
+        let latitude = (y - 10.).abs() <= 2.25;
+        let stroke = outline || (radius < 31. && (longitude || latitude));
+        ::image::Rgba([ink, ink, ink, if stroke { 255 } else { 0 }])
+    });
+    image::Handle::from_rgba(72, 72, pixels.into_raw())
+}
+
+pub(super) fn browser_icon(app: &App) -> Ui<'static> {
+    static LIGHT: LazyLock<image::Handle> = LazyLock::new(|| globe(78));
+    static DARK: LazyLock<image::Handle> = LazyLock::new(|| globe(222));
+    let icon = if app.is_dark() { &DARK } else { &LIGHT };
+    glyph((**icon).clone())
+}
+
 pub(super) fn search_button(app: &App) -> Ui<'static> {
-    icon_button(
-        app,
-        "safari",
-        &BROWSER,
-        app.label("Search in browser", "在浏览器中搜索"),
-        Some(Message::Link(transio_platform::QuickLink::Search)),
+    tool_button(
+        browser_icon(app),
+        if cfg!(target_os = "macos") {
+            app.label("Search in browser  ⌘↩", "在浏览器中搜索  ⌘↩")
+        } else {
+            app.label(
+                "Search in browser  Ctrl+Enter",
+                "在浏览器中搜索  Ctrl+Enter",
+            )
+        },
+        Some(Message::BrowserSearch),
     )
 }
 

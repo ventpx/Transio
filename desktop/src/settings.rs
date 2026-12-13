@@ -11,6 +11,7 @@ use std::{
 pub struct Preferences {
     pub detection: transio_services::Detection,
     pub ocr_engine: OcrEngine,
+    #[serde(deserialize_with = "read_options")]
     pub options: std::collections::BTreeMap<OptionKey, bool>,
     pub replacement_models: [String; 2],
     #[serde(deserialize_with = "crate::shortcuts::read_keys")]
@@ -179,6 +180,20 @@ pub enum Position {
     Center,
 }
 
+// Ignore retired option names without discarding the rest of an older preferences file.
+fn read_options<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<OptionKey, bool>, D::Error> {
+    let options = std::collections::BTreeMap::<String, bool>::deserialize(deserializer)?;
+    Ok(options
+        .into_iter()
+        .filter_map(|(name, enabled)| {
+            let key = OptionKey::deserialize(serde_json::Value::String(name)).ok()?;
+            Some((key, enabled))
+        })
+        .collect())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OptionKey {
     ClearInput,
@@ -192,9 +207,8 @@ pub enum OptionKey {
     CopySelection,
     CopyOcr,
     CopyResult,
-    GoogleLink,
-    EudicLink,
-    AppleLink,
+    #[serde(rename = "GoogleLink")]
+    BrowserSearch,
     ActionLink,
     Pinned,
     HideMain,
@@ -214,19 +228,21 @@ pub enum OptionKey {
 impl OptionKey {
     pub fn enabled(self, p: &Preferences) -> bool {
         use OptionKey::*;
-        p.options.get(&self).copied().unwrap_or(matches!(
-            self,
-            OcrMerge
-                | OcrNormalize
-                | KeepPrevious
-                | QuerySelection
-                | QueryOcr
-                | GoogleLink
-                | ActionLink
-                | ShowFixedInput
-                | ShowFixedLanguages
-                | Markdown
-        ))
+        let default = (self == HideMain && cfg!(target_os = "macos"))
+            || matches!(
+                self,
+                OcrMerge
+                    | OcrNormalize
+                    | KeepPrevious
+                    | QuerySelection
+                    | QueryOcr
+                    | BrowserSearch
+                    | ActionLink
+                    | ShowFixedInput
+                    | ShowFixedLanguages
+                    | Markdown
+            );
+        p.options.get(&self).copied().unwrap_or(default)
     }
 }
 
@@ -237,4 +253,33 @@ pub enum OcrEngine {
     Youdao,
     Ollama,
     OpenAi,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OptionKey, Preferences};
+
+    #[test]
+    fn hidden_startup_respects_explicit_preferences_on_every_platform() {
+        let mut prefs = Preferences::default();
+        assert_eq!(
+            OptionKey::HideMain.enabled(&prefs),
+            cfg!(target_os = "macos")
+        );
+        for enabled in [false, true] {
+            prefs.options.insert(OptionKey::HideMain, enabled);
+            assert_eq!(OptionKey::HideMain.enabled(&prefs), enabled);
+        }
+    }
+
+    #[test]
+    fn retired_links_do_not_reset_browser_or_other_preferences() {
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"options":{"AppleLink":true,"EudicLink":false,"GoogleLink":false,"Pinned":true}}"#,
+        )
+        .unwrap();
+        assert!(!OptionKey::BrowserSearch.enabled(&prefs));
+        assert!(OptionKey::Pinned.enabled(&prefs));
+        assert_eq!(prefs.options.len(), 2);
+    }
 }

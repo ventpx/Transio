@@ -67,13 +67,20 @@ def mac_bundle(staging, binary, server):
         "CFBundleIdentifier": "com.ventpx.Transio", "CFBundleExecutable": "Transio",
         "CFBundleVersion": "1", "CFBundleShortVersionString": "0.1.0", "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "Transio", "LSMinimumSystemVersion": "13.0",
+        "LSUIElement": True,
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
         "CFBundleURLTypes": [{"CFBundleURLName": "Transio query", "CFBundleURLSchemes": ["transio"]}],
     }
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream)
     copy_documentation(resources)
-    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+    # Keep signing opt-in. Reusing a development identity lets macOS match
+    # privacy permissions across builds instead of matching a single code hash.
+    identity = os.environ.get("TRANSIO_MACOS_SIGN_IDENTITY", "-")
+    sign = ["codesign", "--force", "--sign", identity]
+    if server and identity != "-":
+        subprocess.run([*sign, str(programs / "transio-server")], check=True)
+    subprocess.run([*sign, str(app)], check=True)
     return app
 
 

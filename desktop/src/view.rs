@@ -388,7 +388,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     let tools = row![
         pin_button(app, pane.pinned, Message::Pin),
         space::horizontal(),
-        O::GoogleLink
+        O::BrowserSearch
             .enabled(&app.preferences)
             .then(|| search_button(app)),
     ]
