@@ -80,8 +80,14 @@ pub enum Output {
     Pin,
     Upload,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Properties,
+    Style,
+}
 #[derive(Clone, Debug)]
 pub enum Edit {
+    Toggle(Panel),
     Tool(Tool),
     Down(Point, f32),
     Move(Point),
@@ -157,6 +163,8 @@ struct Session {
     editor: Editor,
     path: Option<PathBuf>,
     region: Option<Region>,
+    backdrop: Option<Handle>,
+    panel: Option<Panel>,
     busy: bool,
 }
 impl Session {
@@ -191,13 +199,27 @@ impl Session {
     fn edit(&mut self, e: Edit) -> Result<(), String> {
         let ed = &mut self.editor;
         match e {
+            Edit::Toggle(panel) => {
+                self.panel = (self.panel != Some(panel)).then_some(panel);
+                return Ok(());
+            }
             Edit::Tool(t) => {
                 ed.finish();
+                if !t.is_mosaic() || !ed.tool.is_mosaic() {
+                    self.panel = None;
+                }
                 ed.tool = t;
                 ed.selected = None;
                 return Ok(());
             }
-            Edit::Down(p, t) => ed.start(p, t),
+            Edit::Down(p, t) => {
+                ed.start(p, t);
+                self.panel = match ed.tool {
+                    Tool::Text => Some(Panel::Properties),
+                    Tool::Select if ed.selected.is_some() => Some(Panel::Properties),
+                    _ => None,
+                };
+            }
             Edit::Move(p) => ed.motion(p),
             Edit::Up => {
                 ed.finish();
@@ -262,7 +284,7 @@ impl Session {
                         }
                         if matches!(
                             m.tool,
-                            Tool::Text | Tool::Number | Tool::Pen | Tool::Highlight
+                            Tool::Text | Tool::Number | Tool::Pen | Tool::Highlight | Tool::Mosaic
                         ) {
                             m.width = (m.width * f).clamp(1., 64.);
                             ed.width = m.width;
@@ -366,15 +388,22 @@ impl Studio {
         &mut self,
         base: Arc<RgbaImage>,
         path: Option<PathBuf>,
-        region: Option<Region>,
+        overlay: Option<(Id, Region, Handle)>,
     ) -> Task<Action> {
-        let (id, open) = window::open(window::Settings {
-            size: Size::new(960., 680.),
-            min_size: Some(Size::new(720., 390.)),
-            position: window::Position::Centered,
-            exit_on_close_request: false,
-            ..Default::default()
-        });
+        let (id, region, backdrop, open) = if let Some((id, region, handle)) = overlay {
+            (id, Some(region), Some(handle), Task::none())
+        } else {
+            // Files and stitched images have no screen selection to reuse.
+            let (id, open) = window::open(window::Settings {
+                size: Size::new(960., 680.),
+                min_size: Some(Size::new(720., 390.)),
+                position: window::Position::Centered,
+                decorations: false,
+                exit_on_close_request: false,
+                ..Default::default()
+            });
+            (id, None, None, open)
+        };
         let (w, h) = base.dimensions();
         let scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
         let preview = if scale < 1. {
@@ -400,6 +429,8 @@ impl Studio {
             editor,
             path,
             region,
+            backdrop,
+            panel: None,
             busy: false,
         });
         self.notice = None;
@@ -545,10 +576,13 @@ impl Studio {
                             "#{r:02X}{g:02X}{b:02X}"
                         ))))));
                 }
+                // Keep the active screen frozen in place and dismiss only its peers.
+                let backdrop = overlay.handle.clone();
+                self.screens.remove(&id);
                 return Ok(self.close_screens().chain(self.show_editor(
                     Arc::new(img),
                     None,
-                    Some(region),
+                    Some((id, region, backdrop)),
                 )));
             }
             A::Sampled(Some(value)) => {
@@ -562,7 +596,7 @@ impl Studio {
                 {
                     self.notice = None;
                     let focus = matches!(edit, Edit::Down(..)) && s.editor.tool == Tool::Text;
-                    let repaint = !matches!(edit, Edit::Tool(_) | Edit::Zoom(_));
+                    let repaint = !matches!(edit, Edit::Tool(_) | Edit::Toggle(_) | Edit::Zoom(_));
                     s.edit(edit)?;
                     return Ok(Task::batch([
                         if focus {
@@ -603,9 +637,12 @@ impl Studio {
                     wall: s.editor.wallpaper.clone(),
                     endpoint: cfg.endpoint.clone(),
                 };
-                return Ok(Task::perform(job.run(), move |r| {
-                    A::Rendered(id, output, r)
-                }));
+                let export = Task::perform(job.run(), move |r| A::Rendered(id, output, r));
+                // The native save dialog must not open behind a topmost overlay.
+                if s.region.is_some() && output == Output::Save {
+                    return Ok(window::set_mode(id, window::Mode::Hidden).chain(export));
+                }
+                return Ok(export);
             }
             A::Rendered(id, out, result) => {
                 let Some(s) = &mut self.session else {
@@ -615,6 +652,12 @@ impl Studio {
                     return Ok(none);
                 }
                 s.busy = false;
+                if s.region.is_some() && out == Output::Save && !matches!(result, Ok(Some(_))) {
+                    self.notice = result.err();
+                    return Ok(
+                        window::set_mode(id, window::Mode::Windowed).chain(window::gain_focus(id))
+                    );
+                }
                 let Some(rendered) = result? else {
                     return Ok(none);
                 };
@@ -636,8 +679,17 @@ impl Studio {
                     img.width(),
                     img.height()
                 );
-                self.library
-                    .add(Kind::Image, title, Some((png, thumbnail)), cfg.limit)?;
+                if let Err(error) =
+                    self.library
+                        .add(Kind::Image, title, Some((png, thumbnail)), cfg.limit)
+                {
+                    if s.region.is_some() && out == Output::Save {
+                        self.notice = Some(error);
+                        return Ok(window::set_mode(id, window::Mode::Windowed)
+                            .chain(window::gain_focus(id)));
+                    }
+                    return Err(error);
+                }
                 if out == Output::Pin {
                     let (w, h) = (img.width() as f32, img.height() as f32);
                     let scale = (640. / w).min(560. / h).min(1.);
@@ -855,6 +907,43 @@ mod tests {
             &config,
         );
         assert!(studio.session.is_none());
+    }
+
+    #[test]
+    fn choosing_a_retina_region_reuses_only_its_own_overlay() {
+        let mut studio = Studio::default();
+        let config = Config {
+            enabled: true,
+            ..Default::default()
+        };
+        let screen = Screen {
+            monitor: 0,
+            bounds: Rectangle::with_size(Size::new(200., 120.)),
+            windows: vec![],
+            pixels: Arc::new(RgbaImage::new(400, 240)),
+        };
+        let _ = studio.update(
+            Action::Loaded(Ok(Some(Source::Screens(vec![screen.clone(), screen])))),
+            &config,
+        );
+        let id = *studio.screens.keys().next().unwrap();
+        let selection = Rectangle {
+            x: 25.,
+            y: 30.,
+            width: 100.,
+            height: 50.,
+        };
+        let _ = studio.update(Action::Chosen(id, selection), &config);
+        assert!(studio.screens.is_empty());
+        let session = studio.session.as_ref().unwrap();
+        assert_eq!(session.id, id);
+        assert!(session.backdrop.is_some());
+        assert_eq!(session.base.dimensions(), (200, 100));
+        assert_eq!(session.region.unwrap().rect, selection);
+        assert!(session.panel.is_none());
+        let _ = studio.close(id);
+        assert!(!studio.active());
+        assert!(studio.library.items.is_empty());
     }
 
     #[test]

@@ -15,9 +15,20 @@ pub enum Tool {
     Pen,
     Highlight,
     Mosaic,
+    MosaicBox,
     Number,
     Text,
 }
+impl Tool {
+    pub fn is_mosaic(self) -> bool {
+        matches!(self, Self::Mosaic | Self::MosaicBox)
+    }
+}
+
+pub fn brush_radius(width: f32) -> f32 {
+    width * 5.
+}
+
 pub const TOOLS: [Tool; 9] = [
     Tool::Select,
     Tool::Box,
@@ -93,6 +104,16 @@ impl Mark {
         let b = self.bounds();
         let mut q = sk::Point::from_xy(p.x, p.y);
         sk::Transform::from_rotate_at(-self.angle, b.center_x(), b.center_y()).map_point(&mut q);
+        if self.tool == Tool::Mosaic {
+            let p = Point::new(q.x, q.y);
+            return self.points.windows(2).any(|pair| {
+                let a = pair[0];
+                let v = pair[1] - a;
+                let d = p - a;
+                let fraction = (d.x * v.x + d.y * v.y) / (v.x * v.x + v.y * v.y).max(f32::EPSILON);
+                p.distance(a + v * fraction.clamp(0., 1.)) <= brush_radius(self.width) + tol
+            });
+        }
         let margin = tol + self.width * if self.tool == Tool::Number { 4. } else { 1. };
         b.expand(margin).contains(Point::new(q.x, q.y))
     }
@@ -123,14 +144,14 @@ impl Mark {
         let mut path = sk::PathBuilder::new();
         match self.tool {
             Tool::Select => return,
-            Tool::Box | Tool::Oval | Tool::Mosaic => {
+            Tool::Box | Tool::Oval | Tool::MosaicBox => {
                 let Some(area) =
                     sk::Rect::from_xywh(bounds.x, bounds.y, bounds.width, bounds.height)
                 else {
                     return;
                 };
-                if self.tool == Tool::Mosaic {
-                    mosaic(map, area, t, (self.width * 3. * scale).max(3.) as u32);
+                if self.tool == Tool::MosaicBox {
+                    mosaic(map, sk::PathBuilder::from_rect(area), t, self.width * scale);
                     return;
                 }
                 if self.tool == Tool::Box {
@@ -139,7 +160,7 @@ impl Mark {
                     path.push_oval(area)
                 }
             }
-            Tool::Pen | Tool::Highlight => {
+            Tool::Pen | Tool::Highlight | Tool::Mosaic => {
                 path.move_to(a.x, a.y);
                 for p in self.points.iter().skip(1) {
                     path.line_to(p.x, p.y)
@@ -161,6 +182,26 @@ impl Mark {
                 }
             }
             Tool::Text => {}
+        }
+        if self.tool == Tool::Mosaic {
+            let radius = brush_radius(self.width);
+            let outline = if bounds.width == 0. && bounds.height == 0. {
+                sk::PathBuilder::from_circle(a.x, a.y, radius)
+            } else {
+                path.finish().and_then(|p| {
+                    p.stroke(
+                        &sk::Stroke {
+                            width: radius * 2.,
+                            ..stroke
+                        },
+                        scale,
+                    )
+                })
+            };
+            if let Some(outline) = outline {
+                mosaic(map, outline, t, self.width * scale);
+            }
+            return;
         }
         if let Some(path) = path.finish() {
             map.stroke_path(&path, &ink, &stroke, t, None);
@@ -200,31 +241,41 @@ impl Mark {
     }
 }
 
-fn mosaic(map: &mut sk::Pixmap, area: sk::Rect, t: sk::Transform, step: u32) {
-    let Some(inv) = t.invert() else { return };
-    let Some(boxed) = area.transform(t) else {
+// Clip a continuous stroke (or rotated box) to a small binary mask. Anchor
+// tiles to the image so extending a stroke never shifts existing pixels.
+fn mosaic(map: &mut sk::Pixmap, outline: sk::Path, t: sk::Transform, width: f32) {
+    let Some(path) = outline.transform(t) else {
         return;
     };
+    let b = path.bounds();
+    let step = (width * 3.).round().max(3.) as u32;
+    let left = b.left() as u32 / step * step;
+    let top = b.top() as u32 / step * step;
+    let right = map.width().min(b.right().ceil() as u32);
+    let bottom = map.height().min(b.bottom().ceil() as u32);
+    if right <= left || bottom <= top {
+        return;
+    }
+    let Some(mut mask) = sk::Mask::new(right - left, bottom - top) else {
+        return;
+    };
+    mask.fill_path(
+        &path,
+        sk::FillRule::Winding,
+        false,
+        sk::Transform::from_translate(-(left as f32), -(top as f32)),
+    );
     let w = map.width();
     let h = map.height();
-    for y in
-        (boxed.top().max(0.) as u32..h.min(boxed.bottom().ceil() as u32)).step_by(step as usize)
-    {
-        for x in
-            (boxed.left().max(0.) as u32..w.min(boxed.right().ceil() as u32)).step_by(step as usize)
-        {
+    let pixels = map.pixels_mut();
+    for y in (top..bottom).step_by(step as usize) {
+        for x in (left..right).step_by(step as usize) {
             let color =
-                map.pixels()[((y + step / 2).min(h - 1) * w + (x + step / 2).min(w - 1)) as usize];
-            for j in y..h.min(y + step) {
-                for i in x..w.min(x + step) {
-                    let mut p = sk::Point::from_xy(i as f32 + 0.5, j as f32 + 0.5);
-                    inv.map_point(&mut p);
-                    if p.x >= area.left()
-                        && p.x < area.right()
-                        && p.y >= area.top()
-                        && p.y < area.bottom()
-                    {
-                        map.pixels_mut()[(j * w + i) as usize] = color;
+                pixels[((y + step / 2).min(h - 1) * w + (x + step / 2).min(w - 1)) as usize];
+            for j in y..bottom.min(y + step) {
+                for i in x..right.min(x + step) {
+                    if mask.data()[((j - top) * mask.width() + i - left) as usize] != 0 {
+                        pixels[(j * w + i) as usize] = color;
                     }
                 }
             }
@@ -453,7 +504,7 @@ impl Editor {
             for q in &mut m.points {
                 *q += p - prev
             }
-        } else if matches!(m.tool, Tool::Pen | Tool::Highlight) {
+        } else if matches!(m.tool, Tool::Pen | Tool::Highlight | Tool::Mosaic) {
             m.points.push(p)
         } else {
             m.points[1] = p
@@ -464,7 +515,7 @@ impl Editor {
         if let Some((_, moving)) = self.drag.take()
             && !moving
             && let Some(m) = self.selected()
-            && !matches!(m.tool, Tool::Text | Tool::Number)
+            && !matches!(m.tool, Tool::Text | Tool::Number | Tool::Mosaic)
             && m.bounds().width.max(m.bounds().height) < 1.
         {
             self.design.marks.pop();
@@ -493,7 +544,7 @@ mod tests {
     fn all_tools_render_without_touching_input() {
         let input = RgbaImage::from_fn(180, 125, |x, y| Rgba([x as u8, y as u8, 75, 255]));
         let original = input.clone();
-        for tool in TOOLS.into_iter().skip(1) {
+        for tool in TOOLS.into_iter().skip(1).chain([Tool::MosaicBox]) {
             let mut e = draw(tool);
             let out = e.design.render(&input, 1., None);
             assert_ne!(out.as_raw(), original.as_raw(), "{tool:?}");
@@ -510,6 +561,36 @@ mod tests {
         }
         assert_eq!(input, original)
     }
+    #[test]
+    fn mosaic_follows_fast_strokes_and_leaves_unpainted_interior_intact() {
+        let input = RgbaImage::from_fn(150, 150, |x, y| Rgba([x as u8, y as u8, 0, 255]));
+        let mut ed = Editor::new(3.);
+        ed.tool = Tool::Mosaic;
+        ed.start(Point::new(10., 10.), 0.);
+        ed.motion(Point::new(130., 10.));
+        ed.motion(Point::new(130., 130.));
+        ed.finish();
+        let painted = ed.design.render(&input, 1., None);
+        for i in 10..=130 {
+            assert_ne!(painted[(i, 10)], input[(i, 10)]);
+            assert_ne!(painted[(129, i)], input[(129, i)]);
+        }
+        assert_eq!(painted[(55, 70)], input[(55, 70)]);
+        let m = ed.selected().unwrap();
+        assert!(!m.hit(Point::new(55., 70.), 1.));
+        assert!(m.hit(Point::new(65., 12.), 1.));
+        ed.start(Point::new(55., 70.), 0.);
+        ed.finish();
+        assert_ne!(
+            ed.design.render(&input, 1., None)[(55, 70)],
+            input[(55, 70)]
+        );
+        ed.history(false);
+        assert_eq!(ed.design.render(&input, 1., None), painted);
+        ed.history(false);
+        assert_eq!(ed.design.render(&input, 1., None), input);
+    }
+
     #[test]
     fn dragging_is_one_checkpoint_and_click_preserves_redo() {
         let mut e = draw(Tool::Arrow);
