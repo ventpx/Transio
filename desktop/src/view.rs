@@ -183,9 +183,10 @@ pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
         return query(app, pane).map(move |msg| Message::In(id, Box::new(msg)));
     }
     if app.icon.as_ref().is_some_and(|i| i.0 == id) {
-        return button(image(APP_ICON.clone()).width(28).height(28))
-            .padding(2)
-            .style(theme::quiet)
+        use crate::selection::{ICON_PADDING, ICON_SIZE};
+        return button(image(APP_ICON.clone()).width(ICON_SIZE).height(ICON_SIZE))
+            .padding(ICON_PADDING)
+            .style(|_, _| button::Style::default())
             .on_press(Message::QuerySelection(id))
             .into();
     }

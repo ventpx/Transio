@@ -157,10 +157,48 @@ impl Pointer {
     }
 }
 
+pub(crate) const ICON_SIZE: f32 = 28.;
+pub(crate) const ICON_PADDING: f32 = 2.;
+const POPUP_SIZE: f32 = ICON_SIZE + 2. * ICON_PADDING;
+
+#[cfg(target_os = "macos")]
+fn show_popup(view: &objc2_app_kit::NSView) {
+    use objc2_app_kit::NSBitmapImageRep;
+    use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
+    use objc2_quartz_core::CALayer;
+
+    let Some(window) = view.window() else { return };
+    window.setHasShadow(false);
+    // softbuffer presents an opaque RGB surface. Clip the entire view to the
+    // PNG's alpha channel before showing it, including the transparent corners.
+    view.setWantsLayer(true);
+    if let Some(layer) = view.layer()
+        && let Some(icon) =
+            NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(crate::APP_ICON_BYTES))
+        && let Some(image) = icon.CGImage()
+    {
+        let mask = CALayer::layer();
+        let padding = f64::from(ICON_PADDING);
+        let size = f64::from(ICON_SIZE);
+        mask.setFrame(NSRect::new(
+            NSPoint::new(padding, padding),
+            NSSize::new(size, size),
+        ));
+        // SAFETY: CGImage is valid layer content. The mask is a new, unattached
+        // layer and Core Animation retains it and its image.
+        unsafe {
+            mask.setContents(Some(image.as_ref()));
+            layer.setMask(Some(&mask));
+        }
+    }
+    window.orderFrontRegardless();
+}
+
 pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Message>) {
     use iced::{Size, window};
     let (id, open) = window::open(window::Settings {
-        size: Size::new(32., 32.),
+        size: Size::new(POPUP_SIZE, POPUP_SIZE),
+        transparent: cfg!(target_os = "macos"),
         position: window::Position::Specific(position + iced::Vector::new(8., 12.)),
         decorations: false,
         visible: cfg!(target_os = "linux"),
@@ -182,15 +220,8 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
             };
             #[cfg(target_os = "macos")]
             if let RawWindowHandle::AppKit(raw) = handle.as_raw() {
-                use objc2::{msg_send, runtime::AnyObject};
-                // SAFETY: iced runs this callback on the AppKit thread while the NSView is alive.
-                unsafe {
-                    let view = raw.ns_view.as_ptr().cast::<AnyObject>();
-                    let native: *mut AnyObject = msg_send![view, window];
-                    if !native.is_null() {
-                        let _: () = msg_send![native, orderFrontRegardless];
-                    }
-                }
+                // SAFETY: iced supplies a live NSView on the AppKit thread.
+                show_popup(unsafe { raw.ns_view.cast().as_ref() });
             }
             #[cfg(target_os = "windows")]
             if let RawWindowHandle::Win32(raw) = handle.as_raw() {
