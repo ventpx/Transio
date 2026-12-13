@@ -1,0 +1,28 @@
+name: 使用咨询 / Usage question
+description: 咨询安装、权限、服务配置或使用方法。 / Ask about setup, permissions, providers or usage.
+title: "[Question] "
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先查阅[使用指南](https://github.com/ventpx/Transio/blob/main/docs/usage.md)和[已有问答](https://github.com/ventpx/Transio/issues?q=is%3Aissue+label%3Aquestion)。中英文均可，请勿上传完整配置、密钥或私人文本。
+
+        Check the [user guide](https://github.com/ventpx/Transio/blob/main/docs/usage.md) and [past questions](https://github.com/ventpx/Transio/issues?q=is%3Aissue+label%3Aquestion) first. Write in Chinese or English. Keep full configuration files, keys and private text out of your post.
+  - type: textarea
+    id: question
+    attributes:
+      label: 你想了解什么？ / What would you like to know?
+      description: 说明你的目标和遇到的困难。 / Describe your goal and what is unclear.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: 相关环境（可选） / Relevant setup (optional)
+      description: 可注明平台、Transio 版本、服务和模型。 / Include the OS, Transio version, provider and model when relevant.
+  - type: textarea
+    id: attempts
+    attributes:
+      label: 已尝试的方法（可选） / What you tried (optional)
+      description: 可附相关文档或脱敏后的提示。 / Link relevant docs or share a redacted message.

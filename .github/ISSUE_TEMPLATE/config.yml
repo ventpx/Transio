@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用指南 / User guide
+    url: https://github.com/ventpx/Transio/blob/main/docs/usage.md
+    about: 查看快捷键、系统权限和服务配置。 / Check shortcuts, permissions and service setup in Chinese.
+  - name: 贡献与审核指南 / Contributing and review
+    url: https://github.com/ventpx/Transio/blob/main/CONTRIBUTING.md
+    about: 了解如何提交、验证和审核改动。 / Learn how to submit, test and review changes.

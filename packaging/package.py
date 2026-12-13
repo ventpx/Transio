@@ -16,7 +16,7 @@ ICONS = ROOT / "desktop/assets"
 
 def copy_documentation(destination):
     # Keep the README's relative links and icon usable in offline packages.
-    for path in ("LICENSE", "README.md", "docs/usage.md", "docs/development.md", "docs/models.md",
+    for path in ("LICENSE", "README.md", "CONTRIBUTING.md", "docs/usage.md", "docs/development.md", "docs/models.md",
                  "server/README.md", "desktop/assets/Transio-128.png"):
         output = destination / path
         output.parent.mkdir(parents=True, exist_ok=True)

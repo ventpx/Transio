@@ -1,0 +1,30 @@
+name: 文档与翻译 / Documentation and localization
+description: 指出文档缺漏、示例错误或界面文案问题。 / Report missing docs, incorrect examples or UI wording.
+title: "[Docs] "
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先[搜索已有反馈](https://github.com/ventpx/Transio/issues?q=is%3Aissue+label%3Adocumentation)。中英文均可，请隐去截图中的隐私信息。
+
+        [Search existing reports](https://github.com/ventpx/Transio/issues?q=is%3Aissue+label%3Adocumentation) first. Write in Chinese or English and redact private details in screenshots.
+  - type: input
+    id: location
+    attributes:
+      label: 文档链接或界面位置 / Page URL or UI location
+      placeholder: "设置 → 高级 → 窗口 / Settings → Advanced → Windows"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 错误或缺失的内容 / Incorrect or missing content
+      description: 请注明语言、原文或缺失的步骤。 / Specify the language, current wording or missing steps.
+    validations:
+      required: true
+  - type: textarea
+    id: correction
+    attributes:
+      label: 修改建议（可选） / Suggested correction (optional)
+      description: 可提供替换文案、验证过的命令或参考链接。 / Share replacement text, a tested command or a reference.

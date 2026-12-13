@@ -1,0 +1,81 @@
+name: 缺陷报告 / Bug report
+description: 报告崩溃、错误或异常行为。 / Report a crash, error or unexpected behavior.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先[搜索已有问题](https://github.com/ventpx/Transio/issues?q=is%3Aissue)，包括已关闭的。中文或英文填写均可，每次报告一个问题。
+
+        [Search existing issues](https://github.com/ventpx/Transio/issues?q=is%3Aissue), including closed ones. Report one problem in either Chinese or English.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 操作系统 / Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 应用和系统版本 / App and OS versions
+      description: 请注明版本号或提交哈希、系统版本和架构。 / Include the release or commit, OS version and CPU architecture.
+      placeholder: "Transio 0.1.0 · macOS 15.5 · arm64"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及功能 / Affected area
+      options:
+        - 翻译与模型 / Translation and models
+        - 截图与文字识别 / Screenshots and OCR
+        - 划词与快捷键 / Text selection and shortcuts
+        - 窗口与菜单栏 / Windows and tray
+        - 词典与生词本 / Dictionaries and vocabulary
+        - 设置与权限 / Settings and permissions
+        - HTTP 服务与集成 / HTTP server and integrations
+        - 安装与启动 / Installation and startup
+        - 其他或不确定 / Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从初始设置写到触发问题的操作。涉及在线服务时请注明服务和模型名称。 / Include relevant settings, actions and any provider and model names.
+      placeholder: |
+        1. 将固定窗口位置设为屏幕右侧。 / Set the fixed window position to Right.
+        2. 按截图快捷键并框选文本。 / Use the screenshot shortcut and select some text.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果 / Actual behavior
+      description: 记录错误原文和出现频率。 / Include the exact error and how often it occurs.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果 / Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 补充材料（可选） / Evidence (optional)
+      description: 可附脱敏截图、最小日志片段或上一个正常版本。 / Attach redacted screenshots, a short log excerpt or the last working version.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私检查 / Privacy check
+      options:
+        - label: 我已确认正文和附件不含密钥、令牌或私人内容。 / The report and attachments contain no keys, tokens or private content.
+          required: true
