@@ -1,0 +1,482 @@
+use super::*;
+use std::io::Cursor;
+
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub monitor: u32,
+    pub bounds: Rectangle,
+    pub windows: Vec<Rectangle>,
+    pub pixels: Arc<RgbaImage>,
+}
+impl Screen {
+    pub fn crop(&self, r: Rectangle) -> Region {
+        let sx = self.pixels.width() as f32 / self.bounds.width;
+        let sy = self.pixels.height() as f32 / self.bounds.height;
+        let x = (r.x * sx).floor().max(0.) as u32;
+        let y = (r.y * sy).floor().max(0.) as u32;
+        let right = (((r.x + r.width) * sx).ceil() as u32).min(self.pixels.width());
+        let bottom = (((r.y + r.height) * sy).ceil() as u32).min(self.pixels.height());
+        Region {
+            monitor: self.monitor,
+            bounds: self.bounds,
+            rect: r,
+            x,
+            y,
+            w: right.saturating_sub(x),
+            h: bottom.saturating_sub(y),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Region {
+    pub monitor: u32,
+    pub bounds: Rectangle,
+    pub rect: Rectangle,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+impl Region {
+    pub fn cut(&self, img: &RgbaImage) -> Result<RgbaImage, String> {
+        if self.w == 0
+            || self.h == 0
+            || self.x + self.w > img.width()
+            || self.y + self.h > img.height()
+        {
+            return Err("Display changed / 屏幕已变化".into());
+        }
+        Ok(image::imageops::crop_imm(img, self.x, self.y, self.w, self.h).to_image())
+    }
+    #[cfg(target_os = "linux")]
+    pub fn sample(&self) -> Result<RgbaImage, String> {
+        self.cut(&linux::pixels(self.monitor, self.bounds)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn sample(&self) -> Result<RgbaImage, String> {
+        let monitor = xcap::Monitor::all()
+            .map_err(err)?
+            .into_iter()
+            .find(|m| m.id().ok() == Some(self.monitor))
+            .ok_or("Display disconnected")?;
+        self.cut(&capture(&monitor)?)
+    }
+    pub fn panel(&self) -> Option<(Point, Size)> {
+        let b = self.bounds;
+        let r = self.rect;
+        for (x, y, w, h) in [
+            (
+                r.x + r.width + 10.,
+                0.,
+                b.width - r.x - r.width - 20.,
+                b.height - 80.,
+            ),
+            (10., 0., r.x - 20., b.height - 80.),
+            (
+                0.,
+                r.y + r.height + 10.,
+                b.width,
+                b.height - r.y - r.height - 50.,
+            ),
+            (0., 30., b.width, r.y - 50.),
+        ] {
+            if w >= 208. && h >= 132. {
+                let size = Size::new(w.min(244.), h.min(480.));
+                return Some((
+                    Point::new(
+                        b.x + x + (w - size.width) / 2.,
+                        b.y + y + (h - size.height) / 2. + if y == 0. { 40. } else { 0. },
+                    ),
+                    size,
+                ));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use super::linux::screens;
+#[cfg(not(target_os = "linux"))]
+pub fn screens() -> Result<Vec<Screen>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let permission = core_graphics::access::ScreenCaptureAccess;
+        if !permission.preflight() && !permission.request() {
+            return Err("Allow Screen Recording in System Settings, then restart Transio. / 请在系统设置中允许屏幕录制并重启 Transio。".into());
+        }
+    }
+    let windows: Vec<_> = xcap::Window::all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|w| {
+            if w.is_minimized().unwrap_or(false) {
+                return None;
+            }
+            let r = Rectangle {
+                x: w.x().ok()? as f32,
+                y: w.y().ok()? as f32,
+                width: w.width().ok()? as f32,
+                height: w.height().ok()? as f32,
+            };
+            (r.width >= 32. && r.height >= 24.).then_some(r)
+        })
+        .collect();
+    let mut result = vec![];
+    for m in xcap::Monitor::all().map_err(err)? {
+        let scale = if cfg!(target_os = "macos") {
+            1.
+        } else {
+            m.scale_factor().unwrap_or(1.).max(0.5)
+        };
+        let raw = Rectangle {
+            x: m.x().map_err(err)? as f32,
+            y: m.y().map_err(err)? as f32,
+            width: m.width().map_err(err)? as f32,
+            height: m.height().map_err(err)? as f32,
+        };
+        let windows = windows
+            .iter()
+            .filter_map(|r| r.intersection(&raw))
+            .map(|r| Rectangle {
+                x: (r.x - raw.x) / scale,
+                y: (r.y - raw.y) / scale,
+                width: r.width / scale,
+                height: r.height / scale,
+            })
+            .collect();
+        let bounds = Rectangle {
+            x: raw.x / scale,
+            y: raw.y / scale,
+            width: raw.width / scale,
+            height: raw.height / scale,
+        };
+        let pixels = Arc::new(capture(&m)?);
+        result.push(Screen {
+            bounds,
+            pixels,
+            windows,
+            monitor: m.id().map_err(err)?,
+        });
+    }
+    if result.is_empty() {
+        return Err("No displays / 未找到显示器".into());
+    }
+    Ok(result)
+}
+
+pub fn open(path: PathBuf) -> Result<Source, String> {
+    let image = decode(&path)?;
+    Ok(Source::File(path, Arc::new(image)))
+}
+
+#[cfg(target_os = "macos")]
+fn system_image(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "heic" | "heif" | "avif"))
+}
+pub fn decode(path: &std::path::Path) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "macos")]
+    let converted;
+    #[cfg(target_os = "macos")]
+    let path = if system_image(path) {
+        // Use the system HEIF codec for Finder images and dynamic wallpapers.
+        converted = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile()
+            .map_err(err)?;
+        let result = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(path)
+            .arg("--out")
+            .arg(converted.path())
+            .output()
+            .map_err(err)?;
+        if !result.status.success() {
+            return Err("Image conversion failed / 图片转换失败".into());
+        }
+        converted.path()
+    } else {
+        path
+    };
+    let mut reader = image::ImageReader::open(path)
+        .map_err(err)?
+        .with_guessed_format()
+        .map_err(err)?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().map_err(err)?;
+    if img.width() as u64 * img.height() as u64 > 64 * 1024 * 1024
+        || img.width().min(img.height()) == 0
+    {
+        return Err("Invalid image size / 图片尺寸超限".into());
+    }
+    Ok(img.into_rgba8())
+}
+
+#[cfg(target_os = "macos")]
+pub fn finder() -> Option<PathBuf> {
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    if app.bundleIdentifier()?.to_string() != "com.apple.finder" {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            r#"tell application "Finder"
+set picked to selection
+if (count of picked) is 1 then return POSIX path of (item 1 of picked as alias)
+end tell"#,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim_end_matches('\n'));
+    (path.is_file() && (image::ImageFormat::from_path(&path).is_ok() || system_image(&path)))
+        .then_some(path)
+}
+
+pub fn encode(img: &RgbaImage, format: image::ImageFormat) -> Result<Vec<u8>, String> {
+    let mut bytes = Cursor::new(Vec::new());
+    img.write_to(&mut bytes, format).map_err(err)?;
+    Ok(bytes.into_inner())
+}
+
+#[cfg(target_os = "macos")]
+pub fn copy_image(img: &RgbaImage, png: &[u8]) -> Result<(), String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+    use objc2_foundation::NSData;
+    let tiff = encode(img, image::ImageFormat::Tiff)?;
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    // Both constants are immutable AppKit pasteboard identifiers.
+    if unsafe {
+        board.setData_forType(Some(&NSData::with_bytes(png)), NSPasteboardTypePNG)
+            && board.setData_forType(Some(&NSData::with_bytes(&tiff)), NSPasteboardTypeTIFF)
+    } {
+        Ok(())
+    } else {
+        Err("Clipboard unavailable / 无法写入剪贴板".into())
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn copy_image(img: &RgbaImage, _png: &[u8]) -> Result<(), String> {
+    clipboard(|c| {
+        c.set_image(arboard::ImageData {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn sample_color() -> Task<Action> {
+    use objc2_app_kit::{NSColor, NSColorSampler, NSColorSpace};
+    let (tx, rx) = async_channel::bounded(1);
+    let callback = block2::RcBlock::new(move |color: *mut NSColor| {
+        // AppKit owns the optional color during this main-thread callback.
+        let value = unsafe { color.as_ref() }
+            .and_then(|c| c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()))
+            .map(|c| {
+                let [r, g, b] = [c.redComponent(), c.greenComponent(), c.blueComponent()]
+                    .map(|v| (v * 255.).round() as u8);
+                format!("#{r:02X}{g:02X}{b:02X}")
+            });
+        let _ = tx.try_send(value);
+    });
+    // The sampler retains itself and the copied block until selection or cancellation.
+    unsafe { NSColorSampler::new().showSamplerWithSelectionHandler(&callback) };
+    Task::perform(async move { rx.recv().await.ok().flatten() }, |v| {
+        Action::Sampled(v)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn wallpaper() -> Option<PathBuf> {
+    use objc2_app_kit::{NSScreen, NSWorkspace};
+    let screen = NSScreen::mainScreen(objc2::MainThreadMarker::new()?)?;
+    Some(
+        NSWorkspace::sharedWorkspace()
+            .desktopImageURLForScreen(&screen)?
+            .path()?
+            .to_string()
+            .into(),
+    )
+}
+#[cfg(target_os = "windows")]
+pub fn wallpaper() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("APPDATA")?)
+            .join(r"Microsoft\Windows\Themes\TranscodedWallpaper"),
+    )
+}
+#[cfg(target_os = "linux")]
+pub fn wallpaper() -> Option<PathBuf> {
+    let result = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.background", "picture-uri"])
+        .output()
+        .ok()?;
+    reqwest::Url::parse(
+        String::from_utf8(result.stdout)
+            .ok()?
+            .trim()
+            .trim_matches('\''),
+    )
+    .ok()?
+    .to_file_path()
+    .ok()
+}
+
+#[cfg(target_os = "macos")]
+pub fn place(id: Id, screen: &Screen) -> Task<Action> {
+    let b = screen.bounds;
+    window::run(id, move |handle| {
+        use iced::window::raw_window_handle::RawWindowHandle;
+        use objc2_app_kit::{NSScreen, NSView};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let RawWindowHandle::AppKit(raw) = handle.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        // iced keeps the content view alive on the AppKit thread.
+        let view = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
+        let win = view.window()?;
+        let height = NSScreen::screens(objc2::MainThreadMarker::new()?)
+            .firstObject()?
+            .frame()
+            .size
+            .height;
+        win.setLevel(25);
+        win.setFrame_display(
+            NSRect::new(
+                NSPoint::new(b.x as f64, height - (b.y + b.height) as f64),
+                NSSize::new(b.width as f64, b.height as f64),
+            ),
+            true,
+        );
+        Some(())
+    })
+    .discard()
+}
+#[cfg(target_os = "linux")]
+pub fn place(id: Id, screen: &Screen) -> Task<Action> {
+    window::move_to(id, screen.bounds.position())
+}
+
+#[cfg(target_os = "windows")]
+pub fn place(id: Id, screen: &Screen) -> Task<Action> {
+    let b = screen.bounds;
+    let (w, h) = screen.pixels.dimensions();
+    let scale = w as f32 / b.width;
+    window::run(id, move |window| {
+        use iced::window::raw_window_handle::RawWindowHandle;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HWND_TOPMOST, SWP_SHOWWINDOW, SetWindowPos,
+        };
+        let RawWindowHandle::Win32(raw) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        // Position in physical pixels. The window may initially be on a
+        // different monitor with a different logical scale.
+        unsafe {
+            SetWindowPos(
+                raw.hwnd.get() as _,
+                HWND_TOPMOST,
+                (b.x * scale).round() as i32,
+                (b.y * scale).round() as i32,
+                w as i32,
+                h as i32,
+                SWP_SHOWWINDOW,
+            )
+        };
+        Some(())
+    })
+    .discard()
+}
+
+#[cfg(target_os = "windows")]
+fn capture(monitor: &xcap::Monitor) -> Result<RgbaImage, String> {
+    monitor.capture_image().map_err(err)
+}
+#[cfg(target_os = "macos")]
+fn capture(monitor: &xcap::Monitor) -> Result<RgbaImage, String> {
+    if let Ok(image) = monitor.capture_image()
+        && image.width() > 0
+        && image.height() > 0
+    {
+        return Ok(image);
+    }
+    // System fallback on macOS versions where the legacy CG snapshot is unavailable.
+    let id = monitor.id().map_err(err)?;
+    let index = xcap::Monitor::all()
+        .map_err(err)?
+        .iter()
+        .position(|m| m.id().ok() == Some(id))
+        .ok_or("Display disconnected")?
+        + 1;
+    let dir = tempfile::tempdir().map_err(err)?;
+    let file = dir.path().join("frame.png");
+    let status = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-D", &index.to_string()])
+        .arg(&file)
+        .status()
+        .map_err(err)?;
+    if !status.success() {
+        return Err("Screen capture failed / 屏幕采集失败".into());
+    }
+    decode(&file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retina_negative_origin_and_reversed_drag() {
+        let screen = Screen {
+            monitor: 7,
+            bounds: Rectangle {
+                x: -500.,
+                y: -100.,
+                width: 500.,
+                height: 400.,
+            },
+            windows: vec![],
+            pixels: Arc::new(RgbaImage::new(1000, 800)),
+        };
+        let chosen = screen.crop(document::rect(Point::new(100., 150.), Point::new(3.5, 7.5)));
+        assert_eq!((chosen.x, chosen.y, chosen.w, chosen.h), (7, 15, 193, 285));
+        assert_eq!(chosen.cut(&screen.pixels).unwrap().dimensions(), (193, 285));
+        let (p, size) = chosen.panel().unwrap();
+        assert!(p.x < 0. && p.x + size.width <= 0. && p.x >= -400.);
+    }
+    #[test]
+    fn file_edits_and_encoders_preserve_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.png");
+        let pixels = RgbaImage::from_pixel(35, 18, image::Rgba([5, 70, 210, 255]));
+        pixels.save(&file).unwrap();
+        let data = std::fs::read(&file).unwrap();
+        let Source::File(_, loaded) = open(file.clone()).unwrap() else {
+            unreachable!()
+        };
+        let design = document::Design {
+            background: 1,
+            padding: 4,
+            ..Default::default()
+        };
+        let edited = design.render(&loaded, 1., None);
+        for format in [image::ImageFormat::Png, image::ImageFormat::Tiff] {
+            let bytes = encode(&edited, format).unwrap();
+            assert_eq!(
+                image::load_from_memory(&bytes).unwrap().into_rgba8(),
+                edited
+            );
+        }
+        assert_eq!(std::fs::read(file).unwrap(), data);
+    }
+}

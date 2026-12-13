@@ -1,0 +1,821 @@
+//! Independent screenshot tool. Only the host's event loop, settings draft,
+//! theme and native tray are shared with the query windows.
+mod document;
+mod export;
+use export::Export;
+mod history;
+#[cfg(target_os = "linux")]
+mod linux;
+mod native;
+mod scroll;
+mod trigger;
+mod ui;
+
+use document::{COLORS, Editor, Tool};
+use history::{Kind, Library};
+use iced::{Point, Rectangle, Size, Subscription, Task, widget::image::Handle, window};
+use image::RgbaImage;
+use native::{Region, Screen};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use window::Id;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub enabled: bool,
+    pub double: bool,
+    pub finder: bool,
+    pub shortcut: String,
+    pub limit: usize,
+    pub endpoint: String,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            double: true,
+            finder: true,
+            shortcut: if cfg!(target_os = "macos") {
+                String::new()
+            } else {
+                "Ctrl+Shift+4".into()
+            },
+            limit: 50,
+            endpoint: String::new(),
+        }
+    }
+}
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn handle(img: &RgbaImage) -> Handle {
+    Handle::from_rgba(img.width(), img.height(), img.as_raw().clone())
+}
+fn clipboard(
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
+) -> Result<(), String> {
+    // X11 needs a live selection owner after the editor closes.
+    thread_local! {static BOARD:std::cell::RefCell<Option<arboard::Clipboard>>=const{std::cell::RefCell::new(None)};}
+    BOARD.with_borrow_mut(|board| {
+        if board.is_none() {
+            *board = Some(arboard::Clipboard::new().map_err(err)?)
+        }
+        f(board.as_mut().unwrap()).map_err(err)
+    })
+}
+
+#[derive(Clone, Debug)]
+pub enum Source {
+    Screens(Vec<Screen>),
+    File(PathBuf, Arc<RgbaImage>),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Output {
+    Copy,
+    Save,
+    Pin,
+    Upload,
+}
+#[derive(Clone, Debug)]
+pub enum Edit {
+    Tool(Tool),
+    Down(Point, f32),
+    Move(Point),
+    Up,
+    Color(usize),
+    Width(f32),
+    Scale(f32),
+    Rotate(f32),
+    Bend(f32),
+    Text(String),
+    Delete,
+    Undo(bool),
+    Background(usize),
+    Padding(i32),
+    Radius(i32),
+    Shadow,
+    Zoom(f32),
+}
+#[derive(Clone, Debug)]
+pub enum Action {
+    Start,
+    Open,
+    Record,
+    Reset,
+    Color,
+    Sampled(Option<String>),
+    Library,
+    Loaded(Result<Option<Source>, String>),
+    Chosen(Id, Rectangle),
+    Close(Id),
+    Drag(Id),
+    Change(Edit),
+    Preview(Id, Result<Handle, String>),
+    Output(Output),
+    Rendered(Id, Output, Result<Option<Arc<Rendered>>, String>),
+    Scroll,
+    Tick,
+    Frame(Id, Result<(scroll::Outcome, Option<Handle>, u32), String>),
+    Finish,
+    Filter(Option<Kind>),
+    Stars,
+    Query(String),
+    Star(i64),
+    Delete(i64),
+    Recopy(i64),
+    Reopen(i64),
+    ImportVideo,
+    Video(Option<PathBuf>),
+    ImportText,
+    Text(Option<String>),
+    Keys(Id, iced::keyboard::Key, iced::keyboard::Modifiers),
+}
+#[derive(Debug)]
+pub struct Rendered {
+    img: RgbaImage,
+    png: Vec<u8>,
+    thumbnail: Vec<u8>,
+    link: Option<String>,
+}
+struct Overlay {
+    screen: Screen,
+    handle: Handle,
+}
+struct Session {
+    id: Id,
+    base: Arc<RgbaImage>,
+    preview: Arc<RgbaImage>,
+    painting: bool,
+    dirty: bool,
+    scale: f32,
+    zoom: f32,
+    render: Handle,
+    editor: Editor,
+    path: Option<PathBuf>,
+    region: Option<Region>,
+    busy: bool,
+}
+impl Session {
+    // Coalesce pointer motion: at most one bitmap render per active editor.
+    // Intermediate frames can be dropped, input samples are always retained.
+    fn repaint(&mut self) -> Task<Action> {
+        if self.painting {
+            self.dirty = true;
+            return Task::none();
+        }
+        self.painting = true;
+        self.dirty = false;
+        let (id, base, scale, design, wall) = (
+            self.id,
+            self.preview.clone(),
+            self.scale,
+            self.editor.design.clone(),
+            self.editor.wallpaper.clone(),
+        );
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let image = design.render(&base, scale, wall.as_deref());
+                    Handle::from_rgba(image.width(), image.height(), image.into_raw())
+                })
+                .await
+                .map_err(err)
+            },
+            move |frame| Action::Preview(id, frame),
+        )
+    }
+    fn edit(&mut self, e: Edit) -> Result<(), String> {
+        let ed = &mut self.editor;
+        match e {
+            Edit::Tool(t) => {
+                ed.finish();
+                ed.tool = t;
+                ed.selected = None;
+                return Ok(());
+            }
+            Edit::Down(p, t) => ed.start(p, t),
+            Edit::Move(p) => ed.motion(p),
+            Edit::Up => {
+                ed.finish();
+                return Ok(());
+            }
+            Edit::Undo(redo) => ed.history(redo),
+            Edit::Zoom(f) => {
+                self.zoom = (self.zoom * f).clamp(1., 16.);
+                return Ok(());
+            }
+            Edit::Background(bg) => {
+                if bg == 3 && ed.wallpaper.is_none() {
+                    let path = native::wallpaper()
+                        .ok_or("Desktop wallpaper unavailable / 无法读取桌面壁纸")?;
+                    ed.wallpaper = Some(Arc::new(native::decode(&path)?));
+                }
+                ed.checkpoint();
+                ed.design.background = bg;
+            }
+            Edit::Padding(v) => {
+                ed.checkpoint();
+                ed.design.padding = ed.design.padding.saturating_add_signed(v).min(320);
+            }
+            Edit::Radius(v) => {
+                ed.checkpoint();
+                ed.design.radius = ed.design.radius.saturating_add_signed(v).min(160);
+            }
+            Edit::Shadow => {
+                ed.checkpoint();
+                ed.design.shadow = !ed.design.shadow;
+            }
+            e => {
+                if let Edit::Color(i) = e {
+                    ed.color = i
+                }
+                if let Edit::Width(v) = e {
+                    ed.width = (ed.width + v).clamp(1., 64.)
+                }
+                let Some(i) = ed.selected else { return Ok(()) };
+                ed.finish();
+                if ed.selected != Some(i) {
+                    return Ok(());
+                }
+                ed.checkpoint();
+                let m = &mut ed.design.marks[i];
+                match e {
+                    Edit::Color(i) => m.color = COLORS[i],
+                    Edit::Width(_) => m.width = ed.width,
+                    Edit::Text(v) if m.tool == Tool::Text => {
+                        m.text = v.chars().take(1024).collect()
+                    }
+                    Edit::Delete => {
+                        ed.design.marks.remove(i);
+                        ed.selected = None;
+                    }
+                    Edit::Rotate(v) => m.angle = (m.angle + v) % 360.,
+                    Edit::Bend(v) => m.bend = (m.bend + v).clamp(-2., 2.),
+                    Edit::Scale(f) => {
+                        let c = m.bounds().center();
+                        for p in &mut m.points {
+                            *p = c + (*p - c) * f;
+                        }
+                        if matches!(
+                            m.tool,
+                            Tool::Text | Tool::Number | Tool::Pen | Tool::Highlight
+                        ) {
+                            m.width = (m.width * f).clamp(1., 64.);
+                            ed.width = m.width;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+struct Scrolling {
+    id: Id,
+    region: Region,
+    stitcher: Arc<Mutex<scroll::Stitcher>>,
+    thumbnail: Handle,
+    height: u32,
+    status: scroll::Outcome,
+    busy: bool,
+    finish: bool,
+}
+#[derive(Default)]
+pub struct Studio {
+    pub recording: bool,
+
+    loading: bool,
+    picking: bool,
+    screens: std::collections::HashMap<Id, Overlay>,
+    session: Option<Session>,
+    scroll: Option<Scrolling>,
+    pins: std::collections::HashMap<Id, Handle>,
+    history: Option<Id>,
+    library: Library,
+    notice: Option<String>,
+}
+
+impl Studio {
+    fn active(&self) -> bool {
+        self.loading
+            || self.session.is_some()
+            || !self.screens.is_empty()
+            || self.scroll.is_some()
+            || self.history.is_some()
+            || !self.pins.is_empty()
+    }
+    pub fn owns(&self, id: Id) -> bool {
+        self.history == Some(id)
+            || self.pins.contains_key(&id)
+            || self.screens.contains_key(&id)
+            || self.session.as_ref().is_some_and(|s| s.id == id)
+            || self.scroll.as_ref().is_some_and(|s| s.id == id)
+    }
+    pub fn close(&mut self, id: Id) -> Task<Action> {
+        if self.screens.contains_key(&id) {
+            return self.close_screens();
+        }
+        if self.history == Some(id) {
+            self.history = None;
+        }
+        if self.session.as_ref().is_some_and(|s| s.id == id) {
+            self.session = None;
+        }
+        if self.scroll.as_ref().is_some_and(|s| s.id == id) {
+            self.scroll = None;
+        }
+        self.pins.remove(&id);
+        window::close(id)
+    }
+    fn close_screens(&mut self) -> Task<Action> {
+        self.picking = false;
+        Task::batch(self.screens.drain().map(|(id, _)| window::close(id)))
+    }
+    pub fn trim(&mut self, limit: usize) {
+        if let Err(e) = self
+            .library
+            .load()
+            .and_then(|_| self.library.commit(self.library.items.clone(), limit))
+        {
+            self.notice = Some(e);
+        }
+    }
+    fn show_history(&mut self) -> Task<Action> {
+        if let Some(id) = self.history {
+            return window::gain_focus(id);
+        }
+        if let Err(e) = self.library.load() {
+            self.notice = Some(e)
+        }
+        let (id, open) = window::open(window::Settings {
+            size: Size::new(700., 540.),
+            min_size: Some(Size::new(590., 300.)),
+            position: window::Position::Centered,
+            exit_on_close_request: false,
+            ..Default::default()
+        });
+        self.history = Some(id);
+        open.discard().chain(window::gain_focus(id))
+    }
+    fn show_editor(
+        &mut self,
+        base: Arc<RgbaImage>,
+        path: Option<PathBuf>,
+        region: Option<Region>,
+    ) -> Task<Action> {
+        let (id, open) = window::open(window::Settings {
+            size: Size::new(960., 680.),
+            min_size: Some(Size::new(720., 390.)),
+            position: window::Position::Centered,
+            exit_on_close_request: false,
+            ..Default::default()
+        });
+        let (w, h) = base.dimensions();
+        let scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
+        let preview = if scale < 1. {
+            image::imageops::resize(
+                base.as_ref(),
+                (w as f32 * scale).round().max(1.) as u32,
+                (h as f32 * scale).round().max(1.) as u32,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            base.as_ref().clone()
+        };
+        let editor = Editor::new((w.max(h.min(w.saturating_mul(2))) as f32 / 300.).clamp(3., 12.));
+        self.session = Some(Session {
+            id,
+            base,
+            render: handle(&preview),
+            preview: Arc::new(preview),
+            painting: false,
+            dirty: false,
+            scale,
+            zoom: 1.,
+            editor,
+            path,
+            region,
+            busy: false,
+        });
+        self.notice = None;
+        open.discard().chain(window::gain_focus(id))
+    }
+    pub fn update(&mut self, a: Action, cfg: &Config) -> Task<Action> {
+        if !cfg.enabled
+            && (!self.active()
+                || matches!(
+                    a,
+                    Action::Start | Action::Open | Action::Library | Action::Color
+                ))
+        {
+            return Task::none();
+        }
+        match self.try_action(a, cfg) {
+            Ok(task) => task,
+            Err(e) => {
+                self.notice = Some(e);
+                if self.session.is_none() && self.scroll.is_none() {
+                    self.show_history()
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+    fn try_action(&mut self, a: Action, cfg: &Config) -> Result<Task<Action>, String> {
+        use Action as A;
+        let none = Task::none();
+        match a {
+            A::Record | A::Reset => {}
+            A::Keys(id, key, mods) => return Ok(self.key(id, key, mods)),
+            A::Close(id) => return Ok(self.close(id)),
+            A::Drag(id) => return Ok(window::drag(id)),
+            A::Start | A::Open | A::Color | A::Reopen(_) => {
+                if self.loading || !self.screens.is_empty() {
+                    return Ok(none);
+                }
+                if let Some(s) = &self.session {
+                    return Ok(window::gain_focus(s.id));
+                }
+                if let Some(s) = &self.scroll {
+                    return Ok(window::gain_focus(s.id));
+                }
+                self.notice = None;
+                #[cfg(target_os = "macos")]
+                if matches!(a, A::Color) {
+                    return Ok(native::sample_color());
+                }
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    if matches!(a, A::Color) {
+                        return Ok(Task::perform(linux::pick(), A::Sampled));
+                    }
+                    if matches!(a, A::Start) {
+                        self.loading = true;
+                        return Ok(Task::perform(linux::portal(), A::Loaded));
+                    }
+                }
+                self.picking = matches!(a, A::Color);
+                self.loading = true;
+                let from_history = if let A::Reopen(id) = a {
+                    Some(self.library.path(id))
+                } else {
+                    None
+                };
+                #[cfg(target_os = "macos")]
+                let finder = cfg.finder && matches!(a, A::Start);
+                return Ok(Task::perform(
+                    async move {
+                        let path = if matches!(a, A::Open) {
+                            let Some(file) = rfd::AsyncFileDialog::new()
+                                .add_filter(
+                                    "Image",
+                                    &["png", "jpg", "jpeg", "bmp", "tiff", "webp", "gif"],
+                                )
+                                .pick_file()
+                                .await
+                            else {
+                                return Ok(None);
+                            };
+                            Some(file.path().to_owned())
+                        } else {
+                            from_history
+                        };
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(p) = path {
+                                return native::open(p).map(Some);
+                            }
+                            #[cfg(target_os = "macos")]
+                            if finder
+                                && let Some(path) = native::finder()
+                                && let Ok(file) = native::open(path)
+                            {
+                                return Ok(Some(file));
+                            }
+                            native::screens().map(|v| Some(Source::Screens(v)))
+                        })
+                        .await
+                        .map_err(err)?
+                    },
+                    A::Loaded,
+                ));
+            }
+            A::Loaded(result) => {
+                self.loading = false;
+                match result? {
+                    None => {}
+                    Some(Source::File(path, img)) => {
+                        return Ok(self.show_editor(img, Some(path), None));
+                    }
+                    Some(Source::Screens(screens)) => {
+                        let mut tasks = vec![];
+                        for screen in screens {
+                            let b = screen.bounds;
+                            let (id, open) = window::open(floating(b.position(), b.size()));
+                            let place = native::place(id, &screen);
+                            self.screens.insert(
+                                id,
+                                Overlay {
+                                    handle: handle(&screen.pixels),
+                                    screen,
+                                },
+                            );
+                            tasks.push(open.discard().chain(place));
+                        }
+                        return Ok(Task::batch(tasks));
+                    }
+                }
+            }
+            A::Chosen(id, r) => {
+                let Some(overlay) = self.screens.get(&id) else {
+                    return Ok(none);
+                };
+                let region = overlay.screen.crop(r);
+                let img = region.cut(&overlay.screen.pixels)?;
+                if self.picking {
+                    let [r, g, b, _] = img.get_pixel(0, 0).0;
+                    return Ok(self
+                        .close_screens()
+                        .chain(Task::done(A::Sampled(Some(format!(
+                            "#{r:02X}{g:02X}{b:02X}"
+                        ))))));
+                }
+                return Ok(self.close_screens().chain(self.show_editor(
+                    Arc::new(img),
+                    None,
+                    Some(region),
+                )));
+            }
+            A::Sampled(Some(value)) => {
+                clipboard(|c| c.set_text(value.clone()))?;
+                self.library.add(Kind::Color, value, None, cfg.limit)?;
+            }
+            A::Sampled(None) => {}
+            A::Change(edit) => {
+                if let Some(s) = &mut self.session
+                    && !s.busy
+                {
+                    self.notice = None;
+                    let focus = matches!(edit, Edit::Down(..)) && s.editor.tool == Tool::Text;
+                    let repaint = !matches!(edit, Edit::Tool(_) | Edit::Zoom(_));
+                    s.edit(edit)?;
+                    return Ok(Task::batch([
+                        if focus {
+                            iced::widget::operation::focus("capture-text")
+                        } else {
+                            Task::none()
+                        },
+                        if repaint { s.repaint() } else { Task::none() },
+                    ]));
+                }
+            }
+            A::Preview(id, frame) => {
+                if let Some(s) = &mut self.session
+                    && s.id == id
+                {
+                    s.painting = false;
+                    s.render = frame?;
+                    if s.dirty {
+                        return Ok(s.repaint());
+                    }
+                }
+            }
+            A::Output(output) => {
+                let Some(s) = &mut self.session else {
+                    return Ok(none);
+                };
+                if s.busy {
+                    return Ok(none);
+                }
+                s.busy = true;
+                self.notice = None;
+                let id = s.id;
+                let job = Export {
+                    output,
+                    base: s.base.clone(),
+                    source: s.path.clone(),
+                    design: s.editor.design.clone(),
+                    wall: s.editor.wallpaper.clone(),
+                    endpoint: cfg.endpoint.clone(),
+                };
+                return Ok(Task::perform(job.run(), move |r| {
+                    A::Rendered(id, output, r)
+                }));
+            }
+            A::Rendered(id, out, result) => {
+                let Some(s) = &mut self.session else {
+                    return Ok(none);
+                };
+                if s.id != id {
+                    return Ok(none);
+                }
+                s.busy = false;
+                let Some(rendered) = result? else {
+                    return Ok(none);
+                };
+                let Rendered {
+                    img,
+                    png,
+                    thumbnail,
+                    link,
+                } = rendered.as_ref();
+                if out == Output::Copy {
+                    native::copy_image(img, png)?
+                }
+                if let Some(url) = link {
+                    clipboard(|c| c.set_text(url.clone()))?;
+                }
+                let title = format!(
+                    "{}  ·  {} × {}",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                    img.width(),
+                    img.height()
+                );
+                self.library
+                    .add(Kind::Image, title, Some((png, thumbnail)), cfg.limit)?;
+                if out == Output::Pin {
+                    let (w, h) = (img.width() as f32, img.height() as f32);
+                    let scale = (640. / w).min(560. / h).min(1.);
+                    let (pin, open) = window::open(window::Settings {
+                        resizable: true,
+                        position: window::Position::Centered,
+                        ..floating(
+                            Point::ORIGIN,
+                            Size::new((w * scale).max(80.), (h * scale).max(52.)),
+                        )
+                    });
+                    self.pins.insert(pin, handle(img));
+                    return Ok(self.close(id).chain(open.discard()));
+                }
+                return Ok(self.close(id));
+            }
+            A::Scroll => {
+                let Some(s) = &self.session else {
+                    return Ok(none);
+                };
+                let Some(region) = s.region else {
+                    return Ok(none);
+                };
+                if !s.editor.design.marks.is_empty() || s.editor.design.background != 0 || s.busy {
+                    return Ok(none);
+                }
+                let (p, size) = region.panel().ok_or(
+                    "Leave room beside the selection for a preview. / 请在选区旁留出预览空间。",
+                )?;
+                let (id, open) = window::open(floating(p, size));
+                self.scroll = Some(Scrolling {
+                    id,
+                    region,
+                    stitcher: Arc::new(Mutex::new(scroll::Stitcher::new(s.base.as_ref().clone()))),
+                    thumbnail: s.render.clone(),
+                    height: s.base.height(),
+                    status: scroll::Outcome::Still,
+                    busy: false,
+                    finish: false,
+                });
+                let editor = s.id;
+                return Ok(self.close(editor).chain(open.discard()));
+            }
+            A::Tick => {
+                let Some(s) = &mut self.scroll else {
+                    return Ok(none);
+                };
+                if s.busy || s.status == scroll::Outcome::Limit {
+                    return Ok(none);
+                }
+                s.busy = true;
+                let (id, region, worker) = (s.id, s.region, s.stitcher.clone());
+                return Ok(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let next = region.sample()?;
+                            let mut st = worker.lock().map_err(err)?;
+                            let outcome = st.add(next);
+                            let thumb = (outcome == scroll::Outcome::Appended).then(|| {
+                                let img = &st.canvas;
+                                let scale = (240. / img.width() as f32)
+                                    .min(800. / img.height() as f32)
+                                    .min(1.);
+                                handle(&image::imageops::thumbnail(
+                                    img,
+                                    (img.width() as f32 * scale).max(1.) as u32,
+                                    (img.height() as f32 * scale).max(1.) as u32,
+                                ))
+                            });
+                            Ok((outcome, thumb, st.canvas.height()))
+                        })
+                        .await
+                        .map_err(err)?
+                    },
+                    move |v| A::Frame(id, v),
+                ));
+            }
+            A::Frame(id, result) => {
+                let Some(s) = &mut self.scroll else {
+                    return Ok(none);
+                };
+                if s.id != id {
+                    return Ok(none);
+                }
+                s.busy = false;
+                if s.finish {
+                    return self.try_action(A::Finish, cfg);
+                }
+                let (status, thumb, h) = result?;
+                self.notice = None;
+                s.status = status;
+                s.height = h;
+                if let Some(img) = thumb {
+                    s.thumbnail = img;
+                }
+            }
+            A::Finish => {
+                let Some(s) = &mut self.scroll else {
+                    return Ok(none);
+                };
+                if s.busy {
+                    s.finish = true;
+                    return Ok(none);
+                }
+                let img = std::mem::take(&mut s.stitcher.lock().map_err(err)?.canvas);
+                let id = s.id;
+                return Ok(self
+                    .close(id)
+                    .chain(self.show_editor(Arc::new(img), None, None)));
+            }
+            A::Library => {
+                self.notice = None;
+                return Ok(self.show_history());
+            }
+            A::Filter(k) => self.library.filter = k,
+            A::Stars => self.library.stars = !self.library.stars,
+            A::Query(q) => self.library.query = q,
+            A::Star(id) | A::Delete(id) => {
+                let mut entries = self.library.items.clone();
+                if matches!(a, A::Star(_)) {
+                    if let Some(item) = entries.iter_mut().find(|i| i.id == id) {
+                        item.star = !item.star
+                    }
+                } else {
+                    entries.retain(|i| i.id != id)
+                }
+                self.library.commit(entries, cfg.limit)?;
+            }
+            A::Recopy(id) => {
+                if let Some(item) = self.library.items.iter().find(|i| i.id == id) {
+                    match item.kind {
+                        Kind::Image => {
+                            let png = std::fs::read(self.library.path(id)).map_err(err)?;
+                            native::copy_image(
+                                &image::load_from_memory(&png).map_err(err)?.into_rgba8(),
+                                &png,
+                            )?;
+                        }
+                        Kind::Recording => history::copy_file(std::path::Path::new(&item.value))?,
+                        _ => clipboard(|c| c.set_text(item.value.clone()))?,
+                    }
+                    self.notice = Some("Copied · 已复制".into());
+                }
+            }
+            A::ImportVideo => {
+                return Ok(Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Video", &["mov", "mp4", "mkv", "webm", "avi"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_owned())
+                    },
+                    A::Video,
+                ));
+            }
+            A::Video(Some(p)) => {
+                self.library
+                    .add(Kind::Recording, p.to_string_lossy().into(), None, cfg.limit)?
+            }
+            A::ImportText => return Ok(iced::clipboard::read().map(A::Text)),
+            A::Text(Some(v)) if !v.is_empty() => {
+                self.library.add(Kind::Text, v, None, cfg.limit)?
+            }
+            A::Text(_) | A::Video(None) => {}
+        }
+        Ok(none)
+    }
+}
+
+fn floating(p: Point, size: Size) -> window::Settings {
+    window::Settings {
+        size,
+        position: window::Position::Specific(p),
+        resizable: false,
+        decorations: false,
+        level: window::Level::AlwaysOnTop,
+        exit_on_close_request: false,
+        ..Default::default()
+    }
+}

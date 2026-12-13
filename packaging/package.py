@@ -69,6 +69,7 @@ def mac_bundle(staging, binary, server, version):
         "CFBundleGetInfoString": f"Transio {version}", "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "Transio", "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,
+        "NSAppleEventsUsageDescription": "Open the selected Finder image for annotation when you invoke Capture. 原图不会被修改。",
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
         "CFBundleURLTypes": [{"CFBundleURLName": "Transio query", "CFBundleURLSchemes": ["transio"]}],
     }

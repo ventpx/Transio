@@ -456,6 +456,126 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             let startup = startup.push(opt(O::Login, "Launch at login", "登录时启动"));
             out = out.push(group(l("Startup", "启动"), startup));
         }
+        Section::Studio => {
+            use crate::capture::Action;
+            let c = &p.capture;
+            let change = move |f: fn(&mut crate::capture::Config, bool), v| {
+                let mut next = c.clone();
+                f(&mut next, v);
+                Message::CaptureConfig(next)
+            };
+            let mut settings = column![switch(
+                l("Enable experimental capture", "启用实验性截图"),
+                c.enabled,
+                move |v| change(|c, v| c.enabled = v, v)
+            )];
+            if c.enabled {
+                let title = if app.studio.recording {
+                    l("Press keys…", "请按下组合键…")
+                } else if c.shortcut.is_empty() {
+                    l("Record shortcut", "录制快捷键")
+                } else {
+                    c.shortcut.as_str()
+                };
+                settings = settings.push(line(
+                    l("Global shortcut", "全局快捷键"),
+                    row![
+                        button(text(title).size(13))
+                            .style(theme::secondary)
+                            .on_press(Message::Studio(Action::Record)),
+                        subtle(l("Reset", "重置"), Some(Message::Studio(Action::Reset)))
+                    ]
+                    .spacing(5)
+                    .into(),
+                ));
+                #[cfg(target_os = "macos")]
+                {
+                    settings = settings
+                        .push(switch(
+                            l("Double-tap ⌘", "双击 ⌘"),
+                            c.double,
+                            move |v| change(|c, v| c.double = v, v),
+                        ))
+                        .push(switch(
+                            l(
+                                "Edit one selected Finder image",
+                                "编辑 Finder 选中的单张图片",
+                            ),
+                            c.finder,
+                            move |v| change(|c, v| c.finder = v, v),
+                        ));
+                }
+                settings = settings
+                    .push(line(
+                        l("Recent items (excluding stars)", "最近记录数量（不含星标）"),
+                        pick_list(
+                            vec![0usize, 10, 25, 50, 100, 200],
+                            Some(c.limit),
+                            move |v| {
+                                Message::CaptureConfig(crate::capture::Config {
+                                    limit: v,
+                                    ..c.clone()
+                                })
+                            },
+                        )
+                        .text_size(13)
+                        .into(),
+                    ))
+                    .push(line(
+                        l("Image upload URL", "图片上传地址"),
+                        text_input("https://…", &c.endpoint)
+                            .width(240)
+                            .size(13)
+                            .on_input(move |v| {
+                                Message::CaptureConfig(crate::capture::Config {
+                                    endpoint: v,
+                                    ..c.clone()
+                                })
+                            })
+                            .into(),
+                    ));
+            }
+            out = out.push(group(l("Capture & annotate", "截图与标注"), settings));
+            if app.preferences.capture.enabled && c.enabled {
+                out = out.push(group(
+                    l("Tools", "工具"),
+                    column![
+                        line(
+                            l("Capture an area or window", "区域或窗口截图"),
+                            subtle(
+                                l("Capture", "开始截图"),
+                                Some(Message::Studio(Action::Start))
+                            )
+                        ),
+                        line(
+                            l("Annotate a copy", "编辑图片副本"),
+                            subtle(
+                                l("Open image…", "打开图片…"),
+                                Some(Message::Studio(Action::Open))
+                            )
+                        ),
+                        line(
+                            l("Screen color", "屏幕颜色"),
+                            subtle(
+                                l("Pick color", "取色"),
+                                Some(Message::Studio(Action::Color))
+                            )
+                        ),
+                        line(
+                            l(
+                                "Images, recordings, colors and text",
+                                "图片、录屏、颜色和文本"
+                            ),
+                            subtle(
+                                l("Show history", "查看历史"),
+                                Some(Message::Studio(Action::Library))
+                            )
+                        )
+                    ],
+                ));
+            }
+            out=out.push(text(l("Save to apply. Use the tray to capture. Esc cancels without copying. Upload sends a PNG only when requested and copies the returned HTTPS link.","保存后生效。通过菜单栏开始截图，按 Esc 取消。只有点击上传时才会发送 PNG，并复制返回的 HTTPS 链接。")).size(12).style(theme::caption));
+        }
         Section::Shortcut => {
             let mut keys = column![].spacing(2);
             for (i, (en, zh)) in shortcuts::NAMES.iter().copied().enumerate() {
@@ -948,12 +1068,13 @@ fn toolbar_icon(index: usize, _dark: bool) -> Ui<'static> {
             "gearshape.2",
             "hand.raised.square",
             "info.bubble",
+            "camera.viewfinder",
         ][index];
         if let Some(icon) = symbol_image(name, _dark) {
             return image(icon).height(21).width(26).into();
         }
     }
-    text(["⚙", "▣", "☆", "⊘", "⌘", "⚙", "◇", "ⓘ"][index])
+    text(["⚙", "▣", "☆", "⊘", "⌘", "⚙", "◇", "ⓘ", "▤"][index])
         .size(21)
         .into()
 }

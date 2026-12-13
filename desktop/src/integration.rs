@@ -41,6 +41,7 @@ impl App {
     }
 
     pub fn close_preferences(&mut self) -> Task<Message> {
+        self.studio.recording = false;
         self.editing = None;
         self.ocr_test = None;
         self.pending_import = None;
@@ -76,8 +77,8 @@ impl App {
         #[cfg(target_os = "macos")]
         let mut login_changed = false;
         let saved = (|| {
-            if p.keys != self.preferences.keys {
-                self.shortcuts.change(&p.keys)?;
+            if p.active_keys() != self.preferences.active_keys() {
+                self.shortcuts.change(&p.active_keys())?;
                 shortcuts_changed = true;
             }
             #[cfg(target_os = "macos")]
@@ -98,7 +99,7 @@ impl App {
         })();
         if let Err(e) = saved {
             if shortcuts_changed {
-                let _ = self.shortcuts.change(&self.preferences.keys);
+                let _ = self.shortcuts.change(&self.preferences.active_keys());
             }
             #[cfg(target_os = "macos")]
             if login_changed {
@@ -163,7 +164,11 @@ impl App {
 
         emit(LogKind::Verbose, "App::save_preferences", "Settings saved");
         if shortcuts_changed || p.chinese != self.preferences.chinese {
-            self.tray.refresh(p.chinese, &self.shortcuts);
+            self.tray
+                .refresh(p.chinese, &self.shortcuts, p.capture.enabled);
+        }
+        if self.preferences.capture.limit != p.capture.limit {
+            self.studio.trim(p.capture.limit);
         }
         self.preferences = p.clone();
         self.credentials = keys.clone();
@@ -366,6 +371,7 @@ impl App {
                     Message::SetOption(k, v) => {
                         p.options.insert(k, v);
                     }
+                    Message::CaptureConfig(c) => p.capture = c,
                     Message::Shortcut(i, s) => p.keys[i] = s,
                     Message::ResetShortcuts => p.keys = shortcuts::defaults(),
                     Message::SelectionWindow(true, w) => p.selection_window = w,

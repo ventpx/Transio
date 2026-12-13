@@ -296,7 +296,7 @@ pub(super) fn copy_button<'a>(app: &App, pane: &Pane, result: Option<usize>) -> 
     )
 }
 #[cfg(target_os = "macos")]
-pub(super) fn symbol_image(name: &'static str, dark: bool) -> Option<image::Handle> {
+pub(crate) fn symbol_image(name: &'static str, dark: bool) -> Option<image::Handle> {
     use std::{cell::RefCell, collections::HashMap};
     type Icons = HashMap<(&'static str, bool), Option<image::Handle>>;
     thread_local! { static ICONS: RefCell<Icons> = RefCell::new(HashMap::new()); }

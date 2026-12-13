@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 mod accessibility;
+mod capture;
 mod diagnostics;
 mod dictionaries;
 mod instance;
@@ -58,7 +59,9 @@ fn main() -> iced::Result {
     };
     iced::daemon(App::new, App::route, view::view)
         .title(|app: &App, id| {
-            if app.preview.id == Some(id) {
+            if app.studio.owns(id) {
+                app.studio.title(id, app.preferences.chinese).into()
+            } else if app.preview.id == Some(id) {
                 app.label("Transio · OCR Preview", "Transio · OCR 预览")
                     .into()
             } else if app.settings_id == Some(id) {
@@ -241,6 +244,7 @@ struct App {
     blocked_input: String,
     pending_import: Option<Box<migration::Import>>,
     metadata: Option<transio_services::anki::Metadata>,
+    studio: capture::Studio,
     preview: preview::Preview,
     #[cfg(target_os = "macos")]
     replacing: bool,
@@ -289,6 +293,7 @@ enum Section {
     Anki,
     Disabled,
     Shortcut,
+    Studio,
     Advanced,
     Privacy,
     About,
@@ -313,6 +318,8 @@ enum Message {
     Clipboard,
     Favorites,
     CaptureOnly,
+    Studio(capture::Action),
+    CaptureConfig(capture::Config),
     Preview(preview::Action),
     #[cfg(target_os = "macos")]
     Replace(bool),
@@ -530,8 +537,9 @@ impl App {
             );
         }
         let (listener, run_listener) = listener::Listener::new();
-        let shortcuts = shortcuts::Shortcuts::install(&preferences.keys);
-        let tray = tray::Tray::install(preferences.chinese, &shortcuts);
+        let shortcuts = shortcuts::Shortcuts::install(&preferences.active_keys());
+        let tray =
+            tray::Tray::install(preferences.chinese, &shortcuts, preferences.capture.enabled);
         let tray_active = tray.active();
         let mut settings = main_settings();
         let show_main = !tray_active || !OptionKey::HideMain.enabled(&preferences);
@@ -566,6 +574,7 @@ impl App {
             blocked_input: String::new(),
             pending_import: None,
             metadata: None,
+            studio: Default::default(),
             preview: Default::default(),
             #[cfg(target_os = "macos")]
             replacing: false,
@@ -712,7 +721,15 @@ impl App {
             } else {
                 Subscription::none()
             },
-            self.shortcuts.events(),
+            self.studio
+                .events(&self.preferences.capture)
+                .map(Message::Studio),
+            self.shortcuts.events(
+                self.preferences
+                    .capture
+                    .enabled
+                    .then_some(self.preferences.capture.shortcut.as_str()),
+            ),
             instance::events(),
             self.tray.events(),
             window::close_requests().map(Message::CloseWindow),
@@ -1864,6 +1881,7 @@ impl App {
                 );
             }
             Message::Section(s) => {
+                self.studio.recording = false;
                 self.section = s;
                 self.current.notice = None;
                 return operation::snap_to(

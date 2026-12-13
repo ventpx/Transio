@@ -1,0 +1,552 @@
+//! Non-destructive edits in source pixel coordinates. The undo stack never
+//! owns the source bitmap, and an entire drag is one operation.
+use iced::{Point, Rectangle, Vector};
+use image::{Pixel, Rgba, RgbaImage, imageops};
+use std::sync::Arc;
+use tiny_skia as sk;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Box,
+    Oval,
+    Arrow,
+    Pen,
+    Highlight,
+    Mosaic,
+    Number,
+    Text,
+}
+pub const TOOLS: [Tool; 9] = [
+    Tool::Select,
+    Tool::Box,
+    Tool::Oval,
+    Tool::Arrow,
+    Tool::Pen,
+    Tool::Highlight,
+    Tool::Mosaic,
+    Tool::Number,
+    Tool::Text,
+];
+pub const COLORS: [u32; 7] = [
+    0xff3b30, 0xff9500, 0xffcc00, 0x34c759, 0x007aff, 0x19191c, 0xffffff,
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub tool: Tool,
+    pub points: Vec<Point>,
+    pub color: u32,
+    pub width: f32,
+    pub angle: f32,
+    pub bend: f32,
+    pub text: String,
+}
+pub fn rect(a: Point, b: Point) -> Rectangle {
+    Rectangle {
+        x: a.x.min(b.x),
+        y: a.y.min(b.y),
+        width: (a.x - b.x).abs(),
+        height: (a.y - b.y).abs(),
+    }
+}
+
+impl Mark {
+    pub fn bounds(&self) -> Rectangle {
+        let a = self.points[0];
+        if self.tool == Tool::Text {
+            let size = self.width * 6.;
+            return Rectangle {
+                x: a.x,
+                y: a.y,
+                width: text_size(&self.text, size).max(size),
+                height: size * 1.4,
+            };
+        }
+        let mut min = a;
+        let mut max = a;
+        for p in &self.points {
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
+        }
+        if matches!(self.tool, Tool::Number | Tool::Arrow) {
+            let c = self.control();
+            min.y = min.y.min(c.y);
+            max.y = max.y.max(c.y);
+            min.x = min.x.min(c.x);
+            max.x = max.x.max(c.x);
+        }
+        rect(min, max)
+    }
+    fn control(&self) -> Point {
+        let [a, b] = [self.points[0], self.points[1]];
+        a + (b - a) * 0.5 + Vector::new(a.y - b.y, b.x - a.x) * self.bend
+    }
+    fn transform(&self, scale: f32) -> sk::Transform {
+        let c = self.bounds().center();
+        sk::Transform::from_rotate_at(self.angle, c.x, c.y).post_scale(scale, scale)
+    }
+    pub fn hit(&self, p: Point, tol: f32) -> bool {
+        let b = self.bounds();
+        let mut q = sk::Point::from_xy(p.x, p.y);
+        sk::Transform::from_rotate_at(-self.angle, b.center_x(), b.center_y()).map_point(&mut q);
+        let margin = tol + self.width * if self.tool == Tool::Number { 4. } else { 1. };
+        b.expand(margin).contains(Point::new(q.x, q.y))
+    }
+
+    fn draw(&self, map: &mut sk::Pixmap, scale: f32) {
+        let t = self.transform(scale);
+        let [_, r, g, b] = self.color.to_be_bytes();
+        let mut ink = sk::Paint::default();
+        ink.set_color_rgba8(
+            r,
+            g,
+            b,
+            if self.tool == Tool::Highlight {
+                90
+            } else {
+                255
+            },
+        );
+        let stroke = sk::Stroke {
+            width: self.width * if self.tool == Tool::Highlight { 5. } else { 1. },
+            line_cap: sk::LineCap::Round,
+            line_join: sk::LineJoin::Round,
+            ..Default::default()
+        };
+        let a = self.points[0];
+        let end = self.points[1];
+        let bounds = self.bounds();
+        let mut path = sk::PathBuilder::new();
+        match self.tool {
+            Tool::Select => return,
+            Tool::Box | Tool::Oval | Tool::Mosaic => {
+                let Some(area) =
+                    sk::Rect::from_xywh(bounds.x, bounds.y, bounds.width, bounds.height)
+                else {
+                    return;
+                };
+                if self.tool == Tool::Mosaic {
+                    mosaic(map, area, t, (self.width * 3. * scale).max(3.) as u32);
+                    return;
+                }
+                if self.tool == Tool::Box {
+                    path.push_rect(area)
+                } else {
+                    path.push_oval(area)
+                }
+            }
+            Tool::Pen | Tool::Highlight => {
+                path.move_to(a.x, a.y);
+                for p in self.points.iter().skip(1) {
+                    path.line_to(p.x, p.y)
+                }
+            }
+            Tool::Arrow | Tool::Number => {
+                let c = self.control();
+                path.move_to(a.x, a.y);
+                path.quad_to(c.x, c.y, end.x, end.y);
+                if self.tool == Tool::Arrow {
+                    let angle = (end.y - c.y).atan2(end.x - c.x);
+                    for delta in [-0.5, 0.5] {
+                        path.move_to(end.x, end.y);
+                        path.line_to(
+                            end.x - self.width * 4. * (angle + delta).cos(),
+                            end.y - self.width * 4. * (angle + delta).sin(),
+                        );
+                    }
+                }
+            }
+            Tool::Text => {}
+        }
+        if let Some(path) = path.finish() {
+            map.stroke_path(&path, &ink, &stroke, t, None);
+        }
+        let number = self.tool == Tool::Number;
+        if number && let Some(circle) = sk::PathBuilder::from_circle(a.x, a.y, self.width * 3.8) {
+            map.fill_path(&circle, &ink, sk::FillRule::Winding, t, None);
+        }
+        if number || self.tool == Tool::Text {
+            let rgb = if !number {
+                [r, g, b]
+            } else if r as u16 * 3 + g as u16 * 6 + b as u16 > 1500 {
+                [12; 3]
+            } else {
+                [255; 3]
+            };
+            let size = self.width * if number { 4.4 } else { 6. };
+            if let Some(glyphs) = label(&self.text, size, rgb) {
+                let p = if number {
+                    a - Vector::new(glyphs.width() as f32 / 2., glyphs.height() as f32 / 2.)
+                } else {
+                    a
+                };
+                map.draw_pixmap(
+                    p.x.round() as i32,
+                    p.y.round() as i32,
+                    glyphs.as_ref(),
+                    &sk::PixmapPaint {
+                        quality: sk::FilterQuality::Bilinear,
+                        ..Default::default()
+                    },
+                    t,
+                    None,
+                );
+            }
+        }
+    }
+}
+
+fn mosaic(map: &mut sk::Pixmap, area: sk::Rect, t: sk::Transform, step: u32) {
+    let Some(inv) = t.invert() else { return };
+    let Some(boxed) = area.transform(t) else {
+        return;
+    };
+    let w = map.width();
+    let h = map.height();
+    for y in
+        (boxed.top().max(0.) as u32..h.min(boxed.bottom().ceil() as u32)).step_by(step as usize)
+    {
+        for x in
+            (boxed.left().max(0.) as u32..w.min(boxed.right().ceil() as u32)).step_by(step as usize)
+        {
+            let color =
+                map.pixels()[((y + step / 2).min(h - 1) * w + (x + step / 2).min(w - 1)) as usize];
+            for j in y..h.min(y + step) {
+                for i in x..w.min(x + step) {
+                    let mut p = sk::Point::from_xy(i as f32 + 0.5, j as f32 + 0.5);
+                    inv.map_point(&mut p);
+                    if p.x >= area.left()
+                        && p.x < area.right()
+                        && p.y >= area.top()
+                        && p.y < area.bottom()
+                    {
+                        map.pixels_mut()[(j * w + i) as usize] = color;
+                    }
+                }
+            }
+        }
+    }
+}
+
+use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
+thread_local! {
+    static FONTS:std::cell::RefCell<(FontSystem,SwashCache)>=std::cell::RefCell::new((FontSystem::new(),SwashCache::new()));
+}
+fn layout(fonts: &mut FontSystem, text: &str, size: f32) -> (Buffer, f32) {
+    let mut buf = Buffer::new(fonts, Metrics::new(size, size * 1.35));
+    buf.set_text(fonts, text, &Attrs::new(), Shaping::Advanced, None);
+    buf.shape_until_scroll(fonts, false);
+    let width = buf.layout_runs().map(|r| r.line_w).fold(0., f32::max);
+    (buf, width)
+}
+fn text_size(text: &str, size: f32) -> f32 {
+    FONTS.with_borrow_mut(|(fonts, _)| layout(fonts, text, size).1)
+}
+fn label(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<sk::Pixmap> {
+    FONTS.with_borrow_mut(|(fonts, cache)| {
+        let (buf, width) = layout(fonts, text, size);
+        let mut map = sk::Pixmap::new(
+            (width.ceil() as u32 + 2).min(16384),
+            (size * 1.35).ceil() as u32,
+        )?;
+        let stride = map.width() as usize;
+        buf.draw(
+            fonts,
+            cache,
+            cosmic_text::Color::rgb(r, g, b),
+            |x, y, _, _, c| {
+                if x >= 0 && y >= 0 && x < map.width() as i32 && y < map.height() as i32 {
+                    map.pixels_mut()[y as usize * stride + x as usize] =
+                        sk::ColorU8::from_rgba(c.r(), c.g(), c.b(), c.a()).premultiply()
+                }
+            },
+        );
+        Some(map)
+    })
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Design {
+    pub marks: Vec<Mark>,
+    pub padding: u32,
+    pub background: usize,
+    pub radius: u32,
+    pub shadow: bool,
+}
+
+impl Design {
+    pub fn render(&self, base: &RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
+        let (w, h) = base.dimensions();
+        let mut image = base.clone();
+        if !self.marks.is_empty() {
+            let mut map = sk::Pixmap::new(w, h).expect("valid image dimensions");
+            for (dst, src) in map.pixels_mut().iter_mut().zip(base.pixels()) {
+                let [r, g, b, a] = src.0;
+                *dst = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
+            }
+            for m in &self.marks {
+                m.draw(&mut map, scale)
+            }
+            for (dst, src) in image.pixels_mut().zip(map.pixels()) {
+                let c = src.demultiply();
+                *dst = Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+            }
+        }
+        if self.background == 0 {
+            return image;
+        }
+        let pad = (self.padding as f32 * scale).round() as u32;
+        let (ow, oh) = (w + 2 * pad, h + 2 * pad);
+        let mut out = if self.background == 3
+            && let Some(wall) = wall
+        {
+            image::DynamicImage::ImageRgba8(wall.clone())
+                .resize_to_fill(ow, oh, imageops::FilterType::Triangle)
+                .into_rgba8()
+        } else {
+            let (a, b) = if self.background == 2 {
+                ([255., 194., 140.], [205., 80., 143.])
+            } else {
+                ([96., 183., 254.], [105., 67., 192.])
+            };
+            RgbaImage::from_fn(ow, oh, |x, y| {
+                let t = (x as f32 / ow as f32 + y as f32 / oh as f32) * 0.5;
+                let c = |i: usize| (a[i] * (1. - t) + b[i] * t) as u8;
+                Rgba([c(0), c(1), c(2), 255])
+            })
+        };
+        let radius = (self.radius as f32 * scale).min(w.min(h) as f32 / 2.);
+        let distance = |x: f32, y: f32| {
+            let dx = (x - w as f32 / 2.).abs() - w as f32 / 2. + radius;
+            let dy = (y - h as f32 / 2.).abs() - h as f32 / 2. + radius;
+            (dx.max(0.).powi(2) + dy.max(0.).powi(2)).sqrt() + dx.max(dy).min(0.) - radius
+        };
+        for (x, y, px) in out.enumerate_pixels_mut() {
+            let (u, v) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
+            if self.shadow {
+                let d = distance(u, v - 8. * scale).max(0.) / (18. * scale);
+                px.blend(&Rgba([0, 0, 0, (70. * (-d * d).exp()) as u8]));
+            }
+            if u >= 0. && v >= 0. && u < w as f32 && v < h as f32 {
+                let mut fg = *image.get_pixel(u as u32, v as u32);
+                fg[3] = (fg[3] as f32 * (0.5 - distance(u, v)).clamp(0., 1.)) as u8;
+                px.blend(&fg);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+pub struct Editor {
+    pub design: Design,
+    pub tool: Tool,
+    pub selected: Option<usize>,
+    pub color: usize,
+    pub width: f32,
+    pub wallpaper: Option<Arc<RgbaImage>>,
+    undo: Vec<Design>,
+    redo: Vec<Design>,
+    drag: Option<(Point, bool)>,
+    moved: bool,
+}
+impl Editor {
+    pub fn new(width: f32) -> Self {
+        Self {
+            width,
+            design: Design {
+                padding: 48,
+                radius: 16,
+                shadow: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    pub fn selected(&self) -> Option<&Mark> {
+        self.design.marks.get(self.selected?)
+    }
+    pub fn checkpoint(&mut self) {
+        if self.undo.last() != Some(&self.design) {
+            if self.undo.len() >= 64 {
+                self.undo.remove(0);
+            }
+            self.undo.push(self.design.clone());
+        }
+        self.redo.clear();
+    }
+    pub fn history(&mut self, redo: bool) {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(state) = from.pop() {
+            to.push(std::mem::replace(&mut self.design, state));
+            self.selected = None;
+            self.drag = None;
+        }
+    }
+    pub fn start(&mut self, p: Point, tol: f32) {
+        let select = self.tool == Tool::Select;
+        if select {
+            self.selected = self.design.marks.iter().rposition(|m| m.hit(p, tol));
+            if let Some(m) = self.selected() {
+                let (width, color) = (m.width, m.color);
+                self.width = width;
+                self.color = COLORS.iter().position(|c| *c == color).unwrap_or(0);
+            } else {
+                return;
+            }
+        }
+        if !select {
+            self.checkpoint();
+            let text = if self.tool == Tool::Number {
+                (self
+                    .design
+                    .marks
+                    .iter()
+                    .filter_map(|m| {
+                        m.text
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|_| m.tool == Tool::Number)
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    + 1)
+                .to_string()
+            } else {
+                String::new()
+            };
+            self.selected = Some(self.design.marks.len());
+            self.design.marks.push(Mark {
+                tool: self.tool,
+                points: vec![p, p],
+                color: COLORS[self.color],
+                width: self.width,
+                angle: 0.,
+                bend: 0.,
+                text,
+            });
+        }
+        self.drag = Some((p, select));
+        self.moved = false;
+    }
+    pub fn motion(&mut self, p: Point) {
+        let (Some((prev, moving)), Some(i)) = (self.drag, self.selected) else {
+            return;
+        };
+        if p == prev {
+            return;
+        }
+        if moving && !self.moved {
+            self.checkpoint();
+            self.moved = true;
+        }
+        let m = &mut self.design.marks[i];
+        if moving || m.tool == Tool::Text {
+            for q in &mut m.points {
+                *q += p - prev
+            }
+        } else if matches!(m.tool, Tool::Pen | Tool::Highlight) {
+            m.points.push(p)
+        } else {
+            m.points[1] = p
+        }
+        self.drag = Some((p, moving));
+    }
+    pub fn finish(&mut self) {
+        if let Some((_, moving)) = self.drag.take()
+            && !moving
+            && let Some(m) = self.selected()
+            && !matches!(m.tool, Tool::Text | Tool::Number)
+            && m.bounds().width.max(m.bounds().height) < 1.
+        {
+            self.design.marks.pop();
+            self.selected = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn draw(t: Tool) -> Editor {
+        let mut e = Editor::new(4.);
+        e.tool = t;
+        e.start(Point::new(30., 30.), 2.);
+        if t == Tool::Text {
+            e.design.marks[0].text = "Transio".into()
+        } else {
+            e.motion(Point::new(85., 65.));
+            e.motion(Point::new(130., 90.));
+        }
+        e.finish();
+        e
+    }
+    #[test]
+    fn all_tools_render_without_touching_input() {
+        let input = RgbaImage::from_fn(180, 125, |x, y| Rgba([x as u8, y as u8, 75, 255]));
+        let original = input.clone();
+        for tool in TOOLS.into_iter().skip(1) {
+            let mut e = draw(tool);
+            let out = e.design.render(&input, 1., None);
+            assert_ne!(out.as_raw(), original.as_raw(), "{tool:?}");
+            e.design.marks[0].angle = 30.;
+            assert_ne!(
+                out.as_raw(),
+                e.design.render(&input, 1., None).as_raw(),
+                "{tool:?}"
+            );
+            e.history(false);
+            assert_eq!(e.design.render(&input, 1., None), original);
+            e.history(true);
+            assert_eq!(e.design.marks.len(), 1);
+        }
+        assert_eq!(input, original)
+    }
+    #[test]
+    fn dragging_is_one_checkpoint_and_click_preserves_redo() {
+        let mut e = draw(Tool::Arrow);
+        let original = e.design.clone();
+        e.tool = Tool::Select;
+        let p = Point::new(50., 40.);
+        e.start(p, 2.);
+        e.motion(Point::new(55., 43.));
+        e.motion(Point::new(60., 65.));
+        e.finish();
+        let moved = e.design.clone();
+        assert_eq!(moved.marks[0].points[0], Point::new(40., 55.));
+        e.history(false);
+        assert_eq!(e.design, original);
+        e.start(p, 2.);
+        e.finish();
+        e.history(true);
+        assert_eq!(e.design, moved);
+    }
+    #[test]
+    fn style_is_composited_at_export_size() {
+        let input = RgbaImage::from_pixel(40, 30, Rgba([255; 4]));
+        let wall = RgbaImage::from_pixel(40, 30, Rgba([55, 70, 85, 255]));
+        let mut design = Design {
+            background: 3,
+            radius: 7,
+            padding: 10,
+            ..Default::default()
+        };
+        let out = design.render(&input, 1., Some(&wall));
+        assert_eq!(out.dimensions(), (60, 50));
+        assert_eq!(out.get_pixel(10, 10), wall.get_pixel(0, 0));
+        assert_eq!(out.get_pixel(30, 25), input.get_pixel(0, 0));
+        design.shadow = true;
+        assert!(design.render(&input, 1., Some(&wall)).get_pixel(30, 43)[0] < 55);
+        design.background = 1;
+        let gradient = design.render(&input, 1., None);
+        assert_ne!(gradient.get_pixel(0, 0), gradient.get_pixel(59, 49));
+    }
+}

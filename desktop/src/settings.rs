@@ -12,6 +12,7 @@ pub const OPENAI_URL: &str = "https://api.openai.com/v1/chat/completions";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub capture: crate::capture::Config,
     pub detection: transio_services::Detection,
     pub ocr_engine: OcrEngine,
     pub ocr_models: std::collections::BTreeMap<String, String>,
@@ -70,6 +71,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let chinese = sys_locale::get_locale().is_some_and(|s| s.to_lowercase().starts_with("zh"));
         Self {
+            capture: Default::default(),
             detection: Default::default(),
             ocr_engine: OcrEngine::Local,
             ocr_models: Default::default(),
@@ -133,6 +135,13 @@ pub fn config_path(name: &str) -> Result<PathBuf, String> {
 }
 
 impl Preferences {
+    pub fn active_keys(&self) -> Vec<String> {
+        let mut keys = self.keys.to_vec();
+        if self.capture.enabled {
+            keys.push(self.capture.shortcut.clone());
+        }
+        keys
+    }
     pub fn active_dictionaries(&self) -> impl Iterator<Item = &PathBuf> {
         transio_mdict::catalog::active(&self.dictionaries, &self.disabled_dictionaries)
     }

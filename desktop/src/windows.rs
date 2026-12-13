@@ -182,6 +182,7 @@ impl Section {
             Self::Services => ("Services", "服务"),
             Self::Records => ("Favorites", "收藏"),
             Self::Disabled => ("Excluded Apps", "禁止名单"),
+            Self::Studio => ("Capture", "截图"),
             Self::Shortcut => ("Shortcuts", "快捷键"),
             Self::Advanced => ("Advanced", "高级"),
             Self::Privacy => ("Privacy", "隐私"),
@@ -202,7 +203,7 @@ impl App {
         }
     }
 
-    pub const TABS: [Section; 8] = [
+    pub const TABS: [Section; 9] = [
         Section::General,
         Section::Services,
         Section::Records,
@@ -211,6 +212,7 @@ impl App {
         Section::Advanced,
         Section::Privacy,
         Section::About,
+        Section::Studio,
     ];
     fn find_kind(&self, kind: WindowKind) -> Option<&Pane> {
         std::iter::once(&self.current)
@@ -236,6 +238,28 @@ impl App {
             #[cfg(target_os = "macos")]
             Message::TitleBar(bar) => {
                 self.title_bar = bar;
+                return Task::none();
+            }
+            Message::Studio(action) => {
+                if self.studio.configure(
+                    &action,
+                    self.settings_id,
+                    self.editing.as_mut().map(|(p, _)| &mut p.capture),
+                ) {
+                    return Task::none();
+                }
+                return self
+                    .studio
+                    .update(action, &self.preferences.capture)
+                    .map(Message::Studio);
+            }
+            Message::CloseWindow(id) if self.studio.owns(id) => {
+                return self.studio.close(id).map(Message::Studio);
+            }
+            Message::In(id, _)
+                if self.studio.owns(id)
+                    || self.studio.recording && self.settings_id == Some(id) =>
+            {
                 return Task::none();
             }
             Message::Preview(action) => return self.preview.action(action),

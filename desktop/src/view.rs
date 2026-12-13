@@ -1,5 +1,5 @@
 mod components;
-mod icons;
+pub(crate) mod icons;
 use components::*;
 use icons::*;
 pub(crate) mod actions;
@@ -173,6 +173,17 @@ fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Messa
 static APP_ICON: LazyLock<image::Handle> =
     LazyLock::new(|| image::Handle::from_bytes(crate::APP_ICON_BYTES));
 pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
+    if app.studio.owns(id) {
+        return app
+            .studio
+            .view(
+                id,
+                &app.preferences.capture,
+                app.preferences.chinese,
+                app.is_dark(),
+            )
+            .map(Message::Studio);
+    }
     if app.preview.id == Some(id) {
         return preview::view(app);
     }

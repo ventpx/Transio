@@ -11,6 +11,9 @@ pub(super) enum Item {
     Show,
     Selection,
     Screenshot,
+    Studio,
+    Recent,
+    Color,
     Clipboard,
     Mini,
     Fixed,
@@ -25,10 +28,16 @@ pub(super) enum Item {
 }
 
 impl Item {
+    fn visible(self, enabled: bool) -> bool {
+        enabled || !matches!(self, Self::Studio | Self::Recent | Self::Color)
+    }
     pub(super) fn message(self) -> Message {
         match self {
             Self::Show => Message::Show,
             Self::Selection => Message::Selection,
+            Self::Studio => Message::Studio(crate::capture::Action::Start),
+            Self::Recent => Message::Studio(crate::capture::Action::Library),
+            Self::Color => Message::Studio(crate::capture::Action::Color),
             Self::Screenshot => Message::Capture,
             Self::Clipboard => Message::Clipboard,
             Self::Mini => Message::Window(crate::WindowKind::Mini, None),
@@ -78,7 +87,7 @@ impl Item {
     }
 }
 
-fn items(zh: bool) -> [(Item, &'static str); 14] {
+fn items(zh: bool) -> [(Item, &'static str); 17] {
     [
         (
             Item::Show,
@@ -132,6 +141,30 @@ fn items(zh: bool) -> [(Item, &'static str); 14] {
                 "Silent screenshot OCR"
             },
         ),
+        (
+            Item::Studio,
+            if zh {
+                "截图与标注"
+            } else {
+                "Capture & Annotate"
+            },
+        ),
+        (
+            Item::Color,
+            if zh {
+                "屏幕取色"
+            } else {
+                "Pick Screen Color"
+            },
+        ),
+        (
+            Item::Recent,
+            if zh {
+                "截图历史"
+            } else {
+                "Capture History"
+            },
+        ),
         (Item::Preview, if zh { "OCR 预览" } else { "OCR Preview" }),
         (Item::Mini, if zh { "迷你窗口" } else { "Mini window" }),
         (Item::Fixed, if zh { "固定窗口" } else { "Fixed window" }),
@@ -157,7 +190,7 @@ const ICON: &[u8] = include_bytes!("../assets/Transio-32.png");
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub struct Tray(Option<tray_icon::TrayIcon>);
 #[cfg(target_os = "linux")]
-pub struct Tray(bool);
+pub struct Tray((bool, bool));
 
 #[cfg(target_os = "macos")]
 pub(super) fn configure_dock(id: iced::window::Id, tray_active: bool) -> iced::Task<Message> {
@@ -183,9 +216,12 @@ pub(super) fn configure_dock(id: iced::window::Id, tray_active: bool) -> iced::T
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Tray {
-    fn menu(zh: bool, registered: &[(HotKey, usize)]) -> Option<Menu> {
+    fn menu(zh: bool, enabled: bool, registered: &[(HotKey, usize)]) -> Option<Menu> {
         let menu = Menu::new();
         for (action, label) in items(zh) {
+            if !action.visible(enabled) {
+                continue;
+            }
             let item = MenuItem::with_id(action.menu_id(), label, true, None);
             menu.append(&item).ok()?;
             // A key the native menu cannot render must not disable the tray.
@@ -196,19 +232,19 @@ impl Tray {
         Some(menu)
     }
 
-    pub fn refresh(&mut self, zh: bool, shortcuts: &Shortcuts) {
+    pub fn refresh(&mut self, zh: bool, shortcuts: &Shortcuts, enabled: bool) {
         // Rebuild to clear removed shortcuts as well as updating localized titles.
         if let Some(tray) = &self.0
-            && let Some(menu) = Self::menu(zh, &shortcuts.registered())
+            && let Some(menu) = Self::menu(zh, enabled, &shortcuts.registered())
         {
             tray.set_menu(Some(Box::new(menu)));
         }
     }
 
-    pub fn install(zh: bool, shortcuts: &Shortcuts) -> Self {
+    pub fn install(zh: bool, shortcuts: &Shortcuts, enabled: bool) -> Self {
         use tray_icon::{Icon, TrayIconBuilder, menu::MenuEvent};
         let build = || -> Option<tray_icon::TrayIcon> {
-            let menu = Self::menu(zh, &shortcuts.registered())?;
+            let menu = Self::menu(zh, enabled, &shortcuts.registered())?;
             let (tx, rx) = async_channel::bounded(16);
             let actions = items(zh).map(|(action, _)| (action.menu_id(), action));
             let rgba = image::load_from_memory(ICON).ok()?.into_rgba8();
@@ -315,6 +351,7 @@ mod linux {
     struct Indicator {
         send: async_channel::Sender<Message>,
         zh: bool,
+        enabled: bool,
     }
 
     impl ksni::Tray for Indicator {
@@ -356,6 +393,7 @@ mod linux {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             items(self.zh)
                 .into_iter()
+                .filter(|(action, _)| action.visible(self.enabled))
                 .map(|(action, label)| {
                     ksni::menu::StandardItem {
                         label: label.into(),
@@ -370,21 +408,21 @@ mod linux {
         }
     }
     impl Tray {
-        pub fn install(zh: bool, _shortcuts: &Shortcuts) -> Self {
-            Self(zh)
+        pub fn install(zh: bool, _shortcuts: &Shortcuts, enabled: bool) -> Self {
+            Self((zh, enabled))
         }
-        pub fn refresh(&mut self, zh: bool, _shortcuts: &Shortcuts) {
-            self.0 = zh;
+        pub fn refresh(&mut self, zh: bool, _shortcuts: &Shortcuts, enabled: bool) {
+            self.0 = (zh, enabled);
         }
         pub fn active(&self) -> bool {
             false
         }
         pub fn events(&self) -> Subscription<Message> {
             Subscription::run_with(self.0, |zh| {
-                let zh = *zh;
+                let (zh, enabled) = *zh;
                 iced::stream::channel(8, async move |mut out| {
                     let (send, recv) = async_channel::bounded(16);
-                    let Ok(_handle) = (Indicator { send, zh }).spawn().await else {
+                    let Ok(_handle) = (Indicator { send, zh, enabled }).spawn().await else {
                         return;
                     };
                     while let Ok(message) = recv.recv().await {
