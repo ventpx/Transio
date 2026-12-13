@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,9 +56,12 @@ def run(binary, work, sample):
             process.terminate()
             process.wait(timeout=10)
     finally:
-        settings.unlink()
         if sys.platform == "win32":
-            config.rmdir()
+            # This run exclusively created config (exist_ok=False). The app also
+            # writes logs/desktop.log here, outside the temporary work directory.
+            shutil.rmtree(config)
+        else:
+            settings.unlink()
 
 
 if __name__ == "__main__":
