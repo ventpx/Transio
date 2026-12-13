@@ -15,15 +15,23 @@ def await_result(process, notebook, word, expected):
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Desktop exited early with {process.returncode}")
-        if notebook.is_file():
-            for line in notebook.read_text(encoding="utf-8").splitlines(keepends=True):
-                if not line.endswith("\n"):
-                    continue
-                row = json.loads(line)
-                if row["text"] == word:
-                    assert row["translatedText"].strip() == expected, row
-                    print(f"MDict {word} OK")
-                    return
+        try:
+            contents = notebook.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            contents = ""
+        except PermissionError:
+            # Windows rejects reads while append_vocabulary holds its write lock.
+            if sys.platform != "win32" or time.monotonic() >= deadline:
+                raise
+            contents = ""
+        for line in contents.splitlines(keepends=True):
+            if not line.endswith("\n"):
+                continue
+            row = json.loads(line)
+            if row["text"] == word:
+                assert row["translatedText"].strip() == expected, row
+                print(f"MDict {word} OK")
+                return
         time.sleep(0.2)
     raise RuntimeError(f"Desktop did not finish {word}")
 
