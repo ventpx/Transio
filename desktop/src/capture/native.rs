@@ -298,6 +298,57 @@ pub fn sample_color() -> Task<Action> {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn show_pin(id: Id, rendered: Arc<Rendered>) -> Task<()> {
+    use iced::window::raw_window_handle::RawWindowHandle;
+    use objc2_app_kit::{NSBitmapImageRep, NSColor, NSView};
+    use objc2_foundation::{NSData, NSSize};
+    use objc2_quartz_core::{CAAutoresizingMask as Resize, CALayer, kCAGravityResizeAspect};
+
+    window::run(id, move |handle| {
+        let Ok(handle) = handle.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: iced owns the live NSView for this AppKit callback.
+        let view = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
+        let Some(win) = view.window() else { return };
+        win.setOpaque(false);
+        win.setBackgroundColor(Some(&NSColor::clearColor()));
+        win.setHasShadow(false);
+        let (w, h) = rendered.img.dimensions();
+        win.setContentAspectRatio(NSSize::new(w.into(), h.into()));
+        view.setWantsLayer(true);
+        // softbuffer presents opaque RGB. On this dedicated pin view, replace
+        // its visual surface with the original alpha-bearing PNG, leaving
+        // hit testing and window lifetime with iced.
+        if let Some(root) = view.layer()
+            && let Some(rep) =
+                NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&rendered.png))
+            && let Some(image) = rep.CGImage()
+        {
+            let content = CALayer::layer();
+            content.setFrame(root.bounds());
+            content.setAutoresizingMask(Resize::LayerWidthSizable | Resize::LayerHeightSizable);
+            // SAFETY: the sublayers are read on the main thread before we
+            // attach our own. Core Animation retains the CGImage contents.
+            unsafe {
+                content.setContentsGravity(kCAGravityResizeAspect);
+                content.setContents(Some(image.as_ref()));
+                if let Some(surfaces) = root.sublayers() {
+                    for surface in surfaces.iter() {
+                        surface.setHidden(true);
+                    }
+                }
+            }
+            root.addSublayer(&content);
+        }
+        win.orderFrontRegardless();
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub fn place(id: Id, screen: &Screen) -> Task<Action> {
     let b = screen.bounds;
     window::run(id, move |handle| {
@@ -459,8 +510,11 @@ mod tests {
             unreachable!()
         };
         let design = document::Design {
-            background: Background::Twilight,
-            padding: 4,
+            style: document::Beautify {
+                background: Background::Twilight,
+                padding: 4,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let edited = design.render(&loaded, 1., None);

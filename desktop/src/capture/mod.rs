@@ -33,6 +33,7 @@ pub struct Config {
     pub shortcut: String,
     pub limit: usize,
     pub endpoint: String,
+    pub beautify: document::Beautify,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -47,6 +48,7 @@ impl Default for Config {
             },
             limit: 50,
             endpoint: String::new(),
+            beautify: Default::default(),
         }
     }
 }
@@ -73,6 +75,8 @@ fn clipboard(
 pub enum Source {
     Screens(Vec<Screen>),
     File(PathBuf, Arc<RgbaImage>),
+    #[cfg(target_os = "linux")]
+    Portal(PathBuf, Arc<RgbaImage>),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Output {
@@ -160,6 +164,11 @@ struct Overlay {
     screen: Screen,
     handle: Handle,
 }
+enum WallpaperState {
+    Idle,
+    Loading(Option<Output>),
+    Finished,
+}
 struct Session {
     id: Id,
     base: Arc<RgbaImage>,
@@ -176,11 +185,27 @@ struct Session {
     resizing: Option<Rectangle>,
     typing: bool,
     hex: String,
-    wallpaper_requested: bool,
+    wallpaper_state: WallpaperState,
     panel: Option<Panel>,
     busy: bool,
 }
 impl Session {
+    fn load_wallpaper(&mut self) -> Task<Action> {
+        if !matches!(self.wallpaper_state, WallpaperState::Idle) {
+            return Task::none();
+        }
+        self.wallpaper_state = WallpaperState::Loading(None);
+        let id = self.id;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(|| wallpaper::load().map(Arc::new))
+                    .await
+                    .ok()
+                    .flatten()
+            },
+            move |wall| Action::Wallpaper(id, wall),
+        )
+    }
     fn preview(base: &Arc<RgbaImage>) -> (Arc<RgbaImage>, f32) {
         let (w, h) = base.dimensions();
         let scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
@@ -360,23 +385,29 @@ impl Session {
                     return Ok(());
                 }
                 ed.checkpoint();
-                ed.design.background = bg;
+                ed.design.style.background = bg;
             }
             Edit::Padding(v) => {
                 ed.checkpoint();
-                ed.design.padding = ed.design.padding.saturating_add_signed(v).min(320);
+                ed.design.style.padding = ed.design.style.padding.saturating_add_signed(v).min(320);
             }
             Edit::Radius(v) => {
                 ed.checkpoint();
-                ed.design.radius = Some(ed.design.radius().saturating_add_signed(v).min(320));
+                let radius = ed.design.style.available(ed.wallpaper.is_some()).radius();
+                ed.design.style.radius = Some(radius.saturating_add_signed(v).min(320));
             }
             Edit::OuterRadius(v) => {
                 ed.checkpoint();
-                ed.design.outer_radius = ed.design.outer_radius.saturating_add_signed(v).min(320);
+                ed.design.style.outer_radius = ed
+                    .design
+                    .style
+                    .outer_radius
+                    .saturating_add_signed(v)
+                    .min(320);
             }
             Edit::Shadow => {
                 ed.checkpoint();
-                ed.design.shadow = !ed.design.shadow;
+                ed.design.style.shadow = !ed.design.style.shadow;
             }
             e => {
                 if let Edit::Color(i) = e {
@@ -521,6 +552,7 @@ impl Studio {
         base: Arc<RgbaImage>,
         path: Option<PathBuf>,
         overlay: Option<(Id, Region, Overlay)>,
+        style: document::Beautify,
     ) -> Task<Action> {
         let (id, region, backdrop, open) = if let Some((id, region, handle)) = overlay {
             (id, Some(region), Some(handle), Task::none())
@@ -541,7 +573,8 @@ impl Studio {
         let mut editor =
             Editor::new((w.max(h.min(w.saturating_mul(2))) as f32 / 300.).clamp(3., 12.));
         editor.design.selection = region.map(|r| r.rect);
-        self.session = Some(Session {
+        editor.design.style = style.bounded();
+        let mut session = Session {
             id,
             base,
             render: handle(&preview),
@@ -549,7 +582,7 @@ impl Studio {
             resizing: None,
             typing: false,
             hex: String::new(),
-            wallpaper_requested: false,
+            wallpaper_state: WallpaperState::Idle,
             painting: false,
             dirty: false,
             scale,
@@ -560,10 +593,30 @@ impl Studio {
             backdrop,
             panel: None,
             busy: false,
-        });
+        };
+        let initial = match style.background {
+            Background::Wallpaper => session.load_wallpaper(),
+            Background::None if style.radius() == 0 => Task::none(),
+            _ => session.repaint(),
+        };
+        self.session = Some(session);
         self.notice = None;
-        open.discard().chain(window::gain_focus(id))
+        Task::batch([open.discard().chain(window::gain_focus(id)), initial])
     }
+    pub fn update_preferences(&mut self, action: Action, cfg: &mut Config) -> (Task<Action>, bool) {
+        let style = |studio: &Self| studio.session.as_ref().map(|s| s.editor.design.style);
+        let previous = style(self);
+        let task = self.update(action, cfg);
+        if let (Some(before), Some(after)) = (previous, style(self))
+            && before != after
+            && after != cfg.beautify
+        {
+            cfg.beautify = after;
+            return (task, true);
+        }
+        (task, false)
+    }
+
     pub fn update(&mut self, a: Action, cfg: &Config) -> Task<Action> {
         if !cfg.enabled
             && (!self.active()
@@ -668,8 +721,14 @@ impl Studio {
                 self.loading = false;
                 match result? {
                     None => {}
+                    #[cfg(target_os = "linux")]
+                    Some(Source::Portal(path, img)) => {
+                        return Ok(self.show_editor(img, Some(path), None, cfg.beautify));
+                    }
+                    // Files, including flattened history entries, already have
+                    // their own framing. Do not add a second background.
                     Some(Source::File(path, img)) => {
-                        return Ok(self.show_editor(img, Some(path), None));
+                        return Ok(self.show_editor(img, Some(path), None, Default::default()));
                     }
                     Some(Source::Screens(screens)) => {
                         let mut tasks = vec![];
@@ -713,6 +772,7 @@ impl Studio {
                     Arc::new(img),
                     None,
                     Some((id, region, backdrop)),
+                    cfg.beautify,
                 )));
             }
             A::Sampled(Some(value)) => {
@@ -732,23 +792,13 @@ impl Studio {
                     );
                     s.edit(edit)?;
                     let focus = down && s.typing;
-                    if s.panel == Some(Panel::Style) && !s.wallpaper_requested {
-                        s.wallpaper_requested = true;
-                        let id = s.id;
-                        let display = s.region.map(|r| r.monitor);
-                        return Ok(Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || {
-                                    wallpaper::load(display).map(Arc::new)
-                                })
-                                .await
-                                .ok()
-                                .flatten()
-                            },
-                            move |wall| A::Wallpaper(id, wall),
-                        ));
-                    }
+                    let wallpaper = if s.panel == Some(Panel::Style) {
+                        s.load_wallpaper()
+                    } else {
+                        Task::none()
+                    };
                     return Ok(Task::batch([
+                        wallpaper,
                         if focus {
                             iced::widget::operation::focus("capture-text")
                         } else {
@@ -762,7 +812,22 @@ impl Studio {
                 if let Some(s) = &mut self.session
                     && s.id == id
                 {
+                    let WallpaperState::Loading(waiting) = s.wallpaper_state else {
+                        return Ok(none);
+                    };
+                    s.wallpaper_state = WallpaperState::Finished;
                     s.editor.wallpaper = wall;
+                    if s.editor.design.style.background == Background::Wallpaper {
+                        let preview = s.repaint();
+                        if let Some(output) = waiting {
+                            s.busy = false;
+                            return Ok(Task::batch([
+                                preview,
+                                self.try_action(A::Output(output), cfg)?,
+                            ]));
+                        }
+                        return Ok(preview);
+                    }
                 }
             }
             A::Preview(id, crop, frame) => {
@@ -788,6 +853,13 @@ impl Studio {
                 s.busy = true;
                 self.notice = None;
                 let id = s.id;
+                if s.editor.design.style.background == Background::Wallpaper
+                    && let WallpaperState::Loading(waiting) = &mut s.wallpaper_state
+                {
+                    // A fast Enter or pin must use the same restored wallpaper as the preview.
+                    *waiting = Some(output);
+                    return Ok(none);
+                }
                 let job = Export {
                     output,
                     base: s.base.clone(),
@@ -854,6 +926,8 @@ impl Studio {
                     let scale = (640. / w).min(560. / h).min(1.);
                     let (pin, open) = window::open(window::Settings {
                         resizable: true,
+                        transparent: cfg!(target_os = "macos"),
+                        visible: !cfg!(target_os = "macos"),
                         position: window::Position::Centered,
                         ..floating(
                             Point::ORIGIN,
@@ -861,6 +935,8 @@ impl Studio {
                         )
                     });
                     self.pins.insert(pin, handle(img));
+                    #[cfg(target_os = "macos")]
+                    let open = open.then(move |id| native::show_pin(id, rendered.clone()));
                     return Ok(self.close(id).chain(open.discard()));
                 }
                 return Ok(self.close(id));
@@ -872,10 +948,7 @@ impl Studio {
                 let Some(region) = s.region else {
                     return Ok(none);
                 };
-                if !s.editor.design.marks.is_empty()
-                    || s.editor.design.background != Background::None
-                    || s.busy
-                {
+                if !s.editor.design.marks.is_empty() || s.busy {
                     return Ok(none);
                 }
                 let (p, size) = region.panel().ok_or(
@@ -886,7 +959,7 @@ impl Studio {
                     id,
                     region,
                     stitcher: Arc::new(Mutex::new(scroll::Stitcher::new(s.base.as_ref().clone()))),
-                    thumbnail: s.render.clone(),
+                    thumbnail: handle(&s.preview),
                     height: s.base.height(),
                     status: scroll::Outcome::Still,
                     busy: false,
@@ -958,9 +1031,12 @@ impl Studio {
                 }
                 let img = std::mem::take(&mut s.stitcher.lock().map_err(err)?.canvas);
                 let id = s.id;
-                return Ok(self
-                    .close(id)
-                    .chain(self.show_editor(Arc::new(img), None, None)));
+                return Ok(self.close(id).chain(self.show_editor(
+                    Arc::new(img),
+                    None,
+                    None,
+                    cfg.beautify,
+                )));
             }
             A::Library => {
                 self.notice = None;

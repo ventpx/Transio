@@ -2,6 +2,7 @@
 //! owns the source bitmap, and an entire drag is one operation.
 use iced::{Point, Rectangle, Vector};
 use image::{Pixel, Rgba, RgbaImage, imageops};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tiny_skia as sk;
 
@@ -351,7 +352,8 @@ fn label(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<sk::Pixmap> {
     })
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Background {
     #[default]
     None,
@@ -412,6 +414,14 @@ fn blurred(source: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 pub struct Design {
     pub selection: Option<Rectangle>,
     pub marks: Vec<Mark>,
+    pub style: Beautify,
+}
+
+// Only these preferences survive the editing session. Never serialize
+// source pixels, crops, annotations or the wallpaper itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Beautify {
     pub padding: u32,
     pub background: Background,
     pub radius: Option<u32>,
@@ -419,7 +429,33 @@ pub struct Design {
     pub shadow: bool,
 }
 
-impl Design {
+impl Default for Beautify {
+    fn default() -> Self {
+        Self {
+            padding: 48,
+            background: Background::None,
+            radius: None,
+            outer_radius: 20,
+            shadow: true,
+        }
+    }
+}
+
+impl Beautify {
+    pub fn bounded(self) -> Self {
+        Self {
+            padding: self.padding.min(320),
+            radius: self.radius.map(|r| r.min(320)),
+            outer_radius: self.outer_radius.min(320),
+            ..self
+        }
+    }
+    pub fn available(mut self, has_wallpaper: bool) -> Self {
+        if self.background == Background::Wallpaper && !has_wallpaper {
+            self.background = Background::None;
+        }
+        self
+    }
     pub fn radius(&self) -> u32 {
         self.radius
             .unwrap_or(if self.background == Background::None {
@@ -428,6 +464,9 @@ impl Design {
                 16
             })
     }
+}
+
+impl Design {
     pub fn render(&self, base: &RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
         let (w, h) = base.dimensions();
         let mut image = base.clone();
@@ -445,23 +484,19 @@ impl Design {
                 *dst = Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
             }
         }
-        if self.background == Background::None {
-            round_corners(&mut image, self.radius() as f32 * scale);
+        let style = self.style.available(wall.is_some());
+        if style.background == Background::None {
+            round_corners(&mut image, style.radius() as f32 * scale);
             return image;
         }
-        let pad = (self.padding as f32 * scale).round() as u32;
+        let pad = (style.padding as f32 * scale).round() as u32;
         let (ow, oh) = (w + 2 * pad, h + 2 * pad);
-        let mut out = match self.background {
+        let mut out = match style.background {
             Background::Blur => blurred(&image, ow, oh),
-            Background::Wallpaper => {
-                let Some(wall) = wall else {
-                    return image;
-                };
-                fill(wall, ow, oh)
-            }
+            Background::Wallpaper => fill(wall.expect("available wallpaper"), ow, oh),
             Background::None => unreachable!(),
             Background::Twilight | Background::Sunset => {
-                let (a, b) = if self.background == Background::Sunset {
+                let (a, b) = if style.background == Background::Sunset {
                     ([255., 194., 140.], [205., 80., 143.])
                 } else {
                     ([96., 183., 254.], [105., 67., 192.])
@@ -473,7 +508,7 @@ impl Design {
                 })
             }
         };
-        let radius = (self.radius() as f32 * scale).min(w.min(h) as f32 / 2.);
+        let radius = (style.radius() as f32 * scale).min(w.min(h) as f32 / 2.);
         let distance = |x: f32, y: f32| {
             let dx = (x - w as f32 / 2.).abs() - w as f32 / 2. + radius;
             let dy = (y - h as f32 / 2.).abs() - h as f32 / 2. + radius;
@@ -481,7 +516,7 @@ impl Design {
         };
         for (x, y, px) in out.enumerate_pixels_mut() {
             let (u, v) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
-            if self.shadow {
+            if style.shadow {
                 let d = distance(u, v - 8. * scale).max(0.) / (18. * scale);
                 px.blend(&Rgba([0, 0, 0, (70. * (-d * d).exp()) as u8]));
             }
@@ -491,7 +526,7 @@ impl Design {
                 px.blend(&fg);
             }
         }
-        round_corners(&mut out, self.outer_radius as f32 * scale);
+        round_corners(&mut out, style.outer_radius as f32 * scale);
         out
     }
 }
@@ -514,12 +549,6 @@ impl Editor {
         Self {
             width,
             color: COLORS[0],
-            design: Design {
-                padding: 48,
-                outer_radius: 20,
-                shadow: true,
-                ..Default::default()
-            },
             ..Default::default()
         }
     }
@@ -736,15 +765,15 @@ mod tests {
         let source = RgbaImage::from_pixel(120, 80, Rgba([210, 80, 80, 255]));
         let mut d = Design::default();
         assert_eq!(d.render(&source, 1., None), source);
-        d.radius = Some(16);
+        d.style.radius = Some(16);
         let plain = d.render(&source, 1., None);
         assert_eq!(plain.dimensions(), source.dimensions());
         assert_eq!(plain[(0, 0)].0, [0; 4]);
         assert_eq!(plain[(80, 0)], source[(80, 0)]);
         assert!(plain.pixels().any(|p| p[3] > 0 && p[3] < 255));
-        d.background = Background::Twilight;
-        d.padding = 12;
-        d.outer_radius = 24;
+        d.style.background = Background::Twilight;
+        d.style.padding = 12;
+        d.style.outer_radius = 24;
         let framed = d.render(&source, 1., None);
         assert_eq!(framed.dimensions(), (144, 104));
         for (x, y) in [(0, 0), (143, 0), (0, 103), (143, 103)] {
@@ -768,9 +797,12 @@ mod tests {
             Rgba([if x < 80 { 255 } else { 0 }, 0, 30, 255])
         });
         let design = Design {
-            background: Background::Blur,
-            padding: 20,
-            outer_radius: 15,
+            style: Beautify {
+                background: Background::Blur,
+                padding: 20,
+                outer_radius: 15,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let out = design.render(&source, 1., None);
@@ -809,18 +841,22 @@ mod tests {
         let input = RgbaImage::from_pixel(40, 30, Rgba([255; 4]));
         let wall = RgbaImage::from_pixel(40, 30, Rgba([55, 70, 85, 255]));
         let mut design = Design {
-            background: Background::Wallpaper,
-            radius: Some(7),
-            padding: 10,
+            style: Beautify {
+                background: Background::Wallpaper,
+                radius: Some(7),
+                padding: 10,
+                outer_radius: 0,
+                shadow: false,
+            },
             ..Default::default()
         };
         let out = design.render(&input, 1., Some(&wall));
         assert_eq!(out.dimensions(), (60, 50));
         assert_eq!(out.get_pixel(10, 10), wall.get_pixel(0, 0));
         assert_eq!(out.get_pixel(30, 25), input.get_pixel(0, 0));
-        design.shadow = true;
+        design.style.shadow = true;
         assert!(design.render(&input, 1., Some(&wall)).get_pixel(30, 43)[0] < 55);
-        design.background = Background::Twilight;
+        design.style.background = Background::Twilight;
         let gradient = design.render(&input, 1., None);
         assert_ne!(gradient.get_pixel(0, 0), gradient.get_pixel(59, 49));
     }

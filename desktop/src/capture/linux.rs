@@ -118,9 +118,11 @@ pub async fn portal() -> Result<Option<Source>, String> {
         .uri()
         .to_file_path()
         .map_err(|_| "Invalid screenshot URI")?;
-    tokio::task::spawn_blocking(move || native::open(path).map(Some))
-        .await
-        .map_err(err)?
+    tokio::task::spawn_blocking(move || {
+        native::decode(&path).map(|img| Some(Source::Portal(path, Arc::new(img))))
+    })
+    .await
+    .map_err(err)?
 }
 pub async fn pick() -> Option<String> {
     let color = ashpd::desktop::Color::pick()

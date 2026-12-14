@@ -3,23 +3,49 @@
 use super::*;
 
 #[cfg(target_os = "macos")]
-pub fn load(display: Option<u32>) -> Option<RgbaImage> {
-    desktop_layer(display).or_else(active_aerial)
-}
-
-// Aerials may expose only a solid WindowManager placeholder. Resolve the
-// system poster for the active asset, never the unrelated default HEIC.
-// A single global choice is unambiguous only without Space/display overrides.
-#[cfg(target_os = "macos")]
-fn active_aerial() -> Option<RgbaImage> {
+pub fn load() -> Option<RgbaImage> {
+    // Never capture or manipulate the live WallpaperAgent/WindowManager
+    // surface. Only use an unambiguous, locally available desktop asset.
     let root = std::env::home_dir()?.join("Library/Application Support/com.apple.wallpaper");
     let store = plist::Value::from_file(root.join("Store/Index.plist")).ok()?;
-    let id = aerial_id(&store)?;
-    let movie = root.join("aerials/videos").join(format!("{id}.mov"));
-    if !movie.is_file() {
-        return None;
+    let choice = desktop_choice(&store)?;
+    match choice.get("Provider")?.as_string()? {
+        "com.apple.wallpaper.choice.image" => {
+            let [file] = choice.get("Files")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let url =
+                reqwest::Url::parse(file.as_dictionary()?.get("relative")?.as_string()?).ok()?;
+            native::decode(&url.to_file_path().ok()?).ok()
+        }
+        "com.apple.wallpaper.choice.aerials" => {
+            let id = aerial_id(choice)?;
+            let movie = root.join("aerials/videos").join(format!("{id}.mov"));
+            // Decode a private copy-on-write snapshot so the decoder never
+            // opens the movie currently being played by the system.
+            let dir = tempfile::tempdir().ok()?;
+            let snapshot = dir.path().join("poster.mov");
+            clone_asset(&movie, &snapshot)?;
+            aerial_frame(&snapshot)
+        }
+        _ => None,
     }
-    aerial_frame(&movie)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_asset(source: &std::path::Path, dest: &std::path::Path) -> Option<()> {
+    use std::{
+        ffi::{CString, c_char},
+        os::unix::ffi::OsStrExt,
+    };
+    unsafe extern "C" {
+        fn clonefile(src: *const c_char, dst: *const c_char, flags: u32) -> i32;
+    }
+    let src = CString::new(source.as_os_str().as_bytes()).ok()?;
+    let dst = CString::new(dest.as_os_str().as_bytes()).ok()?;
+    // Both paths outlive this call. clonefile fails if the target exists
+    // or the volume cannot provide an inexpensive copy-on-write clone.
+    (unsafe { clonefile(src.as_ptr(), dst.as_ptr(), 0) } == 0).then_some(())
 }
 
 #[cfg(target_os = "macos")]
@@ -54,7 +80,7 @@ fn aerial_frame(path: &std::path::Path) -> Option<RgbaImage> {
 }
 
 #[cfg(target_os = "macos")]
-fn aerial_id(store: &plist::Value) -> Option<String> {
+fn desktop_choice(store: &plist::Value) -> Option<&plist::Dictionary> {
     let index = store.as_dictionary()?;
     for key in ["Spaces", "Displays"] {
         if !index.get(key)?.as_dictionary()?.is_empty() {
@@ -73,10 +99,11 @@ fn aerial_id(store: &plist::Value) -> Option<String> {
     let [choice] = choices.as_slice() else {
         return None;
     };
-    let choice = choice.as_dictionary()?;
-    if choice.get("Provider")?.as_string()? != "com.apple.wallpaper.choice.aerials" {
-        return None;
-    }
+    choice.as_dictionary()
+}
+
+#[cfg(target_os = "macos")]
+fn aerial_id(choice: &plist::Dictionary) -> Option<String> {
     let config = plist::Value::from_reader(std::io::Cursor::new(
         choice.get("Configuration")?.as_data()?,
     ))
@@ -84,76 +111,6 @@ fn aerial_id(store: &plist::Value) -> Option<String> {
     let id = config.as_dictionary()?.get("assetID")?.as_string()?;
     (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
         .then(|| id.to_owned())
-}
-
-#[cfg(target_os = "macos")]
-fn desktop_layer(display: Option<u32>) -> Option<RgbaImage> {
-    use core_foundation::{dictionary::CFDictionary, number::CFNumber, string::CFString};
-    use core_graphics::{
-        access::ScreenCaptureAccess, display::CGDisplay, geometry::CGRect, window::*,
-    };
-    if !ScreenCaptureAccess.preflight() {
-        return None;
-    }
-    let screen = display.map(CGDisplay::new).unwrap_or_else(CGDisplay::main);
-    let bounds = screen.bounds();
-    unsafe extern "C" {
-        fn CGWindowLevelForKey(key: i32) -> i32;
-    }
-    // kCGDesktopWindowLevelKey in CGWindowLevel.h. WindowManager can
-    // composite a dynamic wallpaper one level below the desktop.
-    let desktop = unsafe { CGWindowLevelForKey(2) };
-    let windows =
-        create_description_from_array(create_window_list(kCGWindowListOptionOnScreenOnly, 0)?)?;
-    for window in windows.iter() {
-        let number = |key: &str| {
-            window
-                .find(CFString::new(key))?
-                .downcast::<CFNumber>()?
-                .to_i32()
-        };
-        let Some(layer) = number("kCGWindowLayer") else {
-            continue;
-        };
-        if !(desktop - 1..=desktop).contains(&layer) {
-            continue;
-        }
-        let Some(owner) = window
-            .find(CFString::new("kCGWindowOwnerName"))
-            .and_then(|v| v.downcast::<CFString>())
-        else {
-            continue;
-        };
-        if !matches!(
-            owner.to_string().as_str(),
-            "WallpaperAgent" | "Wallpaper" | "Dock" | "WindowManager"
-        ) {
-            continue;
-        }
-        let rect = window
-            .find(CFString::new("kCGWindowBounds"))
-            .and_then(|v| v.downcast::<CFDictionary>())
-            .and_then(|d| CGRect::from_dict_representation(&d));
-        if !rect.is_some_and(|r| {
-            r.origin.x == bounds.origin.x
-                && r.origin.y == bounds.origin.y
-                && r.size.width == bounds.size.width
-                && r.size.height == bounds.size.height
-        }) {
-            continue;
-        }
-        let id = u32::try_from(number("kCGWindowNumber")?).ok()?;
-        // Include only the desktop surface. Never include Finder icons,
-        // application windows, notifications or a screenshot of the display.
-        let image = create_image(
-            bounds,
-            kCGWindowListOptionIncludingWindow,
-            id,
-            kCGWindowImageBoundsIgnoreFraming,
-        )?;
-        return bitmap(image);
-    }
-    None
 }
 
 #[cfg(target_os = "macos")]
@@ -198,7 +155,7 @@ fn bitmap(image: core_graphics::image::CGImage) -> Option<RgbaImage> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn load(_: Option<u32>) -> Option<RgbaImage> {
+pub fn load() -> Option<RgbaImage> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SPI_GETDESKWALLPAPER, SystemParametersInfoW,
     };
@@ -227,7 +184,7 @@ pub fn load(_: Option<u32>) -> Option<RgbaImage> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn load(_: Option<u32>) -> Option<RgbaImage> {
+pub fn load() -> Option<RgbaImage> {
     if !std::env::var("XDG_CURRENT_DESKTOP")
         .ok()?
         .split(':')
@@ -260,9 +217,9 @@ pub fn load(_: Option<u32>) -> Option<RgbaImage> {
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
-#[ignore = "requires an active desktop and Screen Recording permission"]
-fn live_desktop_layer() {
-    let image = load(None).expect("No active wallpaper layer");
-    eprintln!("desktop surface {} × {}", image.width(), image.height());
+#[ignore = "requires a supported local macOS wallpaper"]
+fn live_desktop_asset() {
+    let image = load().expect("No active wallpaper asset");
+    eprintln!("desktop asset {} × {}", image.width(), image.height());
     assert!(image.pixels().any(|p| p != &image[(0, 0)]));
 }

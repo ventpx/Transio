@@ -1,6 +1,7 @@
 mod color;
 #[cfg(test)]
 mod interaction_tests;
+mod pinned;
 mod resize;
 use super::*;
 use crate::theme::{self, Theme};
@@ -227,9 +228,7 @@ impl Session {
             ))
             .push(divider());
         if scroll {
-            let available = ed.design.marks.is_empty()
-                && ed.design.background == Background::None
-                && !self.busy;
+            let available = ed.design.marks.is_empty() && !self.busy;
             tools = tools.push(item(
                 "arrow.up.and.down.square",
                 "↕",
@@ -439,7 +438,11 @@ impl Session {
 
     fn style_options(&self, lang: Language) -> Bar<'_> {
         let l = |en, zh| lang.l(en, zh);
-        let d = &self.editor.design;
+        let d = self
+            .editor
+            .design
+            .style
+            .available(self.editor.wallpaper.is_some());
         let mut style = bar();
         for (bg, name) in [
             (Background::None, l("None", "无")),
@@ -512,11 +515,11 @@ impl Studio {
             .into();
         }
         if let Some(pin) = self.pins.get(&id) {
-            return mouse_area(image(pin.clone()).width(Fill).height(Fill))
-                .on_press(Action::Drag(id))
-                .on_right_press(Action::Close(id))
-                .interaction(mouse::Interaction::Grab)
-                .into();
+            return stack![
+                image(pin.clone()).width(Fill).height(Fill),
+                canvas(pinned::Pin(id)).width(Fill).height(Fill),
+            ]
+            .into();
         }
         if self.history == Some(id) {
             return self.recent(lang);
@@ -569,7 +572,7 @@ impl Studio {
     ) -> Ui<'a> {
         let l = move |en, zh| lang.l(en, zh);
         let ed = &s.editor;
-        let d = &ed.design;
+        let d = ed.design.style.available(ed.wallpaper.is_some());
         let pad = if d.background == Background::None {
             0.
         } else {

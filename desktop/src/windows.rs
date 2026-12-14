@@ -248,10 +248,18 @@ impl App {
                 ) {
                     return Task::none();
                 }
-                return self
+                let (task, changed) = self
                     .studio
-                    .update(action, &self.preferences.capture)
-                    .map(Message::Studio);
+                    .update_preferences(action, &mut self.preferences.capture);
+                if changed {
+                    if let Some((draft, _)) = &mut self.editing {
+                        draft.capture.beautify = self.preferences.capture.beautify;
+                    }
+                    if let Err(error) = self.preferences.save() {
+                        self.current.notice = Some(error);
+                    }
+                }
+                return task.map(Message::Studio);
             }
             Message::CloseWindow(id) if self.studio.owns(id) => {
                 return self.studio.close(id).map(Message::Studio);

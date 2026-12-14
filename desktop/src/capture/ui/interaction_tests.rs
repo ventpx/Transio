@@ -12,11 +12,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let mut studio = Studio::default();
-        let cfg = Config {
+        Self::with_config(Config {
             enabled: true,
             ..Default::default()
-        };
+        })
+    }
+    fn with_config(cfg: Config) -> Self {
+        let mut studio = Studio::default();
         let screen = Screen {
             monitor: 0,
             bounds: Rectangle::with_size(Size::new(900., 680.)),
@@ -154,4 +156,110 @@ fn line_variants_and_thickness_preserve_existing_geometry() {
     );
     f.edit(Edit::Undo(false));
     assert_eq!(f.session().editor.design.marks[0], mark);
+}
+
+#[test]
+fn double_click_only_closes_the_clicked_pin_and_drag_resets_clicks() {
+    use mouse::{Button::*, Event::*};
+    let mut f = Fixture::new();
+    let editor = f.id;
+    let other = Id::unique();
+    f.id = Id::unique();
+    for id in [f.id, other] {
+        f.studio.pins.insert(id, f.session().render.clone());
+    }
+    let p = Point::new(110., 120.);
+    let click = |f: &mut Fixture| {
+        f.mouse(ButtonPressed(Left), p);
+        f.mouse(ButtonReleased(Left), p);
+    };
+    click(&mut f);
+    f.drag(p, Point::new(170., 120.));
+    click(&mut f);
+    assert!(f.studio.owns(f.id));
+    click(&mut f);
+    assert!(!f.studio.owns(f.id));
+    assert!(f.studio.owns(other));
+    assert!(f.studio.owns(editor));
+    f.id = other;
+    f.mouse(ButtonPressed(Right), p);
+    assert!(!f.studio.owns(other));
+}
+
+#[test]
+fn saved_style_survives_undo_redo_cancel_and_a_fresh_studio() {
+    let mut f = Fixture::with_config(serde_json::from_str(r#"{"enabled":true}"#).unwrap());
+    assert_eq!(
+        f.session().editor.design.style,
+        document::Beautify::default()
+    );
+    for edit in [
+        Edit::Background(Background::Blur),
+        Edit::Radius(8),
+        Edit::OuterRadius(4),
+        Edit::Padding(-8),
+        Edit::Shadow,
+        Edit::Undo(false),
+        Edit::Undo(true),
+    ] {
+        let (_, changed) = f
+            .studio
+            .update_preferences(Action::Change(edit), &mut f.cfg);
+        assert!(changed);
+        assert_eq!(f.cfg.beautify, f.session().editor.design.style);
+    }
+    let (_, changed) = f
+        .studio
+        .update_preferences(Action::Change(Edit::Tool(Tool::Arrow)), &mut f.cfg);
+    assert!(!changed);
+    let _ = f.studio.close(f.id);
+    let saved = serde_json::to_vec(&f.cfg).unwrap();
+    let mut restored = Fixture::with_config(serde_json::from_slice(&saved).unwrap());
+    let s = restored.session();
+    assert!(s.painting);
+    assert_eq!(
+        s.editor.design.style,
+        document::Beautify {
+            background: Background::Blur,
+            radius: Some(24),
+            outer_radius: 24,
+            padding: 40,
+            shadow: false
+        }
+    );
+    let _ = restored.studio.update(Action::Scroll, &restored.cfg);
+    assert!(restored.studio.scroll.is_some());
+}
+
+#[test]
+fn wallpaper_restore_waits_for_asset_and_falls_back_to_transparent_corners() {
+    let mut f = Fixture::with_config(Config {
+        enabled: true,
+        beautify: document::Beautify {
+            background: Background::Wallpaper,
+            radius: Some(24),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let _ = f.studio.update(Action::Output(Output::Pin), &f.cfg);
+    assert!(matches!(
+        f.session().wallpaper_state,
+        WallpaperState::Loading(Some(Output::Pin))
+    ));
+    let (_, changed) = f
+        .studio
+        .update_preferences(Action::Wallpaper(f.id, None), &mut f.cfg);
+    assert!(!changed);
+    assert_eq!(f.cfg.beautify.background, Background::Wallpaper);
+    let s = f.session();
+    assert!(matches!(s.wallpaper_state, WallpaperState::Finished));
+    assert!(s.busy);
+    let result = s.editor.design.render(&s.base, 1., None);
+    assert_eq!(result.dimensions(), s.base.dimensions());
+    for x in [0, result.width() - 1] {
+        for y in [0, result.height() - 1] {
+            assert_eq!(result[(x, y)].0, [0; 4]);
+        }
+    }
 }
