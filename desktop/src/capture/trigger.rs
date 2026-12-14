@@ -83,11 +83,16 @@ impl Studio {
         if self.scroll.as_ref().is_some_and(|s| s.id == id) && key == Key::Named(Named::Enter) {
             return Task::done(Action::Finish);
         }
-        if !self.session.as_ref().is_some_and(|s| s.id == id) {
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.id == id && s.resizing.is_none())
+        else {
             return Task::none();
-        }
+        };
         let action = match key.as_ref() {
             Key::Named(Named::Delete | Named::Backspace) => Action::Change(Edit::Delete),
+            Key::Named(Named::Enter) if session.typing => Action::Change(Edit::CommitText),
             Key::Named(Named::Enter) => Action::Output(Output::Copy),
             Key::Character(c) if mods.command() => match c.to_ascii_lowercase().as_str() {
                 "s" => Action::Output(Output::Save),

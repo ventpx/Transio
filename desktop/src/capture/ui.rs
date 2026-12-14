@@ -1,3 +1,7 @@
+mod color;
+#[cfg(test)]
+mod interaction_tests;
+mod resize;
 use super::*;
 use crate::theme::{self, Theme};
 use iced::{
@@ -76,7 +80,10 @@ fn divider<'a>() -> Ui<'a> {
 
 fn symbol<'a>(_name: &'static str, fallback: &'static str, _dark: bool) -> Ui<'a> {
     #[cfg(target_os = "macos")]
-    if let Some(icon) = crate::view::icons::symbol_image(_name, _dark) {
+    if _name != "dashed"
+        && objc2::MainThreadMarker::new().is_some()
+        && let Some(icon) = crate::view::icons::symbol_image(_name, _dark)
+    {
         return image(icon).width(21).height(20).into();
     }
     text(fallback).size(17).into()
@@ -159,7 +166,11 @@ impl Session {
             ("cursorarrow", "↖", l("Select", "选择")),
             ("rectangle", "□", l("Rectangle", "矩形")),
             ("oval", "○", l("Ellipse", "椭圆")),
-            ("arrow.up.right", "↗", l("Arrow", "箭头")),
+            match ed.tool {
+                Tool::Line => ("line.diagonal", "╱", l("Line", "直线")),
+                Tool::Dashed => ("dashed", "┄", l("Dashed line", "虚线")),
+                _ => ("arrow.up.right", "↗", l("Arrow or line", "箭头与线条")),
+            },
             ("pencil", "✎", l("Pen", "画笔")),
             ("highlighter", "▰", l("Highlight", "高亮")),
             (
@@ -174,7 +185,9 @@ impl Session {
             ("textformat", "T", l("Text", "文字")),
         ];
         for (t, (name, fallback, label)) in document::TOOLS.into_iter().zip(icons) {
-            let active = ed.tool == t || (t == Tool::Mosaic && ed.tool.is_mosaic());
+            let active = ed.tool == t
+                || (t == Tool::Arrow && ed.tool.is_line())
+                || (t == Tool::Mosaic && ed.tool.is_mosaic());
             let edit = if active {
                 Edit::Toggle(Panel::Properties)
             } else {
@@ -214,7 +227,9 @@ impl Session {
             ))
             .push(divider());
         if scroll {
-            let available = ed.design.marks.is_empty() && ed.design.background == 0 && !self.busy;
+            let available = ed.design.marks.is_empty()
+                && ed.design.background == Background::None
+                && !self.busy;
             tools = tools.push(item(
                 "arrow.up.and.down.square",
                 "↕",
@@ -283,6 +298,19 @@ impl Session {
         let ed = &self.editor;
         let mut props = bar();
         let tool = ed.selected().map(|m| m.tool).unwrap_or(ed.tool);
+        if tool.is_line() {
+            for (kind, label) in [
+                (Tool::Arrow, l("Arrow", "箭头")),
+                (Tool::Line, l("Line", "直线")),
+                (Tool::Dashed, l("Dashed", "虚线")),
+            ] {
+                props = props.push(control(
+                    label,
+                    Action::Change(Edit::Line(kind)),
+                    tool == kind,
+                ));
+            }
+        }
         if ed.tool.is_mosaic() {
             for (mode, label) in [
                 (Tool::Mosaic, l("Brush", "涂抹")),
@@ -297,9 +325,9 @@ impl Session {
         }
         if tool != Tool::Select {
             if !tool.is_mosaic() {
-                for (i, color) in COLORS.iter().copied().enumerate() {
+                for color in COLORS {
                     let [_, r, g, b] = color.to_be_bytes();
-                    let selected = i == ed.color;
+                    let selected = color == ed.color;
                     let dot = container(space().width(16).height(16)).style(move |t: &Theme| {
                         container::Style {
                             background: Some(Color::from_rgb8(r, g, b).into()),
@@ -324,13 +352,38 @@ impl Session {
                                     theme::quiet
                                 })
                                 .padding(5)
-                                .on_press(Action::Change(Edit::Color(i))),
+                                .on_press(Action::Change(Edit::Color(color))),
                             text(format!("#{color:06X}")).size(12),
                             tooltip::Position::Bottom,
                         )
                         .style(theme::card),
                     );
                 }
+                let custom = ed.color;
+                let more = container(text("+").size(14))
+                    .center_x(20)
+                    .center_y(20)
+                    .style(move |t: &Theme| container::Style {
+                        border: iced::Border::default().width(2).rounded(10).color(
+                            if COLORS.contains(&custom) {
+                                theme::muted(t)
+                            } else {
+                                color::rgb(custom)
+                            },
+                        ),
+                        ..Default::default()
+                    });
+                props = props.push(
+                    tooltip(
+                        button(more)
+                            .padding(3)
+                            .style(theme::quiet)
+                            .on_press(Action::Change(Edit::Toggle(Panel::Color))),
+                        text(l("Custom color", "自定义颜色")).size(12),
+                        tooltip::Position::Top,
+                    )
+                    .style(theme::card),
+                );
             }
             let width = if tool == Tool::Mosaic {
                 document::brush_radius(ed.width) * 2.
@@ -343,21 +396,12 @@ impl Session {
                 .push(edit("+", Edit::Width(1.)));
         }
         if let Some(m) = ed.selected() {
-            if m.tool == Tool::Text {
-                props = props.push(
-                    text_input(l("Enter text", "输入文字"), &m.text)
-                        .id("capture-text")
-                        .size(13)
-                        .width(155)
-                        .on_input(|v| Action::Change(Edit::Text(v))),
-                );
-            }
             props = props
                 .push(edit(l("Smaller", "缩小"), Edit::Scale(1. / 1.15)))
                 .push(edit(l("Larger", "放大"), Edit::Scale(1.15)))
                 .push(edit("↶ 15°", Edit::Rotate(-15.)))
                 .push(edit("↷ 15°", Edit::Rotate(15.)));
-            if matches!(m.tool, Tool::Number | Tool::Arrow) {
+            if m.tool == Tool::Number || m.tool.is_line() {
                 props = props
                     .push(text(l("Curve", "弯曲")).size(12))
                     .push(edit("−", Edit::Bend(-0.15)))
@@ -368,33 +412,67 @@ impl Session {
         props
     }
 
+    fn custom_color(&self, lang: Language) -> Bar<'_> {
+        let c = color::rgb(self.editor.color);
+        bar()
+            .push(canvas(color::Spectrum).width(240).height(32))
+            .push(
+                container(space().width(22).height(22)).style(move |_| container::Style {
+                    background: Some(c.into()),
+                    border: iced::Border::default().rounded(11),
+                    ..Default::default()
+                }),
+            )
+            .push(text("#").size(13))
+            .push(
+                text_input("RRGGBB", &self.hex)
+                    .size(13)
+                    .width(86)
+                    .on_input(|s| Action::Change(Edit::Hex(s)))
+                    .on_submit(Action::Change(Edit::Toggle(Panel::Properties))),
+            )
+            .push(edit(
+                lang.l("Done", "完成"),
+                Edit::Toggle(Panel::Properties),
+            ))
+    }
+
     fn style_options(&self, lang: Language) -> Bar<'_> {
         let l = |en, zh| lang.l(en, zh);
         let d = &self.editor.design;
         let mut style = bar();
         for (bg, name) in [
-            (0, l("None", "无")),
-            (1, l("Twilight", "暮蓝")),
-            (2, l("Sunset", "落日")),
-            (3, l("Wallpaper", "桌面壁纸")),
+            (Background::None, l("None", "无")),
+            (Background::Twilight, l("Twilight", "暮蓝")),
+            (Background::Sunset, l("Sunset", "落日")),
+            (Background::Blur, l("Blur", "模糊")),
+            (Background::Wallpaper, l("Wallpaper", "桌面壁纸")),
         ] {
+            if bg == Background::Wallpaper && self.editor.wallpaper.is_none() {
+                continue;
+            }
             style = style.push(control(
                 name,
                 Action::Change(Edit::Background(bg)),
                 d.background == bg,
             ));
         }
-
-        if d.background > 0 {
+        style = style
+            .push(divider())
+            .push(text(l("Corners", "圆角")).size(12))
+            .push(edit("−", Edit::Radius(-4)))
+            .push(text(d.radius()).size(12))
+            .push(edit("+", Edit::Radius(4)));
+        if d.background != Background::None {
             style = style
-                .push(text(l("Padding", "边距")).size(12))
+                .push(text(l("Outer", "外圈")).size(12))
+                .push(edit("−", Edit::OuterRadius(-4)))
+                .push(text(d.outer_radius).size(12))
+                .push(edit("+", Edit::OuterRadius(4)))
+                .push(text(l("Inset", "边距")).size(12))
                 .push(edit("−", Edit::Padding(-8)))
                 .push(text(d.padding).size(12))
                 .push(edit("+", Edit::Padding(8)))
-                .push(text(l("Corners", "圆角")).size(12))
-                .push(edit("−", Edit::Radius(-4)))
-                .push(text(d.radius).size(12))
-                .push(edit("+", Edit::Radius(4)))
                 .push(control(
                     l("Shadow", "阴影"),
                     Action::Change(Edit::Shadow),
@@ -492,7 +570,7 @@ impl Studio {
         let l = move |en, zh| lang.l(en, zh);
         let ed = &s.editor;
         let d = &ed.design;
-        let pad = if d.background == 0 {
+        let pad = if d.background == Background::None {
             0.
         } else {
             d.padding as f32
@@ -504,12 +582,75 @@ impl Studio {
         let selection = s.region.map(|r| r.rect);
         responsive(move |size| {
             let (area, scale) = viewport(size, selection, pixels, s.zoom);
-            let art = stack![
+            let area = if pad > 0. && s.zoom == 1. {
+                let (width, height) = (pixels.width * scale, pixels.height * scale);
+                Rectangle {
+                    x: area.center_x() - width * 0.5,
+                    y: area.center_y() - height * 0.5,
+                    width,
+                    height,
+                }
+            } else {
+                area
+            };
+            let writing = s.editing_text().map(|mark| {
+                let pos = mark.points[0];
+                let font = (mark.width * 6. * scale).clamp(10., 200.);
+                let anchor = Point::new((pos.x + pad) * scale, (pos.y + pad) * scale);
+                let x = anchor.x.clamp(0., (pixels.width * scale - 48.).max(0.));
+                let y = anchor
+                    .y
+                    .clamp(0., (pixels.height * scale - font * 1.35).max(0.));
+                let grip = if x >= 20. {
+                    Rectangle {
+                        x: x - 19.,
+                        y,
+                        width: 18.,
+                        height: (font * 1.35).max(18.),
+                    }
+                } else {
+                    Rectangle {
+                        x,
+                        y: if y >= 20. {
+                            y - 19.
+                        } else {
+                            y + font * 1.35 + 1.
+                        },
+                        width: 18.,
+                        height: 18.,
+                    }
+                };
+                let ink = color::rgb(mark.color);
+                let backdrop = if ink.r * 0.299 + ink.g * 0.587 + ink.b * 0.114 > 0.53 {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                };
+                let field = text_input(l("Enter text", "输入文字"), &mark.text)
+                    .id("capture-text")
+                    .padding(0)
+                    .size(font)
+                    .line_height(iced::widget::text::LineHeight::Relative(1.35))
+                    .width((mark.bounds().width * scale + 24.).max(font * 4.5))
+                    .style(move |_, _| text_input::Style {
+                        background: backdrop.scale_alpha(0.84).into(),
+                        border: iced::Border::default().rounded(3),
+                        icon: ink,
+                        placeholder: ink.scale_alpha(0.7),
+                        value: ink,
+                        selection: ink.scale_alpha(0.28),
+                    })
+                    .on_input(|v| Action::Change(Edit::Text(v)))
+                    .on_submit(Action::Change(Edit::CommitText));
+                (grip, pin(field).x(x).y(y))
+            });
+            let mut art = stack![
                 image(s.render.clone())
                     .content_fit(iced::ContentFit::Fill)
                     .width(Fill)
                     .height(Fill),
                 canvas(Drawing {
+                    grip: writing.as_ref().map(|(g, _)| *g),
                     scale,
                     pad,
                     ed,
@@ -520,6 +661,9 @@ impl Studio {
             ]
             .width(pixels.width * scale)
             .height(pixels.height * scale);
+            if let Some((_, input)) = writing {
+                art = art.push(input);
+            }
             let content = container(art)
                 .center_x((pixels.width * scale).max(area.width))
                 .center_y((pixels.height * scale).max(area.height));
@@ -530,14 +674,19 @@ impl Studio {
                 })
                 .width(area.width)
                 .height(area.height);
-            let background: Ui = if let Some(handle) = &s.backdrop {
+            let background: Ui = if let Some(overlay) = &s.backdrop {
                 stack![
-                    image(handle.clone())
+                    image(overlay.handle.clone())
                         .content_fit(iced::ContentFit::Fill)
                         .width(Fill)
                         .height(Fill),
-                    container(space().width(Fill).height(Fill))
-                        .style(|_| container::background(Color::BLACK.scale_alpha(0.48)))
+                    container(space().width(Fill).height(Fill)).style(move |_| {
+                        container::background(Color::BLACK.scale_alpha(if s.resizing.is_some() {
+                            0.
+                        } else {
+                            0.48
+                        }))
+                    })
                 ]
                 .into()
             } else {
@@ -551,11 +700,31 @@ impl Studio {
             if selection.is_none() || s.zoom > 1. {
                 at.x = ((size.width - width) * 0.5).round();
             }
-            let mut layers = stack![
-                background,
-                pin(stage).position(area.position()),
-                pin(toolbar).position(at)
-            ];
+            let stage: Ui = if s.resizing.is_none() {
+                pin(stage).position(area.position()).into()
+            } else {
+                space().width(Fill).height(Fill).into()
+            };
+            let mut layers = stack![background, stage];
+            if let (Some(overlay), Some(rect)) = (&s.backdrop, selection)
+                && s.zoom == 1.
+                && !s.busy
+            {
+                layers = layers.push(
+                    canvas(resize::Handles {
+                        screen: &overlay.screen,
+                        rect,
+                        area,
+                        resizing: s.resizing,
+                    })
+                    .width(Fill)
+                    .height(Fill),
+                );
+            }
+            if s.resizing.is_some() {
+                return layers.into();
+            }
+            layers = layers.push(pin(toolbar).position(at));
             let extra: Option<Ui> = if let Some(message) = &self.notice {
                 Some(text(message.as_str()).size(13).style(theme::warning).into())
             } else if s.busy {
@@ -565,6 +734,7 @@ impl Studio {
                     let mut options = match panel {
                         Panel::Properties => s.properties(lang),
                         Panel::Style => s.style_options(lang),
+                        Panel::Color => s.custom_color(lang),
                     };
                     if panel == Panel::Properties && ed.selected.is_none() {
                         options = options
@@ -590,12 +760,14 @@ impl Studio {
             if let Some(extra) = extra {
                 let y = if at.y + 2. * (BAR_HEIGHT + GAP) <= size.height && at.y > area.y {
                     at.y + BAR_HEIGHT + GAP
+                } else if at.y > area.y && area.y >= BAR_HEIGHT + GAP * 2. {
+                    area.y - BAR_HEIGHT - GAP
                 } else if at.y >= BAR_HEIGHT + GAP * 2. {
                     at.y - BAR_HEIGHT - GAP
                 } else {
                     at.y + BAR_HEIGHT + GAP
                 };
-                let right = (at.x + width).max(available.min(width.max(650.)) + GAP);
+                let right = (at.x + width).max(available.min(width.max(810.)) + GAP);
                 let panel = opaque(container(extra).padding([5, 8]).style(material));
                 layers = layers.push(pin(container(panel).align_right(right - GAP)).x(GAP).y(y));
             }
@@ -735,6 +907,23 @@ impl Area<'_> {
             .unwrap_or(Rectangle::with_size(size))
     }
 }
+fn dim(frame: &mut canvas::Frame, r: Rectangle, b: Size) {
+    let (x, y, right, bottom) = (r.x, r.y, r.x + r.width, r.y + r.height);
+    for (x, y, w, h) in [
+        (0., 0., b.width, y),
+        (0., bottom, b.width, b.height - bottom),
+        (0., y, x, r.height),
+        (right, y, b.width - right, r.height),
+    ] {
+        if w > 0. && h > 0. {
+            frame.fill_rectangle(
+                Point::new(x, y),
+                Size::new(w, h),
+                Color::from_rgba(0., 0., 0., 0.48),
+            );
+        }
+    }
+}
 fn local(cursor: mouse::Cursor, b: Rectangle) -> Option<Point> {
     cursor.position().map(|p| {
         Point::new(
@@ -791,21 +980,7 @@ impl canvas::Program<Action, Theme> for Area<'_> {
         let r = pos
             .map(|p| self.selection(g, p, b.size()))
             .unwrap_or_default();
-        let (x, y, right, bottom) = (r.x, r.y, r.x + r.width, r.y + r.height);
-        for (x, y, w, h) in [
-            (0., 0., b.width, y),
-            (0., bottom, b.width, b.height - bottom),
-            (0., y, x, r.height),
-            (right, y, b.width - right, r.height),
-        ] {
-            if w > 0. && h > 0. {
-                frame.fill_rectangle(
-                    Point::new(x, y),
-                    Size::new(w, h),
-                    Color::from_rgba(0., 0., 0., 0.48),
-                );
-            }
-        }
+        dim(&mut frame, r, b.size());
         if let Some(p) = pos {
             let region = self.overlay.screen.crop(r);
             frame.stroke_rectangle(
@@ -869,6 +1044,7 @@ struct StrokeInput {
 }
 
 struct Drawing<'a> {
+    grip: Option<Rectangle>,
     zoomed: bool,
     scale: f32,
     pad: f32,
@@ -911,7 +1087,11 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
                     .filter(|_| !self.zoomed)
                     .or_else(|| cursor.position_in(b))?;
                 input.dragging = true;
-                Edit::Down(source(p), 6. / self.scale)
+                if self.grip.is_some_and(|r| r.contains(p)) {
+                    Edit::GrabText(source(p))
+                } else {
+                    Edit::Down(source(p), 6. / self.scale)
+                }
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) if input.dragging => {
                 *input = StrokeInput::default();
@@ -929,6 +1109,22 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
         b: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        if let Some(r) = self.grip {
+            let mut frame = canvas::Frame::new(renderer, b.size());
+            frame.fill(
+                &canvas::Path::rounded_rectangle(r.position(), r.size(), 4.into()),
+                Color::BLACK.scale_alpha(0.56),
+            );
+            for x in [-2., 2.] {
+                for y in [-4., 0., 4.] {
+                    frame.fill(
+                        &canvas::Path::circle(r.center() + iced::Vector::new(x, y), 1.15),
+                        Color::WHITE,
+                    );
+                }
+            }
+            return vec![frame.into_geometry()];
+        }
         if self.ed.tool != Tool::Mosaic {
             return vec![];
         }
@@ -955,6 +1151,11 @@ impl canvas::Program<Action, Theme> for Drawing<'_> {
     ) -> mouse::Interaction {
         if !cursor.is_over(b) && !input.dragging {
             mouse::Interaction::None
+        } else if self
+            .grip
+            .is_some_and(|r| cursor.position_in(b).is_some_and(|p| r.contains(p)))
+        {
+            mouse::Interaction::Grab
         } else if input.dragging && self.ed.tool == Tool::Select {
             mouse::Interaction::Grabbing
         } else if self.ed.tool == Tool::Select {
@@ -975,6 +1176,7 @@ mod tests {
         let mut editor = Editor::new(3.);
         editor.tool = Tool::Mosaic;
         let drawing = Drawing {
+            grip: None,
             zoomed: false,
             scale: 0.5,
             pad: 0.,

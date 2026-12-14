@@ -298,42 +298,6 @@ pub fn sample_color() -> Task<Action> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn wallpaper() -> Option<PathBuf> {
-    use objc2_app_kit::{NSScreen, NSWorkspace};
-    let screen = NSScreen::mainScreen(objc2::MainThreadMarker::new()?)?;
-    Some(
-        NSWorkspace::sharedWorkspace()
-            .desktopImageURLForScreen(&screen)?
-            .path()?
-            .to_string()
-            .into(),
-    )
-}
-#[cfg(target_os = "windows")]
-pub fn wallpaper() -> Option<PathBuf> {
-    Some(
-        PathBuf::from(std::env::var_os("APPDATA")?)
-            .join(r"Microsoft\Windows\Themes\TranscodedWallpaper"),
-    )
-}
-#[cfg(target_os = "linux")]
-pub fn wallpaper() -> Option<PathBuf> {
-    let result = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.background", "picture-uri"])
-        .output()
-        .ok()?;
-    reqwest::Url::parse(
-        String::from_utf8(result.stdout)
-            .ok()?
-            .trim()
-            .trim_matches('\''),
-    )
-    .ok()?
-    .to_file_path()
-    .ok()
-}
-
-#[cfg(target_os = "macos")]
 pub fn place(id: Id, screen: &Screen) -> Task<Action> {
     let b = screen.bounds;
     window::run(id, move |handle| {
@@ -495,7 +459,7 @@ mod tests {
             unreachable!()
         };
         let design = document::Design {
-            background: 1,
+            background: Background::Twilight,
             padding: 4,
             ..Default::default()
         };

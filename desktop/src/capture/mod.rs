@@ -10,8 +10,9 @@ mod native;
 mod scroll;
 mod trigger;
 mod ui;
+mod wallpaper;
 
-use document::{COLORS, Editor, Tool};
+use document::{Background, COLORS, Editor, Tool};
 use history::{Kind, Library};
 use iced::{Point, Rectangle, Size, Subscription, Task, widget::image::Handle, window};
 use image::RgbaImage;
@@ -84,6 +85,7 @@ pub enum Output {
 pub enum Panel {
     Properties,
     Style,
+    Color,
 }
 #[derive(Clone, Debug)]
 pub enum Edit {
@@ -92,7 +94,12 @@ pub enum Edit {
     Down(Point, f32),
     Move(Point),
     Up,
-    Color(usize),
+    Color(u32),
+    Hex(String),
+    Line(Tool),
+    GrabText(Point),
+    CommitText,
+    Resize(Rectangle, bool),
     Width(f32),
     Scale(f32),
     Rotate(f32),
@@ -100,7 +107,8 @@ pub enum Edit {
     Text(String),
     Delete,
     Undo(bool),
-    Background(usize),
+    Background(Background),
+    OuterRadius(i32),
     Padding(i32),
     Radius(i32),
     Shadow,
@@ -120,7 +128,8 @@ pub enum Action {
     Close(Id),
     Drag(Id),
     Change(Edit),
-    Preview(Id, Result<Handle, String>),
+    Preview(Id, Option<Rectangle>, Result<Handle, String>),
+    Wallpaper(Id, Option<Arc<RgbaImage>>),
     Output(Output),
     Rendered(Id, Output, Result<Option<Arc<Rendered>>, String>),
     Scroll,
@@ -163,11 +172,67 @@ struct Session {
     editor: Editor,
     path: Option<PathBuf>,
     region: Option<Region>,
-    backdrop: Option<Handle>,
+    backdrop: Option<Overlay>,
+    resizing: Option<Rectangle>,
+    typing: bool,
+    hex: String,
+    wallpaper_requested: bool,
     panel: Option<Panel>,
     busy: bool,
 }
 impl Session {
+    fn preview(base: &Arc<RgbaImage>) -> (Arc<RgbaImage>, f32) {
+        let (w, h) = base.dimensions();
+        let scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
+        let preview = if scale < 1. {
+            Arc::new(image::imageops::resize(
+                base.as_ref(),
+                (w as f32 * scale).round().max(1.) as u32,
+                (h as f32 * scale).round().max(1.) as u32,
+                image::imageops::FilterType::Triangle,
+            ))
+        } else {
+            base.clone()
+        };
+        (preview, scale)
+    }
+
+    // Undo stores geometry, never another screen bitmap. Moving the top
+    // left edge changes the local origin, not the marks' screen positions.
+    fn recrop(&mut self, rect: Rectangle, record: bool) -> Result<(), String> {
+        let (Some(overlay), Some(old)) = (&self.backdrop, self.region) else {
+            return Ok(());
+        };
+        if rect == old.rect {
+            return Ok(());
+        }
+        let new = overlay.screen.crop(rect);
+        let base = Arc::new(new.cut(&overlay.screen.pixels)?);
+        if record {
+            self.editor.finish();
+            self.editor.checkpoint();
+            let delta = iced::Vector::new(old.x as f32 - new.x as f32, old.y as f32 - new.y as f32);
+            for m in &mut self.editor.design.marks {
+                for p in &mut m.points {
+                    *p += delta;
+                }
+            }
+            self.editor.design.selection = Some(rect);
+        }
+        self.region = Some(new);
+        (self.preview, self.scale) = Self::preview(&base);
+        self.render = handle(&self.preview);
+        self.base = base;
+        self.zoom = 1.;
+        Ok(())
+    }
+
+    fn editing_text(&self) -> Option<&document::Mark> {
+        self.editor
+            .selected()
+            .filter(|m| self.typing && m.tool == Tool::Text)
+    }
+
     // Coalesce pointer motion: at most one bitmap render per active editor.
     // Intermediate frames can be dropped, input samples are always retained.
     fn repaint(&mut self) -> Task<Action> {
@@ -177,13 +242,21 @@ impl Session {
         }
         self.painting = true;
         self.dirty = false;
-        let (id, base, scale, design, wall) = (
+        let (id, base, scale, mut design, wall) = (
             self.id,
             self.preview.clone(),
             self.scale,
             self.editor.design.clone(),
             self.editor.wallpaper.clone(),
         );
+        // The live on-canvas field draws the active text, while exports
+        // always render the complete design, even before Return is pressed.
+        if self.editing_text().is_some()
+            && let Some(i) = self.editor.selected
+        {
+            design.marks.remove(i);
+        }
+        let crop = design.selection;
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -193,13 +266,54 @@ impl Session {
                 .await
                 .map_err(err)
             },
-            move |frame| Action::Preview(id, frame),
+            move |frame| Action::Preview(id, crop, frame),
         )
     }
     fn edit(&mut self, e: Edit) -> Result<(), String> {
         let ed = &mut self.editor;
         match e {
+            Edit::Resize(rect, finish) => {
+                self.resizing = (!finish).then_some(rect);
+                if finish {
+                    self.typing = false;
+                    self.recrop(rect, true)?;
+                }
+                return Ok(());
+            }
+            Edit::CommitText => {
+                self.typing = false;
+                self.panel = None;
+            }
+            Edit::GrabText(p) => ed.grab_text(p),
+            Edit::Line(kind) if kind.is_line() => {
+                if ed.tool.is_line() {
+                    ed.tool = kind;
+                }
+                if let Some(i) = ed.selected
+                    && ed.design.marks[i].tool.is_line()
+                    && ed.design.marks[i].tool != kind
+                {
+                    ed.checkpoint();
+                    ed.design.marks[i].tool = kind;
+                }
+            }
+            Edit::Hex(value) => {
+                self.hex = value
+                    .trim_start_matches('#')
+                    .chars()
+                    .filter(char::is_ascii_hexdigit)
+                    .take(6)
+                    .collect();
+                if self.hex.len() == 6
+                    && let Ok(color) = u32::from_str_radix(&self.hex, 16)
+                {
+                    self.edit(Edit::Color(color))?;
+                }
+            }
             Edit::Toggle(panel) => {
+                if panel == Panel::Color {
+                    self.hex = format!("{:06X}", ed.color);
+                }
                 self.panel = (self.panel != Some(panel)).then_some(panel);
                 return Ok(());
             }
@@ -208,12 +322,17 @@ impl Session {
                 if !t.is_mosaic() || !ed.tool.is_mosaic() {
                     self.panel = None;
                 }
+                if t.is_line() {
+                    self.panel = Some(Panel::Properties);
+                }
+                self.typing = false;
                 ed.tool = t;
                 ed.selected = None;
                 return Ok(());
             }
             Edit::Down(p, t) => {
                 ed.start(p, t);
+                self.typing = ed.selected().is_some_and(|m| m.tool == Tool::Text);
                 self.panel = match ed.tool {
                     Tool::Text => Some(Panel::Properties),
                     Tool::Select if ed.selected.is_some() => Some(Panel::Properties),
@@ -225,16 +344,20 @@ impl Session {
                 ed.finish();
                 return Ok(());
             }
-            Edit::Undo(redo) => ed.history(redo),
+            Edit::Undo(redo) => {
+                self.typing = false;
+                ed.history(redo);
+                if let Some(r) = ed.design.selection {
+                    self.recrop(r, false)?;
+                }
+            }
             Edit::Zoom(f) => {
                 self.zoom = (self.zoom * f).clamp(1., 16.);
                 return Ok(());
             }
             Edit::Background(bg) => {
-                if bg == 3 && ed.wallpaper.is_none() {
-                    let path = native::wallpaper()
-                        .ok_or("Desktop wallpaper unavailable / 无法读取桌面壁纸")?;
-                    ed.wallpaper = Some(Arc::new(native::decode(&path)?));
+                if bg == Background::Wallpaper && ed.wallpaper.is_none() {
+                    return Ok(());
                 }
                 ed.checkpoint();
                 ed.design.background = bg;
@@ -245,7 +368,11 @@ impl Session {
             }
             Edit::Radius(v) => {
                 ed.checkpoint();
-                ed.design.radius = ed.design.radius.saturating_add_signed(v).min(160);
+                ed.design.radius = Some(ed.design.radius().saturating_add_signed(v).min(320));
+            }
+            Edit::OuterRadius(v) => {
+                ed.checkpoint();
+                ed.design.outer_radius = ed.design.outer_radius.saturating_add_signed(v).min(320);
             }
             Edit::Shadow => {
                 ed.checkpoint();
@@ -253,6 +380,7 @@ impl Session {
             }
             e => {
                 if let Edit::Color(i) = e {
+                    self.hex = format!("{i:06X}");
                     ed.color = i
                 }
                 if let Edit::Width(v) = e {
@@ -266,16 +394,20 @@ impl Session {
                 ed.checkpoint();
                 let m = &mut ed.design.marks[i];
                 match e {
-                    Edit::Color(i) => m.color = COLORS[i],
+                    Edit::Color(i) => m.color = i,
                     Edit::Width(_) => m.width = ed.width,
                     Edit::Text(v) if m.tool == Tool::Text => {
                         m.text = v.chars().take(1024).collect()
                     }
                     Edit::Delete => {
+                        self.typing = false;
                         ed.design.marks.remove(i);
                         ed.selected = None;
                     }
-                    Edit::Rotate(v) => m.angle = (m.angle + v) % 360.,
+                    Edit::Rotate(v) => {
+                        self.typing = false;
+                        m.angle = (m.angle + v) % 360.;
+                    }
                     Edit::Bend(v) => m.bend = (m.bend + v).clamp(-2., 2.),
                     Edit::Scale(f) => {
                         let c = m.bounds().center();
@@ -388,7 +520,7 @@ impl Studio {
         &mut self,
         base: Arc<RgbaImage>,
         path: Option<PathBuf>,
-        overlay: Option<(Id, Region, Handle)>,
+        overlay: Option<(Id, Region, Overlay)>,
     ) -> Task<Action> {
         let (id, region, backdrop, open) = if let Some((id, region, handle)) = overlay {
             (id, Some(region), Some(handle), Task::none())
@@ -405,23 +537,19 @@ impl Studio {
             (id, None, None, open)
         };
         let (w, h) = base.dimensions();
-        let scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
-        let preview = if scale < 1. {
-            image::imageops::resize(
-                base.as_ref(),
-                (w as f32 * scale).round().max(1.) as u32,
-                (h as f32 * scale).round().max(1.) as u32,
-                image::imageops::FilterType::Triangle,
-            )
-        } else {
-            base.as_ref().clone()
-        };
-        let editor = Editor::new((w.max(h.min(w.saturating_mul(2))) as f32 / 300.).clamp(3., 12.));
+        let (preview, scale) = Session::preview(&base);
+        let mut editor =
+            Editor::new((w.max(h.min(w.saturating_mul(2))) as f32 / 300.).clamp(3., 12.));
+        editor.design.selection = region.map(|r| r.rect);
         self.session = Some(Session {
             id,
             base,
             render: handle(&preview),
-            preview: Arc::new(preview),
+            preview,
+            resizing: None,
+            typing: false,
+            hex: String::new(),
+            wallpaper_requested: false,
             painting: false,
             dirty: false,
             scale,
@@ -577,8 +705,10 @@ impl Studio {
                         ))))));
                 }
                 // Keep the active screen frozen in place and dismiss only its peers.
-                let backdrop = overlay.handle.clone();
-                self.screens.remove(&id);
+                let backdrop = self
+                    .screens
+                    .remove(&id)
+                    .expect("the chosen overlay is still open");
                 return Ok(self.close_screens().chain(self.show_editor(
                     Arc::new(img),
                     None,
@@ -595,9 +725,29 @@ impl Studio {
                     && !s.busy
                 {
                     self.notice = None;
-                    let focus = matches!(edit, Edit::Down(..)) && s.editor.tool == Tool::Text;
-                    let repaint = !matches!(edit, Edit::Tool(_) | Edit::Toggle(_) | Edit::Zoom(_));
+                    let down = matches!(edit, Edit::Down(..));
+                    let repaint = !matches!(
+                        edit,
+                        Edit::Toggle(_) | Edit::Zoom(_) | Edit::Resize(_, false) | Edit::Text(_)
+                    );
                     s.edit(edit)?;
+                    let focus = down && s.typing;
+                    if s.panel == Some(Panel::Style) && !s.wallpaper_requested {
+                        s.wallpaper_requested = true;
+                        let id = s.id;
+                        let display = s.region.map(|r| r.monitor);
+                        return Ok(Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    wallpaper::load(display).map(Arc::new)
+                                })
+                                .await
+                                .ok()
+                                .flatten()
+                            },
+                            move |wall| A::Wallpaper(id, wall),
+                        ));
+                    }
                     return Ok(Task::batch([
                         if focus {
                             iced::widget::operation::focus("capture-text")
@@ -608,12 +758,21 @@ impl Studio {
                     ]));
                 }
             }
-            A::Preview(id, frame) => {
+            A::Wallpaper(id, wall) => {
+                if let Some(s) = &mut self.session
+                    && s.id == id
+                {
+                    s.editor.wallpaper = wall;
+                }
+            }
+            A::Preview(id, crop, frame) => {
                 if let Some(s) = &mut self.session
                     && s.id == id
                 {
                     s.painting = false;
-                    s.render = frame?;
+                    if crop == s.editor.design.selection {
+                        s.render = frame?;
+                    }
                     if s.dirty {
                         return Ok(s.repaint());
                     }
@@ -713,7 +872,10 @@ impl Studio {
                 let Some(region) = s.region else {
                     return Ok(none);
                 };
-                if !s.editor.design.marks.is_empty() || s.editor.design.background != 0 || s.busy {
+                if !s.editor.design.marks.is_empty()
+                    || s.editor.design.background != Background::None
+                    || s.busy
+                {
                     return Ok(none);
                 }
                 let (p, size) = region.panel().ok_or(

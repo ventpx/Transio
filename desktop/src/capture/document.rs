@@ -12,6 +12,8 @@ pub enum Tool {
     Box,
     Oval,
     Arrow,
+    Line,
+    Dashed,
     Pen,
     Highlight,
     Mosaic,
@@ -20,6 +22,9 @@ pub enum Tool {
     Text,
 }
 impl Tool {
+    pub fn is_line(self) -> bool {
+        matches!(self, Self::Arrow | Self::Line | Self::Dashed)
+    }
     pub fn is_mosaic(self) -> bool {
         matches!(self, Self::Mosaic | Self::MosaicBox)
     }
@@ -83,7 +88,7 @@ impl Mark {
             max.x = max.x.max(p.x);
             max.y = max.y.max(p.y);
         }
-        if matches!(self.tool, Tool::Number | Tool::Arrow) {
+        if self.tool == Tool::Number || self.tool.is_line() {
             let c = self.control();
             min.y = min.y.min(c.y);
             max.y = max.y.max(c.y);
@@ -104,14 +109,35 @@ impl Mark {
         let b = self.bounds();
         let mut q = sk::Point::from_xy(p.x, p.y);
         sk::Transform::from_rotate_at(-self.angle, b.center_x(), b.center_y()).map_point(&mut q);
+        let probe = Point::new(q.x, q.y);
+        let distance = |a: Point, b: Point| {
+            let v = b - a;
+            let d = probe - a;
+            let t = (d.x * v.x + d.y * v.y) / (v.x * v.x + v.y * v.y).max(f32::EPSILON);
+            probe.distance(a + v * t.clamp(0., 1.))
+        };
         if self.tool == Tool::Mosaic {
-            let p = Point::new(q.x, q.y);
-            return self.points.windows(2).any(|pair| {
-                let a = pair[0];
-                let v = pair[1] - a;
-                let d = p - a;
-                let fraction = (d.x * v.x + d.y * v.y) / (v.x * v.x + v.y * v.y).max(f32::EPSILON);
-                p.distance(a + v * fraction.clamp(0., 1.)) <= brush_radius(self.width) + tol
+            return self
+                .points
+                .windows(2)
+                .any(|s| distance(s[0], s[1]) <= brush_radius(self.width) + tol);
+        }
+        if self.tool.is_line() {
+            let (a, b) = (self.points[0], self.points[1]);
+            if self.tool == Tool::Arrow && probe.distance(b) <= tol + self.width * 3. {
+                return true;
+            }
+            if self.bend == 0. {
+                return distance(a, b) <= tol + self.width;
+            }
+            let c = self.control();
+            let mut previous = a;
+            return (1..=48).any(|i| {
+                let t = i as f32 / 48.;
+                let point = a + (c - a) * (2. * t * (1. - t)) + (b - a) * (t * t);
+                let hit = distance(previous, point) <= tol + self.width;
+                previous = point;
+                hit
             });
         }
         let margin = tol + self.width * if self.tool == Tool::Number { 4. } else { 1. };
@@ -134,6 +160,11 @@ impl Mark {
         );
         let stroke = sk::Stroke {
             width: self.width * if self.tool == Tool::Highlight { 5. } else { 1. },
+            dash: if self.tool == Tool::Dashed {
+                sk::StrokeDash::new(vec![self.width * 3.5, self.width * 2.5], 0.)
+            } else {
+                None
+            },
             line_cap: sk::LineCap::Round,
             line_join: sk::LineJoin::Round,
             ..Default::default()
@@ -166,7 +197,7 @@ impl Mark {
                     path.line_to(p.x, p.y)
                 }
             }
-            Tool::Arrow | Tool::Number => {
+            Tool::Arrow | Tool::Line | Tool::Dashed | Tool::Number => {
                 let c = self.control();
                 path.move_to(a.x, a.y);
                 path.quad_to(c.x, c.y, end.x, end.y);
@@ -320,16 +351,83 @@ fn label(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<sk::Pixmap> {
     })
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Background {
+    #[default]
+    None,
+    Twilight,
+    Sunset,
+    Wallpaper,
+    Blur,
+}
+
+// Only the corner squares need clipping. Use pixel-centre coverage and
+// clear RGB as well as alpha outside the path for lossless PNG/TIFF output.
+fn round_corners(image: &mut RgbaImage, radius: f32) {
+    let (w, h) = image.dimensions();
+    let r = radius.min(w.min(h) as f32 / 2.);
+    for y in 0..r.ceil() as u32 {
+        for x in 0..r.ceil() as u32 {
+            let coverage = (r + 0.5 - (r - x as f32 - 0.5).hypot(r - y as f32 - 0.5)).clamp(0., 1.);
+            if coverage >= 1. {
+                continue;
+            }
+            for (u, v) in [
+                (x, y),
+                (w - 1 - x, y),
+                (x, h - 1 - y),
+                (w - 1 - x, h - 1 - y),
+            ] {
+                let p = &mut image[(u, v)];
+                p[3] = (p[3] as f32 * coverage).round() as u8;
+                if p[3] == 0 {
+                    *p = Rgba([0; 4]);
+                }
+            }
+        }
+    }
+}
+
+fn fill(source: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    image::DynamicImage::ImageRgba8(source.clone())
+        .resize_to_fill(w, h, imageops::FilterType::Triangle)
+        .into_rgba8()
+}
+
+fn blurred(source: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    // Downsample before filtering so the blur looks consistent at preview
+    // and export scale. Use the edited pixels, including any redactions.
+    let ratio = (256. / source.width().max(source.height()) as f32).min(1.);
+    let small = imageops::resize(
+        source,
+        (source.width() as f32 * ratio).round().max(1.) as u32,
+        (source.height() as f32 * ratio).round().max(1.) as u32,
+        imageops::FilterType::Triangle,
+    );
+    let sigma = (small.width().min(small.height()) as f32 * 0.11).clamp(1., 20.);
+    fill(&imageops::fast_blur(&small, sigma), w, h)
+}
+
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Design {
+    pub selection: Option<Rectangle>,
     pub marks: Vec<Mark>,
     pub padding: u32,
-    pub background: usize,
-    pub radius: u32,
+    pub background: Background,
+    pub radius: Option<u32>,
+    pub outer_radius: u32,
     pub shadow: bool,
 }
 
 impl Design {
+    pub fn radius(&self) -> u32 {
+        self.radius
+            .unwrap_or(if self.background == Background::None {
+                0
+            } else {
+                16
+            })
+    }
     pub fn render(&self, base: &RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
         let (w, h) = base.dimensions();
         let mut image = base.clone();
@@ -347,30 +445,35 @@ impl Design {
                 *dst = Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
             }
         }
-        if self.background == 0 {
+        if self.background == Background::None {
+            round_corners(&mut image, self.radius() as f32 * scale);
             return image;
         }
         let pad = (self.padding as f32 * scale).round() as u32;
         let (ow, oh) = (w + 2 * pad, h + 2 * pad);
-        let mut out = if self.background == 3
-            && let Some(wall) = wall
-        {
-            image::DynamicImage::ImageRgba8(wall.clone())
-                .resize_to_fill(ow, oh, imageops::FilterType::Triangle)
-                .into_rgba8()
-        } else {
-            let (a, b) = if self.background == 2 {
-                ([255., 194., 140.], [205., 80., 143.])
-            } else {
-                ([96., 183., 254.], [105., 67., 192.])
-            };
-            RgbaImage::from_fn(ow, oh, |x, y| {
-                let t = (x as f32 / ow as f32 + y as f32 / oh as f32) * 0.5;
-                let c = |i: usize| (a[i] * (1. - t) + b[i] * t) as u8;
-                Rgba([c(0), c(1), c(2), 255])
-            })
+        let mut out = match self.background {
+            Background::Blur => blurred(&image, ow, oh),
+            Background::Wallpaper => {
+                let Some(wall) = wall else {
+                    return image;
+                };
+                fill(wall, ow, oh)
+            }
+            Background::None => unreachable!(),
+            Background::Twilight | Background::Sunset => {
+                let (a, b) = if self.background == Background::Sunset {
+                    ([255., 194., 140.], [205., 80., 143.])
+                } else {
+                    ([96., 183., 254.], [105., 67., 192.])
+                };
+                RgbaImage::from_fn(ow, oh, |x, y| {
+                    let t = (x as f32 / ow as f32 + y as f32 / oh as f32) * 0.5;
+                    let c = |i: usize| (a[i] * (1. - t) + b[i] * t) as u8;
+                    Rgba([c(0), c(1), c(2), 255])
+                })
+            }
         };
-        let radius = (self.radius as f32 * scale).min(w.min(h) as f32 / 2.);
+        let radius = (self.radius() as f32 * scale).min(w.min(h) as f32 / 2.);
         let distance = |x: f32, y: f32| {
             let dx = (x - w as f32 / 2.).abs() - w as f32 / 2. + radius;
             let dy = (y - h as f32 / 2.).abs() - h as f32 / 2. + radius;
@@ -388,6 +491,7 @@ impl Design {
                 px.blend(&fg);
             }
         }
+        round_corners(&mut out, self.outer_radius as f32 * scale);
         out
     }
 }
@@ -397,7 +501,7 @@ pub struct Editor {
     pub design: Design,
     pub tool: Tool,
     pub selected: Option<usize>,
-    pub color: usize,
+    pub color: u32,
     pub width: f32,
     pub wallpaper: Option<Arc<RgbaImage>>,
     undo: Vec<Design>,
@@ -409,9 +513,10 @@ impl Editor {
     pub fn new(width: f32) -> Self {
         Self {
             width,
+            color: COLORS[0],
             design: Design {
                 padding: 48,
-                radius: 16,
+                outer_radius: 20,
                 shadow: true,
                 ..Default::default()
             },
@@ -443,13 +548,21 @@ impl Editor {
         }
     }
     pub fn start(&mut self, p: Point, tol: f32) {
-        let select = self.tool == Tool::Select;
+        let hit = if matches!(self.tool, Tool::Text | Tool::Select) {
+            self.design
+                .marks
+                .iter()
+                .rposition(|m| (self.tool == Tool::Select || m.tool == Tool::Text) && m.hit(p, tol))
+        } else {
+            None
+        };
+        let select = self.tool == Tool::Select || hit.is_some();
         if select {
-            self.selected = self.design.marks.iter().rposition(|m| m.hit(p, tol));
+            self.selected = hit;
             if let Some(m) = self.selected() {
                 let (width, color) = (m.width, m.color);
                 self.width = width;
-                self.color = COLORS.iter().position(|c| *c == color).unwrap_or(0);
+                self.color = color;
             } else {
                 return;
             }
@@ -478,7 +591,7 @@ impl Editor {
             self.design.marks.push(Mark {
                 tool: self.tool,
                 points: vec![p, p],
-                color: COLORS[self.color],
+                color: self.color,
                 width: self.width,
                 angle: 0.,
                 bend: 0.,
@@ -486,6 +599,10 @@ impl Editor {
             });
         }
         self.drag = Some((p, select));
+        self.moved = false;
+    }
+    pub fn grab_text(&mut self, p: Point) {
+        self.drag = Some((p, true));
         self.moved = false;
     }
     pub fn motion(&mut self, p: Point) {
@@ -544,7 +661,11 @@ mod tests {
     fn all_tools_render_without_touching_input() {
         let input = RgbaImage::from_fn(180, 125, |x, y| Rgba([x as u8, y as u8, 75, 255]));
         let original = input.clone();
-        for tool in TOOLS.into_iter().skip(1).chain([Tool::MosaicBox]) {
+        for tool in TOOLS
+            .into_iter()
+            .skip(1)
+            .chain([Tool::MosaicBox, Tool::Line, Tool::Dashed])
+        {
             let mut e = draw(tool);
             let out = e.design.render(&input, 1., None);
             assert_ne!(out.as_raw(), original.as_raw(), "{tool:?}");
@@ -611,12 +732,85 @@ mod tests {
         assert_eq!(e.design, moved);
     }
     #[test]
+    fn plain_and_styled_corners_round_the_exported_alpha() {
+        let source = RgbaImage::from_pixel(120, 80, Rgba([210, 80, 80, 255]));
+        let mut d = Design::default();
+        assert_eq!(d.render(&source, 1., None), source);
+        d.radius = Some(16);
+        let plain = d.render(&source, 1., None);
+        assert_eq!(plain.dimensions(), source.dimensions());
+        assert_eq!(plain[(0, 0)].0, [0; 4]);
+        assert_eq!(plain[(80, 0)], source[(80, 0)]);
+        assert!(plain.pixels().any(|p| p[3] > 0 && p[3] < 255));
+        d.background = Background::Twilight;
+        d.padding = 12;
+        d.outer_radius = 24;
+        let framed = d.render(&source, 1., None);
+        assert_eq!(framed.dimensions(), (144, 104));
+        for (x, y) in [(0, 0), (143, 0), (0, 103), (143, 103)] {
+            assert_eq!(framed[(x, y)].0, [0; 4]);
+        }
+        assert_ne!(framed[(12, 12)], source[(0, 0)]);
+        assert_eq!(framed[(70, 40)], source[(58, 28)]);
+        for result in [plain, framed] {
+            for fmt in [image::ImageFormat::Png, image::ImageFormat::Tiff] {
+                let bytes = super::super::native::encode(&result, fmt).unwrap();
+                assert_eq!(
+                    image::load_from_memory(&bytes).unwrap().into_rgba8(),
+                    result
+                );
+            }
+        }
+    }
+    #[test]
+    fn blur_uses_the_current_image_and_preserves_foreground_detail() {
+        let source = RgbaImage::from_fn(160, 100, |x, _| {
+            Rgba([if x < 80 { 255 } else { 0 }, 0, 30, 255])
+        });
+        let design = Design {
+            background: Background::Blur,
+            padding: 20,
+            outer_radius: 15,
+            ..Default::default()
+        };
+        let out = design.render(&source, 1., None);
+        assert!(out[(100, 5)][0] > 50 && out[(100, 5)][0] < 200);
+        assert_eq!(out[(99, 70)][0], 255);
+        assert_eq!(out[(100, 70)][0], 0);
+        assert_eq!(out[(0, 0)][3], 0);
+        let other = RgbaImage::from_pixel(160, 100, Rgba([0, 200, 0, 255]));
+        assert_ne!(out[(100, 5)], design.render(&other, 1., None)[(100, 5)]);
+    }
+    #[test]
+    fn line_styles_have_distinct_heads_and_gaps() {
+        let blank = RgbaImage::from_pixel(200, 100, Rgba([255; 4]));
+        let mut editor = Editor::new(4.);
+        editor.tool = Tool::Arrow;
+        editor.start(Point::new(10., 50.), 0.);
+        editor.motion(Point::new(190., 50.));
+        editor.finish();
+        let arrow = editor.design.render(&blank, 1., None);
+        editor.design.marks[0].tool = Tool::Line;
+        let line = editor.design.render(&blank, 1., None);
+        editor.design.marks[0].tool = Tool::Dashed;
+        let dashed = editor.design.render(&blank, 1., None);
+        assert_ne!(arrow[(177, 43)], line[(177, 43)]);
+        editor.design.marks[0].bend = 0.4;
+        assert!(editor.design.marks[0].hit(Point::new(100., 86.), 2.));
+        assert!(!editor.design.marks[0].hit(Point::new(100., 50.), 2.));
+        assert!((10..190).all(|x| line[(x, 50)] != blank[(x, 50)]));
+        let gaps = (10..190)
+            .filter(|&x| dashed[(x, 50)] == blank[(x, 50)])
+            .count();
+        assert!((30..130).contains(&gaps));
+    }
+    #[test]
     fn style_is_composited_at_export_size() {
         let input = RgbaImage::from_pixel(40, 30, Rgba([255; 4]));
         let wall = RgbaImage::from_pixel(40, 30, Rgba([55, 70, 85, 255]));
         let mut design = Design {
-            background: 3,
-            radius: 7,
+            background: Background::Wallpaper,
+            radius: Some(7),
             padding: 10,
             ..Default::default()
         };
@@ -626,7 +820,7 @@ mod tests {
         assert_eq!(out.get_pixel(30, 25), input.get_pixel(0, 0));
         design.shadow = true;
         assert!(design.render(&input, 1., Some(&wall)).get_pixel(30, 43)[0] < 55);
-        design.background = 1;
+        design.background = Background::Twilight;
         let gradient = design.render(&input, 1., None);
         assert_ne!(gradient.get_pixel(0, 0), gradient.get_pixel(59, 49));
     }
