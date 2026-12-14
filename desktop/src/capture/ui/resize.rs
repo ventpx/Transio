@@ -136,7 +136,7 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
         &self,
         g: &Gesture,
         renderer: &iced::Renderer,
-        theme: &Theme,
+        _: &Theme,
         b: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -145,23 +145,18 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
         if self.resizing.is_some() {
             dim(&mut frame, r, b.size());
         }
+        selection_outline(&mut frame, r);
         let hover = cursor.position_in(b).and_then(|p| self.hit(p));
+        let active = g.anchor.map(|(_, edge)| edge).or(hover);
         for edge in EDGES {
             let pos = edge.position(r);
-            let active = hover.is_some_and(|h| h.0 == edge.0 && h.1 == edge.1);
-            frame.fill(
-                &canvas::Path::circle(pos, 5.),
-                Color::BLACK.scale_alpha(0.35),
-            );
-            frame.fill(&canvas::Path::circle(pos, 4.3), Color::WHITE);
-            frame.fill(
-                &canvas::Path::circle(pos, 3.1),
-                if active || g.anchor.is_some() {
-                    theme::link(theme)
-                } else {
-                    Color::from_rgb8(88, 98, 116)
-                },
-            );
+            let radius = if active.is_some_and(|h| h.0 == edge.0 && h.1 == edge.1) {
+                4.5
+            } else {
+                3.5
+            };
+            frame.fill(&canvas::Path::circle(pos, radius + 1.), Color::WHITE);
+            frame.fill(&canvas::Path::circle(pos, radius), SELECTION_BLUE);
         }
         if hover.is_some() || self.resizing.is_some() {
             let region = self.screen.crop(self.resizing.unwrap_or(self.rect));

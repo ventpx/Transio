@@ -907,6 +907,22 @@ impl Area<'_> {
             .unwrap_or(Rectangle::with_size(size))
     }
 }
+const SELECTION_BLUE: Color = Color::from_rgb8(0, 122, 255);
+
+fn selection_outline(frame: &mut canvas::Frame, rect: Rectangle) {
+    // Centre the stroke on the first row of pixels, including at screen edges.
+    if rect.width > 1. && rect.height > 1. {
+        let outline = rect.shrink(0.5);
+        frame.stroke_rectangle(
+            outline.position(),
+            outline.size(),
+            canvas::Stroke::default()
+                .with_color(SELECTION_BLUE)
+                .with_width(1.),
+        );
+    }
+}
+
 fn dim(frame: &mut canvas::Frame, r: Rectangle, b: Size) {
     let (x, y, right, bottom) = (r.x, r.y, r.x + r.width, r.y + r.height);
     for (x, y, w, h) in [
@@ -983,13 +999,17 @@ impl canvas::Program<Action, Theme> for Area<'_> {
         dim(&mut frame, r, b.size());
         if let Some(p) = pos {
             let region = self.overlay.screen.crop(r);
-            frame.stroke_rectangle(
-                r.position(),
-                r.size(),
-                canvas::Stroke::default()
-                    .with_color(Color::WHITE)
-                    .with_width(2.),
-            );
+            if self.picking {
+                frame.stroke_rectangle(
+                    r.position(),
+                    r.size(),
+                    canvas::Stroke::default()
+                        .with_color(Color::WHITE)
+                        .with_width(2.),
+                );
+            } else {
+                selection_outline(&mut frame, r);
+            }
             let hint = if self.picking {
                 let img = &self.overlay.screen.pixels;
                 let [r, g, b, _] = img
