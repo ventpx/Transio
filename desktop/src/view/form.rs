@@ -978,7 +978,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
 pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
     let mut tabs = row![].spacing(0);
-    for (i, section) in App::TABS.into_iter().enumerate() {
+    for section in App::TABS {
         let title = if section == Section::Disabled {
             l("Excluded", "禁止名单")
         } else {
@@ -986,7 +986,7 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
         };
         let active = section == app.section
             || (app.section == Section::Anki && section == Section::Advanced);
-        let symbol = toolbar_icon(i, app.is_dark());
+        let symbol = toolbar_icon(section, app.is_dark());
         let label = column![
             container(symbol).center_x(Fill).center_y(24),
             text(title).size(12)
@@ -1056,25 +1056,23 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
     .into()
 }
 
-fn toolbar_icon(index: usize, _dark: bool) -> Ui<'static> {
+fn toolbar_icon(section: Section, _dark: bool) -> Ui<'static> {
+    let (_name, fallback) = match section {
+        Section::Studio => ("camera.viewfinder", "▤"),
+        Section::General => ("gear", "⚙"),
+        Section::Services => ("briefcase", "▣"),
+        Section::Records => ("star", "☆"),
+        Section::Disabled => ("nosign", "⊘"),
+        Section::Shortcut => ("command.square", "⌘"),
+        Section::Advanced | Section::Anki => ("gearshape.2", "⚙"),
+        Section::Privacy => ("hand.raised.square", "◇"),
+        Section::About => ("info.bubble", "ⓘ"),
+    };
     #[cfg(target_os = "macos")]
     {
-        let name = [
-            "gear",
-            "briefcase",
-            "star",
-            "nosign",
-            "command.square",
-            "gearshape.2",
-            "hand.raised.square",
-            "info.bubble",
-            "camera.viewfinder",
-        ][index];
-        if let Some(icon) = symbol_image(name, _dark) {
+        if let Some(icon) = symbol_image(_name, _dark) {
             return image(icon).height(21).width(26).into();
         }
     }
-    text(["⚙", "▣", "☆", "⊘", "⌘", "⚙", "◇", "ⓘ", "▤"][index])
-        .size(21)
-        .into()
+    text(fallback).size(21).into()
 }

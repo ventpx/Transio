@@ -29,6 +29,11 @@ impl Studio {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = cfg;
+        #[cfg(not(target_os = "macos"))]
+        if !self.pin_radii.is_empty() || self.session.as_ref().is_some_and(|s| s.region.is_none()) {
+            subscriptions
+                .push(window::resize_events().map(|(id, size)| Action::ResizeSurface(id, size)));
+        }
         if self.scroll.is_some() {
             subscriptions.push(iced::time::every(Duration::from_millis(160)).map(|_| Action::Tick));
         }
@@ -80,7 +85,7 @@ impl Studio {
         {
             return Task::done(Action::Close(id));
         }
-        if self.scroll.as_ref().is_some_and(|s| s.id == id) && key == Key::Named(Named::Enter) {
+        if self.scroll.as_ref().is_some_and(|s| s.owns(id)) && key == Key::Named(Named::Enter) {
             return Task::done(Action::Finish);
         }
         let Some(session) = self

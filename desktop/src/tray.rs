@@ -90,6 +90,30 @@ impl Item {
 fn items(zh: bool) -> [(Item, &'static str); 17] {
     [
         (
+            Item::Studio,
+            if zh {
+                "截图与标注"
+            } else {
+                "Capture & Annotate"
+            },
+        ),
+        (
+            Item::Color,
+            if zh {
+                "屏幕取色"
+            } else {
+                "Pick Screen Color"
+            },
+        ),
+        (
+            Item::Recent,
+            if zh {
+                "截图历史"
+            } else {
+                "Capture History"
+            },
+        ),
+        (
             Item::Show,
             if zh {
                 "输入翻译"
@@ -139,30 +163,6 @@ fn items(zh: bool) -> [(Item, &'static str); 17] {
                 "静默截图识别"
             } else {
                 "Silent screenshot OCR"
-            },
-        ),
-        (
-            Item::Studio,
-            if zh {
-                "截图与标注"
-            } else {
-                "Capture & Annotate"
-            },
-        ),
-        (
-            Item::Color,
-            if zh {
-                "屏幕取色"
-            } else {
-                "Pick Screen Color"
-            },
-        ),
-        (
-            Item::Recent,
-            if zh {
-                "截图历史"
-            } else {
-                "Capture History"
             },
         ),
         (Item::Preview, if zh { "OCR 预览" } else { "OCR Preview" }),

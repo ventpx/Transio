@@ -62,37 +62,8 @@ impl Region {
             .ok_or("Display disconnected")?;
         self.cut(&capture(&monitor)?)
     }
-    pub fn panel(&self) -> Option<(Point, Size)> {
-        let b = self.bounds;
-        let r = self.rect;
-        for (x, y, w, h) in [
-            (
-                r.x + r.width + 10.,
-                0.,
-                b.width - r.x - r.width - 20.,
-                b.height - 80.,
-            ),
-            (10., 0., r.x - 20., b.height - 80.),
-            (
-                0.,
-                r.y + r.height + 10.,
-                b.width,
-                b.height - r.y - r.height - 50.,
-            ),
-            (0., 30., b.width, r.y - 50.),
-        ] {
-            if w >= 208. && h >= 132. {
-                let size = Size::new(w.min(244.), h.min(480.));
-                return Some((
-                    Point::new(
-                        b.x + x + (w - size.width) / 2.,
-                        b.y + y + (h - size.height) / 2. + if y == 0. { 40. } else { 0. },
-                    ),
-                    size,
-                ));
-            }
-        }
-        None
+    pub fn desktop_rect(self) -> Rectangle {
+        self.rect + iced::Vector::new(self.bounds.x, self.bounds.y)
     }
 }
 
@@ -298,7 +269,7 @@ pub fn sample_color() -> Task<Action> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn show_pin(id: Id, rendered: Arc<Rendered>) -> Task<()> {
+pub(super) fn show_pin(id: Id, rendered: Arc<Rendered>, anchor: Option<Rectangle>) -> Task<()> {
     use iced::window::raw_window_handle::RawWindowHandle;
     use objc2_app_kit::{NSBitmapImageRep, NSColor, NSView};
     use objc2_foundation::{NSData, NSSize};
@@ -343,6 +314,9 @@ pub(super) fn show_pin(id: Id, rendered: Arc<Rendered>) -> Task<()> {
                 }
             }
             root.addSublayer(&content);
+        }
+        if let Some(area) = anchor {
+            floating_ui::position(&win, area);
         }
         win.orderFrontRegardless();
     })
@@ -496,7 +470,8 @@ mod tests {
         let chosen = screen.crop(document::rect(Point::new(100., 150.), Point::new(3.5, 7.5)));
         assert_eq!((chosen.x, chosen.y, chosen.w, chosen.h), (7, 15, 193, 285));
         assert_eq!(chosen.cut(&screen.pixels).unwrap().dimensions(), (193, 285));
-        let (p, size) = chosen.panel().unwrap();
+        let panel = floating_ui::Layout::new(chosen).unwrap().preview;
+        let (p, size) = (panel.position(), panel.size());
         assert!(p.x < 0. && p.x + size.width <= 0. && p.x >= -400.);
     }
     #[test]

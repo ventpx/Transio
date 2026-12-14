@@ -596,7 +596,7 @@ impl App {
             listener,
             listener_status: String::new(),
             records,
-            section: Section::General,
+            section: Self::TABS[0],
             history_tab: false,
             preferences,
             shortcuts,

@@ -3,6 +3,7 @@
 mod document;
 mod export;
 use export::Export;
+mod floating_ui;
 mod history;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -132,10 +133,14 @@ pub enum Action {
     Close(Id),
     Drag(Id),
     Change(Edit),
+    Pan(Id, iced::Vector),
+    #[cfg(not(target_os = "macos"))]
+    ResizeSurface(Id, Size),
     Preview(Id, Option<Rectangle>, Result<Handle, String>),
     Wallpaper(Id, Option<Arc<RgbaImage>>),
     Output(Output),
     Rendered(Id, Output, Result<Option<Arc<Rendered>>, String>),
+    PinAt(Id, Arc<Rendered>, Option<Rectangle>),
     Scroll,
     Tick,
     Frame(Id, Result<(scroll::Outcome, Option<Handle>, u32), String>),
@@ -177,6 +182,7 @@ struct Session {
     dirty: bool,
     scale: f32,
     zoom: f32,
+    offset: iced::Vector,
     render: Handle,
     editor: Editor,
     path: Option<PathBuf>,
@@ -462,6 +468,9 @@ impl Session {
 }
 struct Scrolling {
     id: Id,
+    edges: Vec<Id>,
+    preview: Id,
+    layout: floating_ui::Layout,
     region: Region,
     stitcher: Arc<Mutex<scroll::Stitcher>>,
     thumbnail: Handle,
@@ -470,6 +479,17 @@ struct Scrolling {
     busy: bool,
     finish: bool,
 }
+impl Scrolling {
+    fn windows(&self) -> impl Iterator<Item = Id> + '_ {
+        [self.id, self.preview]
+            .into_iter()
+            .chain(self.edges.iter().copied())
+    }
+    fn owns(&self, id: Id) -> bool {
+        self.windows().any(|w| w == id)
+    }
+}
+
 #[derive(Default)]
 pub struct Studio {
     pub recording: bool,
@@ -480,6 +500,8 @@ pub struct Studio {
     session: Option<Session>,
     scroll: Option<Scrolling>,
     pins: std::collections::HashMap<Id, Handle>,
+    #[cfg(not(target_os = "macos"))]
+    pin_radii: std::collections::HashMap<Id, f32>,
     history: Option<Id>,
     library: Library,
     notice: Option<String>,
@@ -499,7 +521,7 @@ impl Studio {
             || self.pins.contains_key(&id)
             || self.screens.contains_key(&id)
             || self.session.as_ref().is_some_and(|s| s.id == id)
-            || self.scroll.as_ref().is_some_and(|s| s.id == id)
+            || self.scroll.as_ref().is_some_and(|s| s.owns(id))
     }
     pub fn close(&mut self, id: Id) -> Task<Action> {
         if self.screens.contains_key(&id) {
@@ -511,10 +533,12 @@ impl Studio {
         if self.session.as_ref().is_some_and(|s| s.id == id) {
             self.session = None;
         }
-        if self.scroll.as_ref().is_some_and(|s| s.id == id) {
-            self.scroll = None;
+        if let Some(scroll) = self.scroll.take_if(|s| s.owns(id)) {
+            return Task::batch(scroll.windows().map(window::close));
         }
         self.pins.remove(&id);
+        #[cfg(not(target_os = "macos"))]
+        self.pin_radii.remove(&id);
         window::close(id)
     }
     fn close_screens(&mut self) -> Task<Action> {
@@ -559,6 +583,8 @@ impl Studio {
         } else {
             // Files and stitched images have no screen selection to reuse.
             let (id, open) = window::open(window::Settings {
+                transparent: cfg!(target_os = "macos"),
+                visible: !cfg!(target_os = "macos"),
                 size: Size::new(960., 680.),
                 min_size: Some(Size::new(720., 390.)),
                 position: window::Position::Centered,
@@ -587,6 +613,7 @@ impl Studio {
             dirty: false,
             scale,
             zoom: 1.,
+            offset: iced::Vector::ZERO,
             editor,
             path,
             region,
@@ -601,7 +628,12 @@ impl Studio {
         };
         self.session = Some(session);
         self.notice = None;
-        Task::batch([open.discard().chain(window::gain_focus(id)), initial])
+        let open = if region.is_none() {
+            open.discard().chain(floating_ui::shape(id, None, 14.))
+        } else {
+            open.discard()
+        };
+        Task::batch([open.chain(window::gain_focus(id)), initial])
     }
     pub fn update_preferences(&mut self, action: Action, cfg: &mut Config) -> (Task<Action>, bool) {
         let style = |studio: &Self| studio.session.as_ref().map(|s| s.editor.design.style);
@@ -780,6 +812,30 @@ impl Studio {
                 self.library.add(Kind::Color, value, None, cfg.limit)?;
             }
             A::Sampled(None) => {}
+            #[cfg(not(target_os = "macos"))]
+            A::ResizeSurface(id, size) => {
+                if let Some(radius) = self.pin_radii.get(&id) {
+                    return Ok(floating_ui::shape(
+                        id,
+                        None,
+                        radius * size.width.min(size.height),
+                    ));
+                }
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.id == id && s.region.is_none())
+                {
+                    return Ok(floating_ui::shape(id, None, 14.));
+                }
+            }
+            A::Pan(id, offset) => {
+                if let Some(s) = &mut self.session
+                    && s.id == id
+                {
+                    s.offset = offset;
+                }
+            }
             A::Change(edit) => {
                 if let Some(s) = &mut self.session
                     && !s.busy
@@ -922,24 +978,84 @@ impl Studio {
                     return Err(error);
                 }
                 if out == Output::Pin {
-                    let (w, h) = (img.width() as f32, img.height() as f32);
-                    let scale = (640. / w).min(560. / h).min(1.);
-                    let (pin, open) = window::open(window::Settings {
-                        resizable: true,
-                        transparent: cfg!(target_os = "macos"),
-                        visible: !cfg!(target_os = "macos"),
-                        position: window::Position::Centered,
-                        ..floating(
-                            Point::ORIGIN,
-                            Size::new((w * scale).max(80.), (h * scale).max(52.)),
-                        )
-                    });
-                    self.pins.insert(pin, handle(img));
-                    #[cfg(target_os = "macos")]
-                    let open = open.then(move |id| native::show_pin(id, rendered.clone()));
-                    return Ok(self.close(id).chain(open.discard()));
+                    // The selection already has desktop coordinates. For files and
+                    // stitched images, ask the current editor where the image sits.
+                    s.busy = true;
+                    if let Some(region) = s.region {
+                        let r = region.desktop_rect();
+                        return self.try_action(A::PinAt(id, rendered, Some(r)), cfg);
+                    }
+                    return Ok(window::position(id).then(move |pos| {
+                        let rendered = rendered.clone();
+                        window::size(id).map(move |size| {
+                            let pixels = Size::new(
+                                rendered.img.width() as f32,
+                                rendered.img.height() as f32,
+                            );
+                            let area = ui::viewport(size, None, pixels, 1.).0;
+                            A::PinAt(
+                                id,
+                                rendered.clone(),
+                                pos.map(|p| area + (p - Point::ORIGIN)),
+                            )
+                        })
+                    }));
                 }
                 return Ok(self.close(id));
+            }
+            A::PinAt(id, rendered, anchor) => {
+                if self.session.as_ref().is_none_or(|s| s.id != id) {
+                    return Ok(none);
+                }
+                let img = &rendered.img;
+                let (w, h) = (img.width() as f32, img.height() as f32);
+                let area = anchor.unwrap_or_else(|| Rectangle::with_size(Size::new(640., 560.)));
+                let scale = (area.width / w).min(area.height / h);
+                let size = Size::new((w * scale).round().max(1.), (h * scale).round().max(1.));
+                let origin = Point::new(
+                    (area.center_x() - size.width / 2.).round(),
+                    (area.center_y() - size.height / 2.).round(),
+                );
+                let (pin, open) = window::open(window::Settings {
+                    resizable: true,
+                    transparent: cfg!(target_os = "macos"),
+                    visible: !cfg!(target_os = "macos"),
+                    position: if anchor.is_some() {
+                        window::Position::Specific(origin)
+                    } else {
+                        window::Position::Centered
+                    },
+                    ..floating(origin, size)
+                });
+                self.pins.insert(pin, handle(img));
+                #[cfg(not(target_os = "macos"))]
+                let open = {
+                    let editor = &self.session.as_ref().expect("active pin source").editor;
+                    let style = editor.design.style.available(editor.wallpaper.is_some());
+                    let radius = if style.background == Background::None {
+                        style.radius()
+                    } else {
+                        style.outer_radius
+                    };
+                    if radius > 0 {
+                        self.pin_radii.insert(pin, radius as f32 / w.min(h));
+                    }
+                    let position = anchor.map(|_| Rectangle::new(origin, size));
+                    open.discard::<Action>().chain(floating_ui::shape(
+                        pin,
+                        position,
+                        radius as f32 * scale,
+                    ))
+                };
+                #[cfg(target_os = "macos")]
+                let open = open.then(move |id| {
+                    native::show_pin(
+                        id,
+                        rendered.clone(),
+                        anchor.map(|_| Rectangle::new(origin, size)),
+                    )
+                });
+                return Ok(self.close(id).chain(open.discard()));
             }
             A::Scroll => {
                 let Some(s) = &self.session else {
@@ -951,12 +1067,23 @@ impl Studio {
                 if !s.editor.design.marks.is_empty() || s.busy {
                     return Ok(none);
                 }
-                let (p, size) = region.panel().ok_or(
-                    "Leave room beside the selection for a preview. / 请在选区旁留出预览空间。",
-                )?;
-                let (id, open) = window::open(floating(p, size));
+                let layout = floating_ui::Layout::new(region)
+                    .ok_or("Leave room around the selection. / 请在选区旁留出预览空间。")?;
+                let (id, controls) = floating_ui::open(layout.controls, false);
+                let (preview, thumb) =
+                    floating_ui::open(layout.thumbnail(region.w, region.h), false);
+                let mut tasks = vec![thumb];
+                let mut edges = Vec::new();
+                for rect in layout.edges {
+                    let (edge, show) = floating_ui::open(rect, true);
+                    edges.push(edge);
+                    tasks.push(show);
+                }
                 self.scroll = Some(Scrolling {
                     id,
+                    preview,
+                    layout,
+                    edges,
                     region,
                     stitcher: Arc::new(Mutex::new(scroll::Stitcher::new(s.base.as_ref().clone()))),
                     thumbnail: handle(&s.preview),
@@ -966,7 +1093,11 @@ impl Studio {
                     finish: false,
                 });
                 let editor = s.id;
-                return Ok(self.close(editor).chain(open.discard()));
+                return Ok(self
+                    .close(editor)
+                    .chain(Task::batch(tasks))
+                    .chain(controls)
+                    .chain(window::gain_focus(id)));
             }
             A::Tick => {
                 let Some(s) = &mut self.scroll else {
@@ -1019,6 +1150,10 @@ impl Studio {
                 s.height = h;
                 if let Some(img) = thumb {
                     s.thumbnail = img;
+                    return Ok(floating_ui::fit(
+                        s.preview,
+                        s.layout.thumbnail(s.region.w, h),
+                    ));
                 }
             }
             A::Finish => {

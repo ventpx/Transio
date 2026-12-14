@@ -1,6 +1,7 @@
 mod color;
 #[cfg(test)]
 mod interaction_tests;
+mod loupe;
 mod pinned;
 mod resize;
 use super::*;
@@ -92,7 +93,12 @@ fn symbol<'a>(_name: &'static str, fallback: &'static str, _dark: bool) -> Ui<'a
 
 // Keep normal selections at their original screen coordinates. Only fit a
 // new viewport for files, zoom, or a selection too tall to leave a toolbar.
-fn viewport(size: Size, selection: Option<Rectangle>, pixels: Size, zoom: f32) -> (Rectangle, f32) {
+pub(super) fn viewport(
+    size: Size,
+    selection: Option<Rectangle>,
+    pixels: Size,
+    zoom: f32,
+) -> (Rectangle, f32) {
     let reserve = BAR_HEIGHT + GAP * 2.;
     let fit = Size::new(
         (size.width - GAP * 2.).max(1.),
@@ -510,7 +516,10 @@ impl Studio {
                     lang
                 })
                 .width(Fill)
-                .height(Fill)
+                .height(Fill),
+                canvas(loupe::Loupe::Screen(&o.screen, lang))
+                    .width(Fill)
+                    .height(Fill)
             ]
             .into();
         }
@@ -525,34 +534,62 @@ impl Studio {
             return self.recent(lang);
         }
         if let Some(s) = &self.scroll
-            && s.id == id
+            && s.owns(id)
         {
+            if s.edges.contains(&id) {
+                return container(space().width(Fill).height(Fill))
+                    .style(|_| container::background(SELECTION_BLUE))
+                    .into();
+            }
+            // Native clipping supplies the outer corners. An inset card
+            // or a drawn shadow here would reveal the RGB window backing.
+            let surface = |t: &Theme| container::Style {
+                background: Some(theme::paper(t).into()),
+                text_color: Some(theme::ink(t)),
+                ..Default::default()
+            };
+            if id == s.preview {
+                return container(
+                    image(s.thumbnail.clone())
+                        .width(Fill)
+                        .height(Fill)
+                        .content_fit(iced::ContentFit::Contain),
+                )
+                .width(Fill)
+                .height(Fill)
+                .style(surface)
+                .into();
+            }
             use scroll::Outcome::*;
             let hint = match s.status {
                 Lost => l("Scroll back slowly", "请缓慢回滚以恢复匹配"),
                 Limit => l("Capture limit reached", "已达采集上限"),
                 Revisited => l("Previous content kept", "已保留之前的内容"),
-                _ => l("Scroll in the selected area", "在选区内缓慢滚动"),
+                _ => l("Scroll inside the frame", "在选区内滚动"),
             };
+            let size = format!("{} × {} px", s.region.w, s.height);
+            let mut status = column![text(size).size(12)].width(Fill);
+            if s.layout.controls.width >= 300. {
+                status = status.push(
+                    text(self.notice.as_deref().unwrap_or(hint))
+                        .size(11)
+                        .style(theme::caption)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
             return container(
-                column![
-                    text(self.notice.as_deref().unwrap_or(hint)).size(13),
-                    image(s.thumbnail.clone()).width(Fill).height(Fill),
-                    text(format!("{} × {} px", s.region.w, s.height))
-                        .size(12)
-                        .style(theme::caption),
-                    bar()
-                        .push(control(l("Cancel", "取消"), Action::Close(id), false))
-                        .push(space().width(Fill))
-                        .push(primary(l("Edit", "去编辑"), Action::Finish))
+                row![
+                    status,
+                    control(l("Cancel", "取消"), Action::Close(id), false),
+                    primary(l("Finish", "结束长截图"), Action::Finish)
                 ]
-                .align_x(Alignment::Center)
-                .spacing(7),
+                .align_y(Alignment::Center)
+                .spacing(4),
             )
-            .style(theme::card)
-            .padding(10)
+            .padding([0, 9])
             .width(Fill)
-            .height(Fill)
+            .center_y(Fill)
+            .style(surface)
             .into();
         }
         if let Some(s) = &self.session
@@ -676,7 +713,11 @@ impl Studio {
                     horizontal: scrollable::Scrollbar::hidden(),
                 })
                 .width(area.width)
-                .height(area.height);
+                .height(area.height)
+                .on_scroll(move |viewport| {
+                    let off = viewport.absolute_offset();
+                    Action::Pan(s.id, iced::Vector::new(off.x, off.y))
+                });
             let background: Ui = if let Some(overlay) = &s.backdrop {
                 stack![
                     image(overlay.handle.clone())
@@ -709,6 +750,18 @@ impl Studio {
                 space().width(Fill).height(Fill).into()
             };
             let mut layers = stack![background, stage];
+            if s.resizing.is_none()
+                && !s.busy
+                && !s.typing
+                && s.panel != Some(Panel::Color)
+                && ed.tool == Tool::Select
+            {
+                layers = layers.push(
+                    canvas(loupe::Loupe::Image(s, lang, area, scale, pad))
+                        .width(Fill)
+                        .height(Fill),
+                );
+            }
             if let (Some(overlay), Some(rect)) = (&s.backdrop, selection)
                 && s.zoom == 1.
                 && !s.busy
@@ -830,10 +883,7 @@ impl Studio {
                 .on_press(Action::Reopen(i.id))
                 .into(),
                 Kind::Color => {
-                    let color = u32::from_str_radix(i.value.trim_start_matches('#'), 16)
-                        .ok()
-                        .map(|v| Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8))
-                        .unwrap_or(Color::TRANSPARENT);
+                    let color = loupe::swatch(&i.value).unwrap_or(Color::TRANSPARENT);
                     container(space().width(64).height(38))
                         .style(move |_| container::Style {
                             background: Some(color.into()),
@@ -1013,25 +1063,16 @@ impl canvas::Program<Action, Theme> for Area<'_> {
             } else {
                 selection_outline(&mut frame, r);
             }
-            let hint = if self.picking {
-                let img = &self.overlay.screen.pixels;
-                let [r, g, b, _] = img
-                    .get_pixel(
-                        region.x.min(img.width() - 1),
-                        region.y.min(img.height() - 1),
-                    )
-                    .0;
-                format!("#{r:02X}{g:02X}{b:02X}")
-            } else {
-                format!(
-                    "{} × {}   ·   {}",
-                    region.w,
-                    region.h,
-                    self.lang
-                        .l("Drag or click  ·  Esc", "拖拽框选或单击窗口  ·  Esc 取消")
-                )
-            };
-            let width = if self.picking { 90. } else { 294. };
+            if g.start.is_none() || self.picking {
+                return vec![frame.into_geometry()];
+            }
+            let hint = format!(
+                "{} × {}   ·   {}",
+                region.w,
+                region.h,
+                self.lang.l("Release to edit", "松开鼠标开始标注")
+            );
+            let width = 234.;
             let at = Point::new(
                 (p.x + 15.).min(b.width - width - 6.).max(0.),
                 if p.y > b.height - 60. {

@@ -204,6 +204,7 @@ impl App {
     }
 
     pub const TABS: [Section; 9] = [
+        Section::Studio,
         Section::General,
         Section::Services,
         Section::Records,
@@ -212,7 +213,6 @@ impl App {
         Section::Advanced,
         Section::Privacy,
         Section::About,
-        Section::Studio,
     ];
     fn find_kind(&self, kind: WindowKind) -> Option<&Pane> {
         std::iter::once(&self.current)

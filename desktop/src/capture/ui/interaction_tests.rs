@@ -58,7 +58,7 @@ impl Fixture {
     fn edit(&mut self, e: Edit) {
         self.studio.session.as_mut().unwrap().edit(e).unwrap();
     }
-    fn mouse(&mut self, event: mouse::Event, p: Point) {
+    fn messages(&mut self, event: iced::Event, p: Point) -> Vec<Action> {
         let mut view = self.studio.view(self.id, &self.cfg, true, true);
         self.tree.diff(view.as_widget());
         let bounds = Rectangle::with_size(Size::new(900., 680.));
@@ -70,7 +70,7 @@ impl Fixture {
         let mut messages = vec![];
         view.as_widget_mut().update(
             &mut self.tree,
-            &iced::Event::Mouse(event),
+            &event,
             Layout::new(&layout),
             mouse::Cursor::Available(p),
             &self.renderer,
@@ -78,8 +78,10 @@ impl Fixture {
             &mut Shell::new(&mut messages),
             &bounds,
         );
-        drop(view);
-        for msg in messages {
+        messages
+    }
+    fn mouse(&mut self, event: mouse::Event, p: Point) {
+        for msg in self.messages(iced::Event::Mouse(event), p) {
             let _ = self.studio.update(msg, &self.cfg);
         }
     }
@@ -262,4 +264,73 @@ fn wallpaper_restore_waits_for_asset_and_falls_back_to_transparent_corners() {
             assert_eq!(result[(x, y)].0, [0; 4]);
         }
     }
+}
+
+#[test]
+fn loupe_keys_sample_retina_selection_without_stealing_copy_or_text() {
+    use iced::keyboard::{
+        Event, Key, Location, Modifiers,
+        key::{Code, Physical},
+    };
+    let mut f = Fixture::new();
+    let p = Point::new(221., 110.);
+    let key = |modifiers: Modifiers| {
+        iced::Event::Keyboard(Event::KeyPressed {
+            key: Key::Character("c".into()),
+            modified_key: Key::Character("c".into()),
+            physical_key: Physical::Code(Code::KeyC),
+            location: Location::Standard,
+            modifiers,
+            text: Some("c".into()),
+            repeat: false,
+        })
+    };
+    let rgb = f.messages(key(Modifiers::empty()), p);
+    assert!(matches!(rgb.as_slice(),[Action::Sampled(Some(v))] if v=="rgb(186, 220, 0)"));
+    let hex = f.messages(key(Modifiers::SHIFT), p);
+    assert!(matches!(hex.as_slice(),[Action::Sampled(Some(v))] if v=="#BADC00"));
+    assert_eq!(loupe::swatch("rgb(186, 220, 0)"), loupe::swatch("#BADC00"));
+    assert!(f.messages(key(Modifiers::COMMAND), p).is_empty());
+    assert!(
+        f.messages(key(Modifiers::empty()), Point::ORIGIN)
+            .is_empty()
+    );
+    f.edit(Edit::Tool(Tool::Text));
+    f.edit(Edit::Down(Point::new(20., 20.), 1.));
+    f.edit(Edit::Up);
+    assert!(f.messages(key(Modifiers::empty()), p).is_empty());
+}
+
+#[test]
+fn scroll_frame_stays_outside_capture_and_closes_as_a_group() {
+    let mut f = Fixture::new();
+    let region = f.session().region.unwrap();
+    // At the right edge the 36 pt gap cannot fit a preview.
+    let fallback = floating_ui::Layout::new(region).unwrap();
+    assert!(fallback.preview.x + fallback.preview.width <= region.rect.x);
+    f.edit(Edit::Resize(
+        Rectangle {
+            width: 420.,
+            ..region.rect
+        },
+        true,
+    ));
+    let _ = f.studio.update(Action::Scroll, &f.cfg);
+    let s = f.studio.scroll.as_ref().unwrap();
+    let r = s.region.desktop_rect();
+    assert_eq!(s.windows().count(), 6);
+    assert!(s.layout.controls.y >= r.y + r.height);
+    assert!(s.layout.preview.x > r.x + r.width);
+    for edge in s.layout.edges {
+        assert!(edge.intersection(&r).is_none());
+    }
+    let thumb = s.layout.thumbnail(s.region.w, s.region.h);
+    assert_eq!(thumb.y, r.y);
+    let long = s.layout.thumbnail(s.region.w, s.region.h * 5);
+    assert!(long.height > thumb.height);
+    assert!(long.intersection(&r).is_none());
+    assert!(long.intersection(&s.layout.controls).is_none());
+    let ids = s.windows().collect::<Vec<_>>();
+    let _ = f.studio.close(s.preview);
+    assert!(ids.iter().all(|&id| !f.studio.owns(id)));
 }
