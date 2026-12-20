@@ -218,7 +218,8 @@ impl Layer {
             &previous.quads,
             &current.quads,
             |(quad, _)| {
-                quad.bounds
+                crate::engine::shadow_bounds(quad)
+                    .map_or(quad.bounds, |shadow| quad.bounds.union(&shadow))
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()

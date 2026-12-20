@@ -6,6 +6,7 @@ mod pinned;
 mod resize;
 use super::*;
 use crate::theme::{self, Theme};
+use crate::view::icons::{Symbol, symbol_image};
 use iced::{
     Alignment, Color, Element, Fill, mouse,
     widget::{
@@ -80,17 +81,6 @@ fn divider<'a>() -> Ui<'a> {
     .into()
 }
 
-fn symbol<'a>(_name: &'static str, fallback: &'static str, _dark: bool) -> Ui<'a> {
-    #[cfg(target_os = "macos")]
-    if _name != "dashed"
-        && objc2::MainThreadMarker::new().is_some()
-        && let Some(icon) = crate::view::icons::symbol_image(_name, _dark)
-    {
-        return image(icon).width(21).height(20).into();
-    }
-    text(fallback).size(17).into()
-}
-
 // Keep normal selections at their original screen coordinates. Only fit a
 // new viewport for files, zoom, or a selection too tall to leave a toolbar.
 pub(super) fn viewport(
@@ -149,9 +139,9 @@ impl Session {
         let trim = 2. * 9. + 2. * 5.;
         let slot = ((width - trim) / count as f32).floor().clamp(24., 34.);
         let length = slot * count as f32 + trim;
-        let item = |name, fallback, label: &'static str, action, selected| {
+        let item = |icon, label: &'static str, action, selected| {
             let b = button(
-                container(symbol(name, fallback, dark))
+                container(image(symbol_image(icon, dark)).width(21).height(20))
                     .center_x(slot)
                     .center_y(32),
             )
@@ -170,28 +160,27 @@ impl Session {
         };
         let mut tools = row![].align_y(Alignment::Center);
         let icons = [
-            ("cursorarrow", "↖", l("Select", "选择")),
-            ("rectangle", "□", l("Rectangle", "矩形")),
-            ("oval", "○", l("Ellipse", "椭圆")),
+            (Symbol::Select, l("Select", "选择")),
+            (Symbol::Rectangle, l("Rectangle", "矩形")),
+            (Symbol::Oval, l("Ellipse", "椭圆")),
             match ed.tool {
-                Tool::Line => ("line.diagonal", "╱", l("Line", "直线")),
-                Tool::Dashed => ("dashed", "┄", l("Dashed line", "虚线")),
-                _ => ("arrow.up.right", "↗", l("Arrow or line", "箭头与线条")),
+                Tool::Line => (Symbol::Line, l("Line", "直线")),
+                Tool::Dashed => (Symbol::Dashed, l("Dashed line", "虚线")),
+                _ => (Symbol::Arrow, l("Arrow or line", "箭头与线条")),
             },
-            ("pencil", "✎", l("Pen", "画笔")),
-            ("highlighter", "▰", l("Highlight", "高亮")),
+            (Symbol::Pencil, l("Pen", "画笔")),
+            (Symbol::Highlight, l("Highlight", "高亮")),
             (
-                "square.grid.3x3.fill",
-                "▦",
+                Symbol::Mosaic,
                 l(
                     "Mosaic · click again for options",
                     "马赛克 · 再点切换涂抹或框选",
                 ),
             ),
-            ("1.circle", "①", l("Number", "序号")),
-            ("textformat", "T", l("Text", "文字")),
+            (Symbol::Number, l("Number", "序号")),
+            (Symbol::Text, l("Text", "文字")),
         ];
-        for (t, (name, fallback, label)) in document::TOOLS.into_iter().zip(icons) {
+        for (t, (icon, label)) in document::TOOLS.into_iter().zip(icons) {
             let active = ed.tool == t
                 || (t == Tool::Arrow && ed.tool.is_line())
                 || (t == Tool::Mosaic && ed.tool.is_mosaic());
@@ -200,34 +189,30 @@ impl Session {
             } else {
                 Edit::Tool(t)
             };
-            tools = tools.push(item(name, fallback, label, Some(Change(edit)), active));
+            tools = tools.push(item(icon, label, Some(Change(edit)), active));
         }
         tools = tools
             .push(item(
-                "slider.horizontal.3",
-                "☷",
+                Symbol::Properties,
                 l("Properties & zoom", "属性与缩放"),
                 Some(Change(Edit::Toggle(Panel::Properties))),
                 self.panel == Some(Panel::Properties),
             ))
             .push(item(
-                "wand.and.stars",
-                "✧",
+                Symbol::Style,
                 l("Style", "美化"),
                 Some(Change(Edit::Toggle(Panel::Style))),
                 self.panel == Some(Panel::Style),
             ))
             .push(divider())
             .push(item(
-                "arrow.uturn.backward",
-                "↶",
+                Symbol::Undo,
                 l("Undo", "撤销"),
                 Some(Change(Edit::Undo(false))),
                 false,
             ))
             .push(item(
-                "arrow.uturn.forward",
-                "↷",
+                Symbol::Redo,
                 l("Redo", "重做"),
                 Some(Change(Edit::Undo(true))),
                 false,
@@ -236,16 +221,14 @@ impl Session {
         if scroll {
             let available = ed.design.marks.is_empty() && !self.busy;
             tools = tools.push(item(
-                "arrow.up.and.down.square",
-                "↕",
+                Symbol::Scroll,
                 l("Scroll capture before annotating", "长截图 · 标注前可用"),
                 available.then_some(Action::Scroll),
                 false,
             ));
         }
         tools = tools.push(item(
-            "xmark",
-            "×",
+            Symbol::Cancel,
             l("Cancel", "取消"),
             Some(Action::Close(self.id)),
             false,
@@ -253,31 +236,27 @@ impl Session {
         let send = |out| (!self.busy).then_some(Send(out));
         tools = tools
             .push(item(
-                "pin.fill",
-                "⚑",
+                Symbol::Pinned,
                 l("Pin", "钉图"),
                 send(Output::Pin),
                 false,
             ))
             .push(item(
-                "square.and.arrow.down",
-                "↓",
+                Symbol::Save,
                 l("Save…", "另存为…"),
                 send(Output::Save),
                 false,
             ));
         if upload {
             tools = tools.push(item(
-                "square.and.arrow.up",
-                "↑",
+                Symbol::Upload,
                 l("Upload", "上传"),
                 send(Output::Upload),
                 false,
             ));
         }
         tools = tools.push(item(
-            "square.on.square",
-            "⧉",
+            Symbol::CopyImage,
             l("Copy", "复制"),
             send(Output::Copy),
             false,
@@ -331,59 +310,18 @@ impl Session {
         if tool != Tool::Select {
             if !tool.is_mosaic() {
                 for color in COLORS {
-                    let [_, r, g, b] = color.to_be_bytes();
-                    let selected = color == ed.color;
-                    let dot = container(space().width(16).height(16)).style(move |t: &Theme| {
-                        container::Style {
-                            background: Some(Color::from_rgb8(r, g, b).into()),
-                            border: iced::Border {
-                                color: if selected {
-                                    theme::link(t)
-                                } else {
-                                    theme::separator(t)
-                                },
-                                width: if selected { 2. } else { 1. },
-                                radius: 9.into(),
-                            },
-                            ..Default::default()
-                        }
-                    });
                     props = props.push(
                         tooltip(
-                            button(dot)
-                                .style(if selected {
-                                    theme::selected
-                                } else {
-                                    theme::quiet
-                                })
-                                .padding(5)
-                                .on_press(Action::Change(Edit::Color(color))),
+                            color::swatch(Some(color), ed.color),
                             text(format!("#{color:06X}")).size(12),
                             tooltip::Position::Bottom,
                         )
                         .style(theme::card),
                     );
                 }
-                let custom = ed.color;
-                let more = container(text("+").size(14))
-                    .center_x(20)
-                    .center_y(20)
-                    .style(move |t: &Theme| container::Style {
-                        border: iced::Border::default().width(2).rounded(10).color(
-                            if COLORS.contains(&custom) {
-                                theme::muted(t)
-                            } else {
-                                color::rgb(custom)
-                            },
-                        ),
-                        ..Default::default()
-                    });
                 props = props.push(
                     tooltip(
-                        button(more)
-                            .padding(3)
-                            .style(theme::quiet)
-                            .on_press(Action::Change(Edit::Toggle(Panel::Color))),
+                        color::swatch(None, ed.color),
                         text(l("Custom color", "自定义颜色")).size(12),
                         tooltip::Position::Top,
                     )
@@ -622,17 +560,8 @@ impl Studio {
         let selection = s.region.map(|r| r.rect);
         responsive(move |size| {
             let (area, scale) = viewport(size, selection, pixels, s.zoom);
-            let area = if pad > 0. && s.zoom == 1. {
-                let (width, height) = (pixels.width * scale, pixels.height * scale);
-                Rectangle {
-                    x: area.center_x() - width * 0.5,
-                    y: area.center_y() - height * 0.5,
-                    width,
-                    height,
-                }
-            } else {
-                area
-            };
+            // The stage centers the padded preview. Keep the handles and toolbar
+            // on the actual selection even when the preview is narrower or shorter.
             let writing = s.editing_text().map(|mark| {
                 let pos = mark.points[0];
                 let font = (mark.width * 6. * scale).clamp(10., 200.);
@@ -719,20 +648,21 @@ impl Studio {
                     Action::Pan(s.id, iced::Vector::new(off.x, off.y))
                 });
             let background: Ui = if let Some(overlay) = &s.backdrop {
-                stack![
-                    image(overlay.handle.clone())
-                        .content_fit(iced::ContentFit::Fill)
-                        .width(Fill)
-                        .height(Fill),
-                    container(space().width(Fill).height(Fill)).style(move |_| {
-                        container::background(Color::BLACK.scale_alpha(if s.resizing.is_some() {
-                            0.
-                        } else {
-                            0.48
-                        }))
-                    })
-                ]
-                .into()
+                let screen = image(overlay.handle.clone())
+                    .content_fit(iced::ContentFit::Fill)
+                    .width(Fill)
+                    .height(Fill);
+                if s.resizing.is_some() {
+                    // Handles shades only the area outside the live selection.
+                    screen.into()
+                } else {
+                    stack![
+                        screen,
+                        container(space().width(Fill).height(Fill))
+                            .style(|_| container::background(Color::BLACK.scale_alpha(0.48)))
+                    ]
+                    .into()
+                }
             } else {
                 mouse_area(space().width(Fill).height(Fill))
                     .on_press(Action::Drag(s.id))
@@ -740,7 +670,7 @@ impl Studio {
             };
             let available = (size.width - GAP * 2.).max(24.);
             let (toolbar, width) = s.toolbar(lang, dark, !p.endpoint.is_empty(), available);
-            let mut at = toolbar_position(size, area, width);
+            let mut at = toolbar_position(size, s.resizing.unwrap_or(area), width);
             if selection.is_none() || s.zoom > 1. {
                 at.x = ((size.width - width) * 0.5).round();
             }
@@ -749,19 +679,22 @@ impl Studio {
             } else {
                 space().width(Fill).height(Fill).into()
             };
-            let mut layers = stack![background, stage];
-            if s.resizing.is_none()
+            // Keep Handles at a stable stack index. Removing the loupe on the
+            // first drag event would discard the canvas state holding the anchor.
+            let loupe: Ui = if s.resizing.is_none()
                 && !s.busy
                 && !s.typing
                 && s.panel != Some(Panel::Color)
                 && ed.tool == Tool::Select
             {
-                layers = layers.push(
-                    canvas(loupe::Loupe::Image(s, lang, area, scale, pad))
-                        .width(Fill)
-                        .height(Fill),
-                );
-            }
+                canvas(loupe::Loupe::Image(s, lang, area, scale, pad))
+                    .width(Fill)
+                    .height(Fill)
+                    .into()
+            } else {
+                space().width(Fill).height(Fill).into()
+            };
+            let mut layers = stack![background, stage, loupe];
             if let (Some(overlay), Some(rect)) = (&s.backdrop, selection)
                 && s.zoom == 1.
                 && !s.busy
@@ -777,10 +710,10 @@ impl Studio {
                     .height(Fill),
                 );
             }
+            layers = layers.push(pin(toolbar).position(at));
             if s.resizing.is_some() {
                 return layers.into();
             }
-            layers = layers.push(pin(toolbar).position(at));
             let extra: Option<Ui> = if let Some(message) = &self.notice {
                 Some(text(message.as_str()).size(13).style(theme::warning).into())
             } else if s.busy {

@@ -64,7 +64,7 @@ pub fn original_color(theme: &Theme, light: u32, dark: u32) -> Color {
 }
 
 pub fn canvas(t: &Theme) -> Color {
-    original_color(t, 0xf2f3f6, 0x1d1e21)
+    original_color(t, 0xf8f8f8, 0x1d1e21)
 }
 pub fn paper(t: &Theme) -> Color {
     original_color(t, 0xffffff, 0x292a2e)

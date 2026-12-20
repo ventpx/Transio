@@ -1,4 +1,4 @@
-//! Service artwork and small actions. Native symbols are cached by appearance.
+//! Service artwork and small actions. All platforms use the same control artwork.
 use super::*;
 
 macro_rules! asset {
@@ -87,16 +87,6 @@ fn profile_icon(name: &str, dark: bool) -> &'static LazyLock<image::Handle> {
     }
 }
 
-asset!(AUDIO, "audio.png");
-asset!(AUDIO_DARK, "audio-dark.png");
-asset!(COPY, "copy.png");
-asset!(COPY_DARK, "copy-dark.png");
-
-asset!(SWAP, "swap.png");
-asset!(SWAP_DARK, "swap-dark.png");
-asset!(PIN, "pin.png");
-asset!(PINNED, "pinned.png");
-
 pub(super) fn icon(app: &App, service: &Service) -> Ui<'static> {
     let handle = match service {
         Service::Google => &GOOGLE,
@@ -120,61 +110,124 @@ fn glyph(handle: image::Handle) -> Ui<'static> {
 
 pub(super) const CHEVRON_SIZE: f32 = 10.;
 
-/// Keep the indicator centered independently of the label font and baseline.
-pub(super) fn chevron(_app: &App, down: bool) -> Ui<'static> {
-    use iced::advanced::text::Renderer as _;
-    #[cfg(target_os = "macos")]
-    if let Some(handle) = symbol_image(
-        if down {
-            "chevron.down"
-        } else {
-            "chevron.right"
-        },
-        _app.is_dark(),
-    ) {
-        return image(handle)
-            .width(CHEVRON_SIZE)
-            .height(CHEVRON_SIZE)
-            .into();
-    }
-    let icon = if down {
-        iced::Renderer::SCROLL_DOWN_ICON
-    } else {
-        iced::Renderer::SCROLL_RIGHT_ICON
-    };
-    text(icon)
-        .font(iced::Renderer::ICON_FONT)
-        .size(CHEVRON_SIZE)
-        .line_height(1.0)
+// Row order in assets/controls/symbols.svg. Each cell is 24 units at 4x.
+#[derive(Clone, Copy)]
+pub(crate) enum Symbol {
+    Pin,
+    Pinned,
+    Speak,
+    Swap,
+    Copy,
+    Copied,
+    Browser,
+    Actions,
+    Trash,
+    Star,
+    Favorite,
+    Excluded,
+    Down,
+    Right,
+    Up,
+    MoveUp,
+    MoveDown,
+    General,
+    Services,
+    Shortcuts,
+    Advanced,
+    Privacy,
+    About,
+    Studio,
+    Select,
+    Rectangle,
+    Oval,
+    Line,
+    Dashed,
+    Arrow,
+    Pencil,
+    Highlight,
+    Mosaic,
+    Number,
+    Text,
+    Properties,
+    Style,
+    Undo,
+    Redo,
+    Scroll,
+    Cancel,
+    Save,
+    Upload,
+    CopyImage,
+}
+
+pub(crate) fn symbol_image(symbol: Symbol, dark: bool) -> image::Handle {
+    static ICONS: LazyLock<Vec<[image::Handle; 2]>> = LazyLock::new(|| {
+        let sheet = ::image::load_from_memory(include_bytes!("../../assets/controls/symbols.png"))
+            .expect("bundled control icons")
+            .into_rgba8();
+        (0..=Symbol::CopyImage as u32)
+            .map(|index| {
+                let mut cell =
+                    ::image::imageops::crop_imm(&sheet, index % 6 * 96, index / 6 * 96, 96, 96)
+                        .to_image();
+                [false, true].map(|dark| {
+                    let ink = match (index == Symbol::Copied as u32, dark) {
+                        (true, false) => [7, 95, 199],
+                        (true, true) => [130, 190, 255],
+                        (false, false) => [78; 3],
+                        (false, true) => [222; 3],
+                    };
+                    for pixel in cell.pixels_mut() {
+                        pixel.0[..3].copy_from_slice(&ink);
+                    }
+                    image::Handle::from_rgba(96, 96, cell.as_raw().clone())
+                })
+            })
+            .collect()
+    });
+    ICONS[symbol as usize][usize::from(dark)].clone()
+}
+
+pub(super) fn chevron(app: &App, down: bool) -> Ui<'static> {
+    let icon = if down { Symbol::Down } else { Symbol::Right };
+    image(symbol_image(icon, app.is_dark()))
         .width(CHEVRON_SIZE)
         .height(CHEVRON_SIZE)
-        .center()
-        .style(theme::caption)
         .into()
 }
 
-fn icon_button<'a>(
-    app: &App,
-    name: &'static str,
-    fallback: &image::Handle,
-    label: &'a str,
-    message: Option<Message>,
-) -> Ui<'a> {
-    #[cfg(target_os = "macos")]
-    let handle = symbol_image(name, app.is_dark()).unwrap_or_else(|| fallback.clone());
-    #[cfg(not(target_os = "macos"))]
-    let handle = {
-        let _ = (app, name);
-        fallback.clone()
+pub(super) fn move_button(app: &App, up: bool, message: Option<Message>) -> Ui<'static> {
+    let icon = if up { Symbol::MoveUp } else { Symbol::MoveDown };
+    button(
+        image(symbol_image(icon, app.is_dark()))
+            .width(12)
+            .height(15)
+            .opacity(if message.is_some() { 1. } else { 0.4_f32 }),
+    )
+    .on_press_maybe(message)
+    .style(theme::quiet)
+    .padding([6, 7])
+    .into()
+}
+
+pub(super) fn toolbar_icon(section: Section, dark: bool) -> Ui<'static> {
+    let icon = match section {
+        Section::Studio => Symbol::Studio,
+        Section::General => Symbol::General,
+        Section::Services => Symbol::Services,
+        Section::Records => Symbol::Star,
+        Section::Disabled => Symbol::Excluded,
+        Section::Shortcut => Symbol::Shortcuts,
+        Section::Advanced | Section::Anki => Symbol::Advanced,
+        Section::Privacy => Symbol::Privacy,
+        Section::About => Symbol::About,
     };
-    tool_button(glyph(handle), label, message)
+    image(symbol_image(icon, dark)).height(21).width(26).into()
 }
 
 pub(super) fn pin_button(app: &App, pinned: bool, message: Message) -> Ui<'static> {
-    icon_button(
+    symbol(
         app,
-        if pinned { "pin.fill" } else { "pin" },
-        if pinned { &PINNED } else { &PIN },
+        if pinned { Symbol::Pinned } else { Symbol::Pin },
         if pinned {
             app.label("Unpin window", "取消置顶")
         } else {
@@ -185,45 +238,25 @@ pub(super) fn pin_button(app: &App, pinned: bool, message: Message) -> Ui<'stati
 }
 
 pub(super) fn speak_button(app: &App, value: String, language: String) -> Ui<'static> {
-    icon_button(
+    symbol(
         app,
-        "speaker.wave.2",
-        if app.is_dark() { &AUDIO_DARK } else { &AUDIO },
+        Symbol::Speak,
         app.label("Speak", "朗读"),
         Some(Message::Speak(value, language)),
     )
 }
 
 pub(super) fn swap_button(app: &App, enabled: bool) -> Ui<'static> {
-    icon_button(
+    symbol(
         app,
-        "arrow.left.arrow.right",
-        if app.is_dark() { &SWAP_DARK } else { &SWAP },
+        Symbol::Swap,
         app.label("Swap languages", "交换语言"),
         enabled.then_some(Message::Swap),
     )
 }
 
-// Draw the same neutral globe at 4× for every browser action, regardless of platform.
-fn globe(ink: u8) -> image::Handle {
-    let pixels = ::image::RgbaImage::from_fn(72, 72, |x, y| {
-        let x = (x as f32 - 35.5).abs();
-        let y = (y as f32 - 35.5).abs();
-        let radius = x.hypot(y);
-        let outline = (radius - 31.).abs() <= 2.5;
-        let longitude = ((2. * x).hypot(y) - 31.).abs() <= 4.;
-        let latitude = (y - 10.).abs() <= 2.25;
-        let stroke = outline || (radius < 31. && (longitude || latitude));
-        ::image::Rgba([ink, ink, ink, if stroke { 255 } else { 0 }])
-    });
-    image::Handle::from_rgba(72, 72, pixels.into_raw())
-}
-
 pub(super) fn browser_icon(app: &App) -> Ui<'static> {
-    static LIGHT: LazyLock<image::Handle> = LazyLock::new(|| globe(78));
-    static DARK: LazyLock<image::Handle> = LazyLock::new(|| globe(222));
-    let icon = if app.is_dark() { &DARK } else { &LIGHT };
-    glyph((**icon).clone())
+    glyph(symbol_image(Symbol::Browser, app.is_dark()))
 }
 
 pub(super) fn search_button(app: &App) -> Ui<'static> {
@@ -258,96 +291,53 @@ fn tool_button<'a>(content: Ui<'a>, label: &'a str, message: Option<Message>) ->
 
 pub(super) fn symbol<'a>(
     app: &App,
-    name: &'static str,
-    fallback: &'static str,
+    icon: Symbol,
     label: &'a str,
     message: Option<Message>,
 ) -> Ui<'a> {
-    #[cfg(target_os = "macos")]
-    if let Some(icon) = symbol_image(name, app.is_dark()) {
-        return tool_button(glyph(icon), label, message);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (app, name);
-    tool_button(text(fallback).size(17).into(), label, message)
+    tool_button(glyph(symbol_image(icon, app.is_dark())), label, message)
 }
 
 pub(super) fn copy_button<'a>(app: &App, pane: &Pane, result: Option<usize>) -> Ui<'a> {
     let message = Some(result.map_or(Message::CopyInput, Message::CopyResult));
     if pane.copied.is_some_and(|(_, item)| item == result) {
-        return tool_button(
-            text("✓")
-                .size(17)
-                .font(STRONG)
-                .style(|t| text::Style {
-                    color: Some(theme::link(t)),
-                })
-                .into(),
-            app.label("Copied", "已复制"),
-            message,
-        );
+        symbol(app, Symbol::Copied, app.label("Copied", "已复制"), message)
+    } else {
+        symbol(app, Symbol::Copy, app.label("Copy", "复制"), message)
     }
-    icon_button(
-        app,
-        "doc.on.doc",
-        if app.is_dark() { &COPY_DARK } else { &COPY },
-        app.label("Copy", "复制"),
-        message,
-    )
-}
-#[cfg(target_os = "macos")]
-pub(crate) fn symbol_image(name: &'static str, dark: bool) -> Option<image::Handle> {
-    use std::{cell::RefCell, collections::HashMap};
-    type Icons = HashMap<(&'static str, bool), Option<image::Handle>>;
-    thread_local! { static ICONS: RefCell<Icons> = RefCell::new(HashMap::new()); }
-    ICONS.with_borrow_mut(|icons| {
-        icons
-            .entry((name, dark))
-            .or_insert_with(|| system_symbol(name, dark))
-            .clone()
-    })
 }
 
-#[cfg(target_os = "macos")]
-fn system_symbol(name: &str, dark: bool) -> Option<image::Handle> {
-    use objc2::{class, msg_send, runtime::AnyObject};
-    use objc2_foundation::NSString;
-    let symbol = NSString::from_str(name);
-    // SAFETY: Called on the AppKit thread while the view is built. Copy the
-    // autoreleased NSData contents into Rust-owned pixels before returning.
-    unsafe {
-        let native: *mut AnyObject = msg_send![class!(NSImage),imageWithSystemSymbolName:&*symbol,accessibilityDescription:std::ptr::null::<AnyObject>()];
-        if native.is_null() {
-            return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_icons_share_the_same_mask_in_both_appearances() {
+        let sheet =
+            ::image::load_from_memory(include_bytes!("../../assets/controls/symbols.png")).unwrap();
+        assert_eq!((sheet.width(), sheet.height()), (576, 768));
+        for index in 0..=Symbol::CopyImage as u32 {
+            let cell = sheet
+                .crop_imm(index % 6 * 96, index / 6 * 96, 96, 96)
+                .into_rgba8();
+            assert!(cell.pixels().any(|p| p[3] == 255), "empty icon {index}");
+            assert!(
+                cell.enumerate_pixels()
+                    .all(|(x, y, p)| p[3] == 0 || (x > 0 && y > 0 && x < 95 && y < 95)),
+                "clipped icon {index}"
+            );
         }
-        // The small disclosure marks need a little more stroke at 1x.
-        let weight = if name.starts_with("chevron.") {
-            0.23_f64
-        } else {
-            0.0
+        let mask = |dark| {
+            let image::Handle::Rgba { pixels, .. } = symbol_image(Symbol::Actions, dark) else {
+                unreachable!()
+            };
+            pixels
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .copied()
+                .collect::<Vec<_>>()
         };
-        let config: *mut AnyObject = msg_send![class!(NSImageSymbolConfiguration), configurationWithPointSize:44.0_f64, weight:weight];
-        let scaled: *mut AnyObject = msg_send![native, imageWithSymbolConfiguration:config];
-        let data: *mut AnyObject = msg_send![scaled, TIFFRepresentation];
-        if data.is_null() {
-            return None;
-        }
-        let length: usize = msg_send![data, length];
-        let bytes: *const std::ffi::c_void = msg_send![data, bytes];
-        if bytes.is_null() || length == 0 {
-            return None;
-        }
-        let mut bitmap =
-            ::image::load_from_memory(std::slice::from_raw_parts(bytes.cast::<u8>(), length))
-                .ok()?
-                .to_rgba8();
-        for pixel in bitmap.pixels_mut() {
-            pixel.0[..3].fill(if dark { 222 } else { 78 })
-        }
-        Some(image::Handle::from_rgba(
-            bitmap.width(),
-            bitmap.height(),
-            bitmap.into_raw(),
-        ))
+        assert_eq!(mask(false), mask(true));
     }
 }

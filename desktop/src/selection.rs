@@ -83,33 +83,19 @@ impl Pointer {
     fn read(&mut self) -> (bool, Option<Point>) {
         use windows_sys::Win32::{
             Foundation::POINT,
-            Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
             UI::{
-                HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
                 Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
                 WindowsAndMessaging::GetCursorPos,
             },
         };
-        let mut cursor = POINT { x: 0, y: 0 };
-        // SAFETY: The OS writes into initialized stack values. The returned monitor is borrowed.
+        let mut cursor = POINT::default();
+        // Keep global physical coordinates until the destination monitor is known.
+        // SAFETY: GetCursorPos writes to a live stack value.
         unsafe {
             let down = GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0;
-            if GetCursorPos(&mut cursor) == 0 {
-                return (down, None);
-            }
-            let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-            let (mut dx, mut dy) = (96, 96);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0 {
-                dx = 96;
-                dy = 96;
-            }
-            (
-                down,
-                Some(Point::new(
-                    cursor.x as f32 * 96.0 / dx.max(1) as f32,
-                    cursor.y as f32 * 96.0 / dy.max(1) as f32,
-                )),
-            )
+            let position = (GetCursorPos(&mut cursor) != 0)
+                .then(|| Point::new(cursor.x as f32, cursor.y as f32));
+            (down, position)
         }
     }
 }
@@ -199,6 +185,7 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
     let (id, open) = window::open(window::Settings {
         size: Size::new(POPUP_SIZE, POPUP_SIZE),
         transparent: cfg!(target_os = "macos"),
+        #[cfg(not(target_os = "windows"))]
         position: window::Position::Specific(position + iced::Vector::new(8., 12.)),
         decorations: false,
         visible: cfg!(target_os = "linux"),
@@ -212,8 +199,8 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
         ..Default::default()
     });
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    let open = open.then(|id| {
-        window::run(id, |window| {
+    let open = open.then(move |id| {
+        window::run(id, move |window| {
             use iced::window::raw_window_handle::RawWindowHandle;
             let Ok(handle) = window.window_handle() else {
                 return;
@@ -226,6 +213,7 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
             #[cfg(target_os = "windows")]
             if let RawWindowHandle::Win32(raw) = handle.as_raw() {
                 use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+                super::windows::place_window(raw.hwnd, position, None);
                 // SAFETY: iced owns the HWND for the duration of the callback.
                 unsafe {
                     ShowWindow(raw.hwnd.get() as _, SW_SHOWNOACTIVATE);

@@ -5,6 +5,63 @@ pub(super) fn rgb(color: u32) -> Color {
     Color::from_rgb8(r, g, b)
 }
 
+fn wheel() -> Handle {
+    static WHEEL: std::sync::LazyLock<Handle> = std::sync::LazyLock::new(|| {
+        let pixels = RgbaImage::from_fn(80, 80, |x, y| {
+            let (x, y) = (x as f32 - 39.5, y as f32 - 39.5);
+            let radius = x.hypot(y);
+            let hue = (-y).atan2(x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            let [_, r, g, b] = Spectrum::at(hue, (radius / 64.).min(0.5)).to_be_bytes();
+            let alpha = (40.5 - radius).clamp(0., 1.) * 255.;
+            ::image::Rgba([r, g, b, alpha.round() as u8])
+        });
+        Handle::from_rgba(80, 80, pixels.into_raw())
+    });
+    WHEEL.clone()
+}
+
+pub(super) fn swatch(value: Option<u32>, current: u32) -> Ui<'static> {
+    let (dot, selected, edit): (Ui, _, _) = match value {
+        Some(c) => (
+            container(space().width(16).height(16))
+                .style(move |t: &Theme| container::Style {
+                    background: Some(rgb(c).into()),
+                    border: iced::Border::default()
+                        .rounded(8)
+                        .width(0.5)
+                        .color(theme::ink(t).scale_alpha(0.16)),
+                    ..Default::default()
+                })
+                .into(),
+            c == current,
+            Edit::Color(c),
+        ),
+        None => (
+            image(wheel()).width(16).height(16).into(),
+            !COLORS.contains(&current),
+            Edit::Toggle(Panel::Color),
+        ),
+    };
+    // Keep the same center and hit area for the swatch, ring and hover state.
+    let ring = container(dot)
+        .center(22)
+        .style(move |t: &Theme| container::Style {
+            border: iced::Border::default()
+                .rounded(11)
+                .width(if selected { 2. } else { 0. })
+                .color(theme::link(t)),
+            ..Default::default()
+        });
+    button(ring)
+        .padding(2)
+        .style(|t, status| button::Style {
+            border: iced::Border::default().rounded(13),
+            ..theme::quiet(t, status)
+        })
+        .on_press(Action::Change(edit))
+        .into()
+}
+
 // Hue runs left to right. The top half mixes in white, the bottom black.
 pub(super) struct Spectrum;
 impl Spectrum {

@@ -80,30 +80,37 @@ impl Renderer {
         for &damage_bounds in damage {
             let damage_bounds = damage_bounds * scale_factor;
 
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    damage_bounds.x,
-                    damage_bounds.y,
-                    damage_bounds.width,
-                    damage_bounds.height,
-                )
-                .expect("Create damage rectangle"),
-            );
-
-            pixels.fill_path(
-                &path,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(engine::into_color(
-                        background_color,
-                    )),
-                    anti_alias: false,
-                    blend_mode: tiny_skia::BlendMode::Source,
-                    ..Default::default()
-                },
-                tiny_skia::FillRule::default(),
-                tiny_skia::Transform::identity(),
-                None,
-            );
+            let color = engine::into_color(background_color);
+            if damage_bounds
+                == Rectangle::with_size(Size::new(
+                    pixels.width() as f32,
+                    pixels.height() as f32,
+                ))
+            {
+                pixels.fill(color);
+            } else {
+                let path = tiny_skia::PathBuilder::from_rect(
+                    tiny_skia::Rect::from_xywh(
+                        damage_bounds.x,
+                        damage_bounds.y,
+                        damage_bounds.width,
+                        damage_bounds.height,
+                    )
+                    .expect("Create damage rectangle"),
+                );
+                pixels.fill_path(
+                    &path,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Shader::SolidColor(color),
+                        anti_alias: false,
+                        blend_mode: tiny_skia::BlendMode::Source,
+                        ..Default::default()
+                    },
+                    tiny_skia::FillRule::default(),
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            }
 
             for layer in self.layers.iter() {
                 let Some(layer_bounds) =
@@ -112,9 +119,8 @@ impl Renderer {
                     continue;
                 };
 
-                engine::adjust_clip_mask(clip_mask, layer_bounds);
-
                 if !layer.quads.is_empty() {
+                    engine::adjust_clip_mask(clip_mask, layer_bounds);
                     let render_span = debug::render(debug::Primitive::Quad);
                     for (quad, background) in &layer.quads {
                         self.engine.draw_quad(
@@ -152,8 +158,6 @@ impl Renderer {
                                 group_bounds,
                             );
                         }
-
-                        engine::adjust_clip_mask(clip_mask, layer_bounds);
                     }
 
                     render_span.finish();
@@ -460,5 +464,110 @@ impl renderer::Headless for Renderer {
         let viewport = Viewport::with_physical_size(size, scale_factor);
 
         window::compositor::screenshot(self, &viewport, background_color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Border, Renderer as _, Shadow, Vector};
+
+    fn menu() -> renderer::Quad {
+        renderer::Quad {
+            bounds: Rectangle {
+                x: 8.,
+                y: 12.,
+                width: 64.,
+                height: 54.,
+            },
+            border: Border::default().rounded(9),
+            shadow: Shadow {
+                color: Color::BLACK.scale_alpha(0.13),
+                offset: Vector::new(0., 3.),
+                blur_radius: 10.,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn partial_menu_repaints_match_a_clean_frame() {
+        check_repaints(menu(), Color::WHITE);
+    }
+
+    #[test]
+    fn translucent_capture_toolbar_does_not_darken_on_hover() {
+        let mut toolbar = menu();
+        toolbar.shadow.color = Color::BLACK.scale_alpha(0.24);
+        toolbar.shadow.blur_radius = 12.;
+        toolbar.border = Border::default()
+            .rounded(12)
+            .width(1)
+            .color(Color::BLACK.scale_alpha(0.16));
+        for color in [
+            Color::from_rgb8(250, 250, 252),
+            Color::from_rgb8(54, 54, 57),
+        ] {
+            check_repaints(toolbar, color.scale_alpha(0.94));
+        }
+    }
+
+    fn check_repaints(quad: renderer::Quad, background: Color) {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let side = (80. * scale) as u32;
+            let viewport =
+                Viewport::with_physical_size(Size::new(side, side), scale);
+            let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
+            let mut mask = tiny_skia::Mask::new(side, side).unwrap();
+            let mut renderer = Renderer::new(Font::DEFAULT, Pixels(14.));
+            let full = Rectangle::with_size(viewport.logical_size());
+            renderer.reset(full);
+            renderer.fill_quad(quad, background);
+            let mut draw = |pixels: &mut tiny_skia::Pixmap, area| {
+                renderer.draw(
+                    &mut pixels.as_mut(),
+                    &mut mask,
+                    &viewport,
+                    &[area],
+                    Color::WHITE,
+                );
+            };
+            draw(&mut pixels, full);
+            let clean = pixels.clone();
+            assert!(
+                clean.pixel(side / 2, (68. * scale) as u32).unwrap().red()
+                    < 255
+            );
+            for y in [22.5, 38., 48.25, 22.5] {
+                draw(
+                    &mut pixels,
+                    Rectangle {
+                        x: 7.,
+                        y,
+                        width: 66.,
+                        height: 14.,
+                    },
+                );
+            }
+            assert_eq!(pixels, clean, "hover at {scale}");
+            draw(
+                &mut pixels,
+                Rectangle {
+                    x: 25.,
+                    y: 67.,
+                    width: 12.,
+                    height: 8.,
+                },
+            );
+            assert_eq!(pixels, clean, "shadow alone at {scale}");
+        }
+    }
+
+    #[test]
+    fn closing_menu_invalidates_the_offset_blur() {
+        let mut layer = Layer::default();
+        layer.draw_quad(menu(), Color::WHITE.into(), Transformation::IDENTITY);
+        let damage = Layer::damage(&layer, &Layer::default());
+        assert!(damage.iter().any(|r| r.contains(Point::new(32., 76.))));
     }
 }

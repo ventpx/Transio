@@ -194,10 +194,16 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
+        let full = Rectangle::with_size(viewport.logical_size());
+        let mut damage = damage::group(damage, full);
+        // A moving selection can split the whole screen into overlapping
+        // strips. Painting each strip separately replays the entire scene.
+        if damage.len() > 1
+            && damage.iter().map(Rectangle::area).sum::<f32>() >= full.area()
+        {
+            damage.clear();
+            damage.push(full);
+        }
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),

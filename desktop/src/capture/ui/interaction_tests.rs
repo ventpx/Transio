@@ -97,6 +97,54 @@ impl Fixture {
 }
 
 #[test]
+fn select_tool_keeps_all_eight_handles_and_toolbar_across_relayouts() {
+    let mut f = Fixture::new();
+    assert_eq!(f.session().editor.tool, Tool::Select);
+    // Padding changes the preview aspect ratio but not the selected screen pixels.
+    f.edit(Edit::Background(Background::Blur));
+    for (dx, dy) in [
+        (-1, 0),
+        (1, 0),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+        (0, -1),
+        (0, 1),
+    ] {
+        let old = f.session().region.unwrap().rect;
+        let start = Point::new(
+            old.center_x() + old.width * dx as f32 / 2.,
+            old.center_y() + old.height * dy as f32 / 2.,
+        );
+        let step = iced::Vector::new(-6. * dx as f32, -4. * dy as f32);
+        f.mouse(mouse::Event::CursorMoved { position: start }, start);
+        f.mouse(mouse::Event::ButtonPressed(mouse::Button::Left), start);
+        let mut expected = old;
+        for n in 1..=3 {
+            expected.x += step.x.max(0.);
+            expected.y += step.y.max(0.);
+            expected.width -= step.x.abs();
+            expected.height -= step.y.abs();
+            let position = start + step * n as f32;
+            f.mouse(mouse::Event::CursorMoved { position }, position);
+            assert_eq!(f.session().resizing, Some(expected), "drag ({dx}, {dy})");
+        }
+        f.mouse(
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            start + step * 3.,
+        );
+        assert!(f.session().resizing.is_none());
+        assert_eq!(f.session().region.unwrap().rect, expected);
+        let at = toolbar_position(Size::new(900., 680.), expected, 640.);
+        let button = at + iced::Vector::new(56., 21.);
+        f.drag(button, button);
+        assert_eq!(f.session().editor.tool, Tool::Box);
+        f.edit(Edit::Tool(Tool::Select));
+    }
+}
+
+#[test]
 fn resize_rebuilds_retina_crop_and_offsets_annotations_once() {
     let mut f = Fixture::new();
     f.edit(Edit::Tool(Tool::Arrow));
@@ -138,6 +186,28 @@ fn inline_text_grip_moves_the_same_custom_colored_mark() {
         f.session().editing_text().unwrap().points[0],
         Point::new(412., 182.)
     );
+}
+
+#[test]
+fn new_annotations_share_an_eight_pixel_base_width() {
+    let mut f = Fixture::new();
+    for tool in
+        document::TOOLS
+            .into_iter()
+            .skip(1)
+            .chain([Tool::Line, Tool::Dashed, Tool::MosaicBox])
+    {
+        f.edit(Edit::Tool(tool));
+        f.edit(Edit::Down(Point::new(45., 50.), 1.));
+        f.edit(Edit::Move(Point::new(155., 120.)));
+        let mark = f.session().editor.selected().unwrap();
+        assert_eq!(mark.tool, tool);
+        assert_eq!(mark.width, 8., "{tool:?}");
+        f.edit(Edit::Up);
+    }
+    f.edit(Edit::Width(-2.));
+    f.edit(Edit::Tool(Tool::Arrow));
+    assert_eq!(f.session().editor.width, 6.);
 }
 
 #[test]

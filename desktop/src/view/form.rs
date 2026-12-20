@@ -1055,24 +1055,3 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
     ]
     .into()
 }
-
-fn toolbar_icon(section: Section, _dark: bool) -> Ui<'static> {
-    let (_name, fallback) = match section {
-        Section::Studio => ("camera.viewfinder", "▤"),
-        Section::General => ("gear", "⚙"),
-        Section::Services => ("briefcase", "▣"),
-        Section::Records => ("star", "☆"),
-        Section::Disabled => ("nosign", "⊘"),
-        Section::Shortcut => ("command.square", "⌘"),
-        Section::Advanced | Section::Anki => ("gearshape.2", "⚙"),
-        Section::Privacy => ("hand.raised.square", "◇"),
-        Section::About => ("info.bubble", "ⓘ"),
-    };
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(icon) = symbol_image(_name, _dark) {
-            return image(icon).height(21).width(26).into();
-        }
-    }
-    text(fallback).size(21).into()
-}

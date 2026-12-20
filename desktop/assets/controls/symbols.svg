@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="576" height="768" viewBox="0 0 144 192"
+     fill="none" stroke="black" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <path id="pin" d="M6.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 .6 1.8L16 5v4.2c0 1.6 3.4 2.7 3.4 5a.8.8 0 0 1-.8.8H5.4a.8.8 0 0 1-.8-.8c0-2.3 3.4-3.4 3.4-5V5l-1.1-.7a1 1 0 0 1-.4-.8Z"/>
+    <path id="star" d="M11.2 2.8Q12 1 12.8 2.8l2.5 5.7 6.1.5q1.9.2.5 1.5l-4.6 4.1 1.4 6q.4 1.9-1.2.9L12 18.2l-5.5 3.3q-1.6 1-1.2-.9l1.4-6-4.6-4.1Q.7 9.2 2.6 9l6.1-.5Z"/>
+    <g id="gear">
+      <circle cx="12" cy="12" r="3.6"/>
+      <path d="M10 4.1 10.6 2h2.8l.6 2.1 2.1.9 2-.99 1.9 1.9-1 2 .9 2.1 2.1.6v2.8l-2.1.6-.9 2.1 1 2-1.9 1.9-2-1-2.1.9-.6 2.1h-2.8l-.6-2.1-2.1-.9-2 1L4 18.1l1-2-.9-2.1-2.1-.6v-2.8l2.1-.6.9-2.1-1-2L5.9 4l2 1Z"/>
+    </g>
+  </defs>
+  <!-- Pin, pinned, speak, swap, copy, copied -->
+  <use href="#pin"/><path d="M12 15v6.8"/>
+  <use href="#pin" x="24" fill="black"/><path d="M36 15v6.8"/>
+  <g transform="translate(48)">
+    <path d="M3.5 8.5H6l4.7-4q1.1-.9 1.1.6v13.8q0 1.5-1.1.6l-4.7-4H3.5q-1.5 0-1.5-1.5v-4q0-1.5 1.5-1.5Z"/>
+    <path d="M15.7 8.2a5.6 5.6 0 0 1 0 7.6M18.8 5a10 10 0 0 1 0 14"/>
+  </g>
+  <path d="M75 8h18l-5-5m5 13H75l5 5"/>
+  <g transform="translate(96)">
+    <rect x="8" y="7" width="13" height="15" rx="2.6"/>
+    <path d="M8 17H5.6A2.6 2.6 0 0 1 3 14.4V4.6A2.6 2.6 0 0 1 5.6 2h7.8A2.6 2.6 0 0 1 16 4.6V7"/>
+  </g>
+  <path d="m123 12 6 6 12-13" stroke-width="2.5"/>
+  <!-- Browser, actions, trash, favorite, favorited, excluded -->
+  <g transform="translate(0 24)">
+    <circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.6" ry="10"/>
+    <path d="M2.6 8.6h18.8M2.6 15.4h18.8"/>
+    <circle cx="36" cy="12" r="10"/>
+    <path d="M31 12h.01M36 12h.01M41 12h.01" stroke-width="3.1"/>
+    <path d="M51 5.5h18m-12 0V4q0-2 2-2h2q2 0 2 2v1.5m-10 0 1 14q.2 2.3 2.5 2.3h7q2.3 0 2.5-2.3l1-14m-9.5 4 .4 8.2m4.6-8.2-.4 8.2"/>
+    <use href="#star" x="72"/><use href="#star" x="96" fill="black"/>
+    <circle cx="132" cy="12" r="10"/><path d="m125 5 14 14"/>
+  </g>
+  <!-- Disclosure, reorder, general -->
+  <g transform="translate(0 48)">
+    <path d="m3 8 9 9 9-9m11-5 9 9-9 9m19-5 9-9 9 9" stroke-width="3.4"/>
+    <path d="M84 21V3m-7 7 7-7 7 7m17-7v18m-7-7 7 7 7-7" stroke-width="2.2"/>
+    <use href="#gear" x="120"/>
+  </g>
+  <!-- Services, shortcuts, advanced, privacy, about -->
+  <g transform="translate(0 72)">
+    <rect x="1.5" y="6" width="21" height="15" rx="3"/>
+    <path d="M8 6V4q0-1.5 1.5-1.5h5Q16 2.5 16 4v2M2 11q10 4 20 0m-10 1.9v2.5"/>
+    <rect x="26" y="2" width="20" height="20" rx="4"/>
+    <path d="M33.5 14.5h-2a2 2 0 1 0 2 2v-9a2 2 0 1 0-2 2h9a2 2 0 1 0-2-2v9a2 2 0 1 0 2-2Z" stroke-width="1.55"/>
+    <g stroke-width="2.7">
+      <use href="#gear" transform="translate(48 1) scale(.62)"/>
+      <use href="#gear" transform="translate(57 9) scale(.62)"/>
+    </g>
+    <rect x="74" y="2" width="20" height="20" rx="4"/>
+    <path d="M80.5 12V8a1 1 0 0 1 2 0v3.5-5a1 1 0 0 1 2 0v5-4a1 1 0 0 1 2 0V12 9a1 1 0 0 1 2 0v5a4.6 4.6 0 0 1-8.4 2.6l-2.2-3.5q-.5-1 .4-1.4.7-.4 2.2 1.2Z" stroke-width="1.35"/>
+    <path d="M101.5 3h13a3.5 3.5 0 0 1 3.5 3.5v8a3.5 3.5 0 0 1-3.5 3.5H108l-5.5 4v-4h-1a3.5 3.5 0 0 1-3.5-3.5v-8a3.5 3.5 0 0 1 3.5-3.5Z"/>
+    <path d="M108 7h.01m-1.2 3h1.2v4h1.2" stroke-width="2.1"/>
+  </g>
+  <g transform="translate(120 72)">
+    <path d="M2 8V5q0-3 3-3h3m8 0h3q3 0 3 3v3m0 8v3q0 3-3 3h-3M8 22H5q-3 0-3-3v-3"/>
+    <path d="M5 10q0-1.5 1.5-1.5h2L10 6.7h4l1.5 1.8h2Q19 8.5 19 10v6q0 1.5-1.5 1.5h-11Q5 17.5 5 16Z" stroke-width="1.5"/>
+    <circle cx="12" cy="13" r="2.4" stroke-width="1.5"/>
+  </g>
+  <!-- Selection, rectangle, ellipse, line, dashed, arrow -->
+  <g transform="translate(0 96)">
+    <path d="m4 2.5 16 10-7 .9-3.4 7.8Z" fill="black" stroke-width="1.35"/>
+    <path d="m11 11 7.5 10" stroke-width="2.8"/>
+    <rect x="26" y="4.5" width="20" height="15" rx="2.4"/>
+    <ellipse cx="60" cy="12" rx="10" ry="8"/>
+    <path d="m76 20 16-16m32 16 16-16m-11 0h11v11"/>
+    <path d="m100 20 16-16" stroke-dasharray="3.5 2.8"/>
+  </g>
+  <!-- Pencil, highlighter, mosaic, number, type, adjustments -->
+  <g transform="translate(0 120)">
+    <path d="m3 21 1.4-5.4L17 3q1.3-1.3 2.6 0L21 4.4Q22.3 5.7 21 7L8.4 19.6Zm11.5-15.5 4 4M4.4 15.6l4 4"/>
+    <path d="m28 16 3.2-3.2-.2-2L40 2l6 6-9 9-2-.2-3 3.2Zm4-5 5 5M26 22h9"/>
+    <g stroke-width="4.7">
+      <path d="M53 5h.1M60 5h.1M67 5h.1M53 12h.1M60 12h.1M67 12h.1M53 19h.1M60 19h.1M67 19h.1"/>
+    </g>
+    <circle cx="84" cy="12" r="10"/>
+    <path d="m81.5 9 3-2.2v10.4"/>
+    <path d="M99 7V4h11v3m-5.5-3v16m-2.5 0h5m3-8v-1.5h7V12m-3.5-1.5V20m-1.5 0h3"/>
+    <path d="M122 5h4m5 0h11m-20 7h11m5 0h4m-20 7h6m5 0h9"/>
+    <circle cx="128.5" cy="5" r="2.4"/><circle cx="135.5" cy="12" r="2.4"/><circle cx="130.5" cy="19" r="2.4"/>
+  </g>
+  <!-- Style, undo, redo, scrolling, cancel, save -->
+  <g transform="translate(0 144)">
+    <path d="m3 18 12-12 3 3L6 21Zm9-9 3 3M6 2v6M3 5h6m10 8v6m-3-3h6M20 2v3m-1.5-1.5h3" stroke-width="1.65"/>
+    <path d="m33 3-6 6 6 6m-6-6h10q8 0 8 8v3M63 3l6 6-6 6m6-6H59q-8 0-8 8v3"/>
+    <rect x="74.5" y="2" width="19" height="20" rx="4"/>
+    <path d="M84 5.5v13m-3.5-9.5 3.5-3.5L87.5 9m-7 6 3.5 3.5 3.5-3.5"/>
+    <path d="m101 5 14 14m0-14-14 14" stroke-width="2.1"/>
+    <path d="M127.5 9h-2Q123 9 123 11.5v8q0 2.5 2.5 2.5h13q2.5 0 2.5-2.5v-8q0-2.5-2.5-2.5h-2M132 2v14m-4-4 4 4 4-4"/>
+  </g>
+  <!-- Upload, copy image -->
+  <g transform="translate(0 168)">
+    <path d="M8 9H5.5Q3 9 3 11.5v8Q3 22 5.5 22h13q2.5 0 2.5-2.5v-8Q21 9 18.5 9H16M12 16V2M8 6l4-4 4 4"/>
+    <rect x="32" y="8" width="14" height="14" rx="3"/>
+    <path d="M32 16h-3a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v3"/>
+  </g>
+</svg>

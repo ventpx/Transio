@@ -594,10 +594,8 @@ impl Studio {
             });
             (id, None, None, open)
         };
-        let (w, h) = base.dimensions();
         let (preview, scale) = Session::preview(&base);
-        let mut editor =
-            Editor::new((w.max(h.min(w.saturating_mul(2))) as f32 / 300.).clamp(3., 12.));
+        let mut editor = Editor::new(8.);
         editor.design.selection = region.map(|r| r.rect);
         editor.design.style = style.bounded();
         let mut session = Session {

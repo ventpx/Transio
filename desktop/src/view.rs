@@ -409,8 +409,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
             .push((!input.is_empty() || !pane.cards.is_empty()).then(|| {
                 symbol(
                     app,
-                    "trash",
-                    "⌫",
+                    Symbol::Trash,
                     if cfg!(target_os = "macos") {
                         l("Clear text and results  ⇧⌘K", "清空原文和结果  ⇧⌘K")
                     } else {
@@ -458,11 +457,10 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         symbol(
             app,
             if pane.show_input {
-                "chevron.up"
+                Symbol::Up
             } else {
-                "chevron.down"
+                Symbol::Down
             },
-            if pane.show_input { "−" } else { "+" },
             if pane.show_input {
                 l("Hide input", "隐藏输入框")
             } else {
@@ -474,8 +472,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     .push(O::ActionLink.enabled(&app.preferences).then(|| {
         symbol(
             app,
-            "ellipsis.circle",
-            "⋯",
+            Symbol::Actions,
             if cfg!(target_os = "macos") {
                 l("Quick actions  ⌘/", "快捷操作  ⌘/")
             } else {
@@ -662,16 +659,14 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
                     {
                         symbol(
                             app,
-                            "star.fill",
-                            "★",
+                            Symbol::Favorite,
                             l("Remove favorite", "取消收藏"),
                             Some(Message::DeleteRecord(false, q.text.clone())),
                         )
                     } else {
                         symbol(
                             app,
-                            "star",
-                            "☆",
+                            Symbol::Star,
                             l("Favorite", "收藏"),
                             Some(Message::Favorite(i)),
                         )
@@ -1001,9 +996,14 @@ fn preferences(app: &App) -> Ui<'_> {
                                 .style(panel),
                             tooltip::Position::Top
                         ),
-                        subtle("↑", i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))),
-                        subtle(
-                            "↓",
+                        move_button(
+                            app,
+                            true,
+                            i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))
+                        ),
+                        move_button(
+                            app,
+                            false,
                             (i + 1 < p.dictionaries.len())
                                 .then_some(Message::MoveDictionary(i, i + 1))
                         ),

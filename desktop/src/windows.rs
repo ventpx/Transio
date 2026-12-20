@@ -526,6 +526,18 @@ impl App {
             return Task::none();
         }
         let cursor = selection::cursor();
+        #[cfg(target_os = "windows")]
+        if let Some(point) = cursor {
+            return window::run(id, move |window| {
+                use iced::window::raw_window_handle::RawWindowHandle;
+                if let Ok(handle) = window.window_handle()
+                    && let RawWindowHandle::Win32(raw) = handle.as_raw()
+                {
+                    place_window(raw.hwnd, point, Some(place));
+                }
+            })
+            .discard();
+        }
         let screen = display_frame(id, cursor);
         screen.then(move |frame| {
             let Some(frame) = frame else {
@@ -574,6 +586,92 @@ fn pane_position(prefs: &Preferences, kind: WindowKind) -> Position {
         WindowKind::Mini => prefs.mini_position,
         WindowKind::Fixed => prefs.fixed_position,
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn place_window(
+    handle: std::num::NonZeroIsize,
+    cursor: iced::Point,
+    pane: Option<Position>,
+) {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::{
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{
+                GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            },
+        },
+    };
+    let hwnd = handle.get() as _;
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut rect = RECT::default();
+    // SAFETY: called on the event thread with iced's live HWND and stack outputs.
+    unsafe {
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: cursor.x as i32,
+                y: cursor.y as i32,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let current = GetDpiForWindow(hwnd);
+        if current == 0
+            || GetMonitorInfoW(monitor, &mut info) == 0
+            || GetWindowRect(hwnd, &mut rect) == 0
+        {
+            return;
+        }
+        let (mut dpi, mut dy) = (current, current);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy) < 0 || dpi == 0 {
+            dpi = current;
+        }
+        let work = info.rcWork;
+        let frame = iced::Rectangle {
+            x: work.left as f32,
+            y: work.top as f32,
+            width: (work.right - work.left) as f32,
+            height: (work.bottom - work.top) as f32,
+        };
+        let size = iced::Size::new(
+            (rect.right - rect.left) as f32,
+            (rect.bottom - rect.top) as f32,
+        ) * (96. / current as f32);
+        let p = windows_position(frame, cursor, size, dpi as f32 / 96., pane);
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            p.x.round() as i32,
+            p.y.round() as i32,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_position(
+    work: iced::Rectangle,
+    cursor: iced::Point,
+    size: iced::Size,
+    scale: f32,
+    pane: Option<Position>,
+) -> iced::Point {
+    let frame = work * (1. / scale);
+    let cursor = iced::Point::new(cursor.x / scale, cursor.y / scale);
+    let p = match pane {
+        Some(place) => placement(place, frame, size, Some(cursor)),
+        None => cursor + iced::Vector::new(8., 12.),
+    };
+    iced::Point::new(
+        (p.x * scale).clamp(work.x, work.x + (work.width - size.width * scale).max(0.)),
+        (p.y * scale).clamp(work.y, work.y + (work.height - size.height * scale).max(0.)),
+    )
 }
 
 fn display_frame(id: window::Id, _cursor: Option<iced::Point>) -> Task<Option<iced::Rectangle>> {
@@ -680,6 +778,33 @@ mod tests {
         assert_eq!(
             placement(place, frame, iced::Size::new(340., 302.), None),
             iced::Point::new(-358., -65.)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn popup_stays_inside_secondary_work_area_at_mixed_dpi() {
+        let work = iced::Rectangle {
+            x: -1920.,
+            y: -240.,
+            width: 1920.,
+            height: 1040.,
+        };
+        let cursor = iced::Point::new(-2., 798.);
+        let size = iced::Size::new(32., 32.);
+        assert_eq!(
+            windows_position(work, cursor, size, 1.5, None),
+            iced::Point::new(-48., 752.)
+        );
+        assert_eq!(
+            windows_position(
+                work,
+                cursor,
+                iced::Size::new(380., 302.),
+                1.5,
+                Some(Position::Right)
+            ),
+            iced::Point::new(-597., -157.5)
         );
     }
 

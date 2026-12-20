@@ -66,10 +66,21 @@ fn native_recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
             )?
             .join()?;
         let engine = if language == "auto" || language.is_empty() {
-            OcrEngine::TryCreateFromUserProfileLanguages()?
+            OcrEngine::TryCreateFromUserProfileLanguages()
         } else {
-            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(language))?)?
-        };
+            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(language))?)
+        }
+        .map_err(|error| {
+            // A successful HRESULT with a null engine means no matching OCR pack.
+            if error.code().is_ok() {
+                windows::core::Error::new(
+                    windows::Win32::Foundation::E_FAIL,
+                    format!("No Windows OCR language pack available for {language}. Install OCR in Windows language options"),
+                )
+            } else {
+                error
+            }
+        })?;
         let lines = engine.RecognizeAsync(&bitmap)?.join()?.Lines()?;
         let width = f64::from(bitmap.PixelWidth()?);
         let height = f64::from(bitmap.PixelHeight()?);

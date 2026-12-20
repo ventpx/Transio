@@ -38,12 +38,13 @@ impl Engine {
     ) {
         let physical_bounds = quad.bounds * transformation;
 
-        if !clip_bounds.intersects(&physical_bounds) {
+        let shadow_area = shadow_bounds(quad).and_then(|bounds| {
+            (bounds * transformation).intersection(&clip_bounds)
+        });
+        let draw_body = clip_bounds.intersects(&physical_bounds);
+        if !draw_body && shadow_area.is_none() {
             return;
         }
-
-        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-            .then_some(clip_mask as &_);
 
         let transform = into_transform(transformation);
 
@@ -62,87 +63,35 @@ impl Engine {
                 .min(quad.bounds.height / 2.0);
         }
 
-        let path = rounded_rectangle(quad.bounds, fill_border_radius);
-
-        let shadow = quad.shadow;
-
-        if shadow.color.a > 0.0 {
-            let shadow_bounds = Rectangle {
-                x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
-                y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
-                width: quad.bounds.width + shadow.blur_radius * 2.0,
-                height: quad.bounds.height + shadow.blur_radius * 2.0,
-            } * transformation;
-
-            let radii = fill_border_radius
-                .into_iter()
-                .map(|radius| radius * transformation.scale_factor())
-                .collect::<Vec<_>>();
-            let (x, y, width, height) = (
-                shadow_bounds.x as u32,
-                shadow_bounds.y as u32,
-                shadow_bounds.width as u32,
-                shadow_bounds.height as u32,
-            );
-            let half_width = physical_bounds.width / 2.0;
-            let half_height = physical_bounds.height / 2.0;
-
-            let colors = (y..y + height)
-                .flat_map(|y| (x..x + width).map(move |x| (x as f32, y as f32)))
-                .filter_map(|(x, y)| {
-                    tiny_skia::Size::from_wh(half_width, half_height).map(
-                        |size| {
-                            let shadow_distance = rounded_box_sdf(
-                                Vector::new(
-                                    x - physical_bounds.position().x
-                                        - (shadow.offset.x
-                                            * transformation.scale_factor())
-                                        - half_width,
-                                    y - physical_bounds.position().y
-                                        - (shadow.offset.y
-                                            * transformation.scale_factor())
-                                        - half_height,
-                                ),
-                                size,
-                                &radii,
-                            )
-                            .max(0.0);
-                            let shadow_alpha = 1.0
-                                - smoothstep(
-                                    -shadow.blur_radius
-                                        * transformation.scale_factor(),
-                                    shadow.blur_radius
-                                        * transformation.scale_factor(),
-                                    shadow_distance,
-                                );
-
-                            let mut color = into_color(shadow.color);
-                            color.apply_opacity(shadow_alpha);
-
-                            color.to_color_u8().premultiply()
-                        },
-                    )
-                })
-                .collect();
-
-            if let Some(pixmap) = tiny_skia::IntSize::from_wh(width, height)
-                .and_then(|size| {
-                    tiny_skia::Pixmap::from_vec(
-                        bytemuck::cast_vec(colors),
-                        size,
-                    )
-                })
-            {
-                pixels.draw_pixmap(
-                    x as i32,
-                    y as i32,
-                    pixmap.as_ref(),
-                    &tiny_skia::PixmapPaint::default(),
-                    tiny_skia::Transform::default(),
-                    None,
+        // A hover can invalidate just one row. Repainting the whole
+        // translucent shadow would darken every other row on each frame.
+        if let Some(area) = shadow_area {
+            let scale = transformation.scale_factor();
+            let radii = fill_border_radius.map(|r| r * scale);
+            let inset = radii.into_iter().fold(0.0, f32::max) + 1.0;
+            let covered = matches!(background, Background::Color(c) if c.a == 1.0)
+                && area.is_within(&physical_bounds.shrink(inset));
+            if !covered {
+                draw_shadow(
+                    pixels,
+                    clip_mask,
+                    area,
+                    quad.shadow,
+                    physical_bounds,
+                    radii,
+                    scale,
                 );
             }
         }
+
+        if !draw_body {
+            return;
+        }
+        // Use the same masked antialiasing for full and partial shadowed frames.
+        let clip_mask = (shadow_area.is_some()
+            || !physical_bounds.is_within(&clip_bounds))
+        .then_some(clip_mask as &_);
+        let path = rounded_rectangle(quad.bounds, fill_border_radius);
 
         pixels.fill_path(
             &path,
@@ -468,8 +417,10 @@ impl Engine {
                 }
 
                 let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
-
+                    .then(|| {
+                        adjust_clip_mask(clip_mask, clip_bounds);
+                        &*clip_mask
+                    });
                 self.text_pipeline.draw_raw(
                     &buffer,
                     raw.position,
@@ -560,18 +511,33 @@ impl Engine {
         _clip_mask: &mut tiny_skia::Mask,
         _clip_bounds: Rectangle,
     ) {
+        #[cfg(any(feature = "image", feature = "svg"))]
+        let clip_mask = {
+            let local = match image {
+                Image::Raster { clip_bounds, .. }
+                | Image::Vector { clip_bounds, .. } => *clip_bounds,
+            };
+            let Some(clip) =
+                _clip_bounds.intersection(&(local * _transformation))
+            else {
+                return;
+            };
+            let bounds = image.bounds() * _transformation;
+            if !clip.intersects(&bounds) {
+                return;
+            }
+            if bounds.is_within(&clip) {
+                None
+            } else {
+                adjust_clip_mask(_clip_mask, clip);
+                Some(_clip_mask as &_)
+            }
+        };
+
         match image {
             #[cfg(feature = "image")]
             Image::Raster { image, bounds, .. } => {
                 let physical_bounds = *bounds * _transformation;
-
-                if !_clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some(_clip_mask as &_);
-
                 let center = physical_bounds.center();
                 let radians = f32::from(image.rotation);
 
@@ -594,13 +560,6 @@ impl Engine {
             #[cfg(feature = "svg")]
             Image::Vector { svg, bounds, .. } => {
                 let physical_bounds = *bounds * _transformation;
-
-                if !_clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some(_clip_mask as &_);
 
                 let center = physical_bounds.center();
                 let radians = f32::from(svg.rotation);
@@ -809,6 +768,90 @@ fn arc_to(
     }
 }
 
+pub(crate) fn shadow_bounds(quad: &Quad) -> Option<Rectangle> {
+    let shadow = quad.shadow;
+    (shadow.color.a > 0.0)
+        .then(|| (quad.bounds + shadow.offset).expand(shadow.blur_radius))
+}
+
+fn draw_shadow(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    mask: &tiny_skia::Mask,
+    area: Rectangle,
+    shadow: crate::core::Shadow,
+    bounds: Rectangle,
+    radii: [f32; 4],
+    scale: f32,
+) {
+    let x = area.x.floor() as u32;
+    let y = area.y.floor() as u32;
+    let width = (area.x + area.width).ceil() as u32 - x;
+    let height = (area.y + area.height).ceil() as u32 - y;
+    let Some(mut pixmap) = tiny_skia::Pixmap::new(width, height) else {
+        return;
+    };
+    let Some(half) =
+        tiny_skia::Size::from_wh(bounds.width / 2., bounds.height / 2.)
+    else {
+        return;
+    };
+    let center = bounds.center() + shadow.offset * scale;
+    let blur = shadow.blur_radius * scale;
+    let color = into_color(shadow.color);
+    // Across the straight part of a rounded bar the shadow is constant
+    // within each scanline. Only its left and right ends need per-pixel SDFs.
+    let middle = if radii == [radii[0]; 4] {
+        half.width() - radii[0]
+    } else {
+        0.0
+    };
+    let start = ((center.x - middle).ceil() as u32)
+        .saturating_sub(x)
+        .min(width) as usize;
+    let end = ((center.x + middle).ceil() as u32)
+        .saturating_sub(x)
+        .min(width) as usize;
+    for (dy, row) in pixmap
+        .pixels_mut()
+        .chunks_exact_mut(width as usize)
+        .enumerate()
+    {
+        let sample_at = |dx: usize| {
+            let distance = rounded_box_sdf(
+                Vector::new(
+                    (x + dx as u32) as f32 - center.x,
+                    (y + dy as u32) as f32 - center.y,
+                ),
+                half,
+                &radii,
+            );
+            let mut sample = color;
+            if blur > 0.0 {
+                sample.apply_opacity(
+                    1.0 - smoothstep(-blur, blur, distance.max(0.0)),
+                );
+            } else if distance > 0.0 {
+                return tiny_skia::PremultipliedColorU8::TRANSPARENT;
+            }
+            sample.to_color_u8().premultiply()
+        };
+        if start < end {
+            row[start..end].fill(sample_at(start));
+        }
+        for dx in (0..start).chain(end..row.len()) {
+            row[dx] = sample_at(dx);
+        }
+    }
+    pixels.draw_pixmap(
+        x as i32,
+        y as i32,
+        pixmap.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        Some(mask),
+    );
+}
+
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let x = ((x - a) / (b - a)).clamp(0.0, 1.0);
 
@@ -834,6 +877,15 @@ fn rounded_box_sdf(
 }
 
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
+    if bounds
+        == Rectangle::with_size(Size::new(
+            clip_mask.width() as f32,
+            clip_mask.height() as f32,
+        ))
+    {
+        clip_mask.data_mut().fill(255);
+        return;
+    }
     clip_mask.clear();
 
     let path = {
