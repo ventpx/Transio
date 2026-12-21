@@ -455,14 +455,18 @@ impl App {
                 let kind = self.preferences.shortcut_window;
                 let version = self.find_kind(kind).map(|p| p.editor_version);
                 self.ocr_running = true;
-                let blocked = self.preferences.blocked_apps.clone();
+                #[cfg(target_os = "windows")]
+                let read = transio_platform::selection_request();
+                #[cfg(not(target_os = "windows"))]
+                let read = {
+                    let blocked = self.preferences.blocked_apps.clone();
+                    move || transio_platform::selected_text_excluding(&blocked)
+                };
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || {
-                            transio_platform::selected_text_excluding(&blocked)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
+                        tokio::task::spawn_blocking(read)
+                            .await
+                            .map_err(|e| e.to_string())?
                     },
                     move |r| Message::SelectionReady(kind, version, r),
                 );

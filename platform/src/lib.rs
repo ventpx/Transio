@@ -22,6 +22,8 @@ mod backend;
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]
 mod backend;
+#[cfg(target_os = "windows")]
+pub use backend::selection_request;
 
 /// Recognize an image file on the user's machine. Language is a BCP 47 tag or "auto".
 pub fn recognize_image(path: &Path, language: &str) -> Result<String, String> {

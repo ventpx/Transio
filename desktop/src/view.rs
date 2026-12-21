@@ -229,8 +229,8 @@ fn selection_notice<'a>(app: &App, error: &'a SelectionError) -> Ui<'a> {
             "返回内容为空，未替换原文。",
         ),
         SelectionError::SelectionChanged => l(
-            "The selection changed. No text was replaced.",
-            "所选文字已更改，未替换原文。",
+            "The selection changed. Select the text again and retry.",
+            "选区已变化，请重新选中文字后再试。",
         ),
         SelectionError::Other(message) => message,
     };
@@ -545,7 +545,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
             );
         }
     } else {
-        if current.is_none() && !pane.cards.is_empty() {
+        if (current.is_none() || pane.selection_error.is_some()) && !pane.cards.is_empty() {
             content = content.push(
                 text(l("Previous results", "上次翻译结果"))
                     .size(12)

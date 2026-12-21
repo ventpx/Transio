@@ -13,9 +13,6 @@ use windows::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
         },
-        UI::Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
-        },
     },
     core::{BSTR, HSTRING},
 };
@@ -23,6 +20,11 @@ use windows::{
 #[path = "windows_capture.rs"]
 mod region;
 pub(crate) use region::capture;
+
+#[path = "windows_selection.rs"]
+mod selection;
+pub(crate) use selection::selection;
+pub use selection::selection_request;
 
 // Balance only successful initializations; a caller-owned STA is already initialized.
 fn with_runtime<T>(op: impl FnOnce() -> windows::core::Result<T>) -> Result<T, String> {
@@ -123,24 +125,6 @@ pub(crate) fn speak(text: &str, language: &str) -> Result<(), String> {
             }
             speaker.Speak(&BSTR::from(text), SVSFIsNotXML)?;
             Ok(())
-        }
-    })
-}
-
-pub(crate) fn selection() -> Result<String, String> {
-    with_runtime(|| {
-        // SAFETY: UI Automation objects stay in their calling apartment.
-        unsafe {
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let focused = automation.GetFocusedElement()?;
-            let pattern: IUIAutomationTextPattern =
-                focused.GetCurrentPatternAs(UIA_TextPatternId)?;
-            let ranges = pattern.GetSelection()?;
-            let strings: windows::core::Result<Vec<_>> = (0..ranges.Length()?)
-                .map(|i| Ok(ranges.GetElement(i)?.GetText(-1)?.to_string()))
-                .collect();
-            Ok(strings?.join("\n"))
         }
     })
 }

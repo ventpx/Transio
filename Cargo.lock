@@ -6071,6 +6071,7 @@ version = "0.1.0"
 dependencies = [
  "accessibility",
  "accessibility-sys",
+ "clipboard-win",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "image",
