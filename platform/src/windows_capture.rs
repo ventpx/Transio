@@ -35,19 +35,11 @@ fn choose_region(path: &Path) -> Result<(), String> {
     }
     let pixels = snapshot(left, top, width, height)?;
     let (w, h) = (width as usize, height as usize);
-    let options = WindowOptions {
-        borderless: true,
-        title: false,
-        topmost: true,
-        ..Default::default()
-    };
-    let mut window = Window::new("Transio — select an area · Esc to cancel", w, h, options)
-        .map_err(|e| e.to_string())?;
-    window.set_position(left as isize, top as isize);
-    window.set_cursor_style(CursorStyle::Crosshair);
-    window.set_target_fps(30);
     let dimmed: Vec<u32> = pixels.iter().map(|p| (p & 0xfefefe) >> 1).collect();
     let mut frame = dimmed.clone();
+    let mut window = selection_overlay(left, top, width, height)?;
+    window.set_cursor_style(CursorStyle::Crosshair);
+    window.set_target_fps(30);
     let mut start = None;
     while window.is_open() && !window.is_key_down(Key::Escape) {
         if let Some((x, y)) = window.get_mouse_pos(MouseMode::Clamp) {
@@ -82,6 +74,65 @@ fn choose_region(path: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     Err("Screen capture cancelled.".into())
+}
+
+fn selection_overlay(left: i32, top: i32, width: i32, height: i32) -> Result<Window, String> {
+    // Only minifb's `none` requests WS_POPUP. Win32 adds a caption to a zero-style window.
+    let options = WindowOptions {
+        none: true,
+        ..Default::default()
+    };
+    let window =
+        Window::new("", width as usize, height as usize, options).map_err(|e| e.to_string())?;
+    let hwnd = window.get_window_handle();
+    // SAFETY: minifb owns this HWND on the calling thread. Hide it while changing
+    // the taskbar style, then show it at the physical virtual-desktop bounds.
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) as i32);
+        if SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            left,
+            top,
+            width,
+            height,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // Esc should work before the first click, even after hiding the popup.
+        SetForegroundWindow(hwnd);
+    }
+    Ok(window)
+}
+
+#[test]
+#[ignore = "opens a selection overlay on the Windows desktop"]
+fn selection_overlay_has_no_frame_or_taskbar_entry() {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+
+    let window = selection_overlay(-24, 16, 480, 320).unwrap();
+    let hwnd = window.get_window_handle();
+    let mut origin = POINT::default();
+    let mut client = RECT::default();
+    // SAFETY: window owns the live HWND and both output structures are writable.
+    unsafe {
+        assert_ne!(ClientToScreen(hwnd, &mut origin), 0);
+        assert_ne!(GetClientRect(hwnd, &mut client), 0);
+        assert_eq!(
+            (origin.x, origin.y, client.right, client.bottom),
+            (-24, 16, 480, 320)
+        );
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let extended = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        assert_eq!(style & (WS_CAPTION | WS_THICKFRAME), 0);
+        assert_ne!(style & WS_POPUP, 0);
+        assert_ne!(extended & WS_EX_TOOLWINDOW, 0);
+        assert_ne!(extended & WS_EX_TOPMOST, 0);
+    }
 }
 
 fn snapshot(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u32>, String> {

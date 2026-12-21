@@ -473,6 +473,13 @@ enum Message {
     OpenAiUrl(String),
     OpenAiModel(String),
     KeyAction(keychain::Slot, keychain::Action),
+    #[cfg(windows)]
+    KeysStored(
+        window::Id,
+        bool,
+        Vec<(String, keychain::Secret)>,
+        Result<(), String>,
+    ),
     KeyResult(
         keychain::Slot,
         String,
@@ -525,6 +532,15 @@ impl App {
             Ok(p) => (p, None),
             Err(e) => (Preferences::default(), Some(e)),
         };
+        // Restore before opening the first window, handling a URL or starting the listener.
+        #[cfg(windows)]
+        let (credentials, notice) = {
+            let (keys, warning) =
+                keychain::restore(&preferences, transio_services::credentials::load);
+            (keys, notice.or(warning))
+        };
+        #[cfg(not(windows))]
+        let credentials = Credentials::default();
         let (records, notice) = match records::Records::load() {
             Ok(records) => (records, notice),
             Err(e) => (records::Records::default(), Some(e)),
@@ -601,7 +617,7 @@ impl App {
             preferences,
             shortcuts,
             pending_keys: Default::default(),
-            credentials: Credentials::default(),
+            credentials,
             editing: None,
 
             languages: Vec::new(),
@@ -1633,6 +1649,20 @@ impl App {
             Message::Retry(i) => return self.lookup(i),
             #[cfg(target_os = "linux")]
             Message::ShortcutError(e) => self.shortcuts.unavailable.push(e),
+            #[cfg(windows)]
+            Message::KeysStored(session, close, changes, result) => {
+                for (id, _) in &changes {
+                    self.pending_keys.remove(id);
+                }
+                if self.settings_id != Some(session) {
+                    return Task::none();
+                }
+                if let Err(error) = result {
+                    self.current.notice = Some(error);
+                    return Task::none();
+                }
+                return self.save_with_keys(close, &changes);
+            }
             Message::KeyAction(slot, action) => {
                 if let Some((p, keys)) = &self.editing {
                     match slot.id(p) {

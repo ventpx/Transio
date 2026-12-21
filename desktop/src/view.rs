@@ -805,7 +805,7 @@ fn key_buttons<'a>(app: &App, slot: Slot, can_save: bool) -> Ui<'a> {
         .as_ref()
         .and_then(|(p, _)| slot.id(p).ok())
         .is_some_and(|id| app.pending_keys.contains(&id));
-    row![
+    let buttons = row![
         subtle(
             l("Load saved key", "读取密钥"),
             available.then_some(Message::KeyAction(slot, KeyAction::Load))
@@ -820,8 +820,19 @@ fn key_buttons<'a>(app: &App, slot: Slot, can_save: bool) -> Ui<'a> {
         )
     ]
     .spacing(4)
-    .wrap()
-    .into()
+    .wrap();
+    #[cfg(windows)]
+    let buttons = column![
+        buttons,
+        text(l(
+            "Saving settings stores keys in Windows Credential Manager. Transio loads them at startup.",
+            "保存设置时，密钥会存入 Windows 凭据管理器，下次启动时自动读取。"
+        ))
+        .size(12)
+        .style(theme::caption)
+    ]
+    .spacing(4);
+    buttons.into()
 }
 mod form;
 mod markdown;

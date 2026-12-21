@@ -196,7 +196,7 @@ impl Preferences {
     }
 }
 
-// Credentials apply to the current session only, independently of saved settings.
+// Keep secrets out of serialized preferences. The system key store owns persistence.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
     pub openai: String,

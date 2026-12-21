@@ -53,6 +53,14 @@ impl App {
     }
 
     pub fn save_preferences(&mut self, close_after_save: bool) -> Task<Message> {
+        self.save_with_keys(close_after_save, &[])
+    }
+
+    pub(super) fn save_with_keys(
+        &mut self,
+        close_after_save: bool,
+        #[allow(unused_variables)] stored: &[(String, keychain::Secret)],
+    ) -> Task<Message> {
         let Some((p, keys)) = &self.editing else {
             return Task::none();
         };
@@ -72,6 +80,42 @@ impl App {
                 .into(),
             );
             return Task::none();
+        }
+        #[cfg(windows)]
+        if let Some(session) = self.settings_id {
+            if !self.pending_keys.is_empty() {
+                self.current.notice = Some(
+                    self.label("Waiting for the key store.", "正在访问系统密钥库。")
+                        .into(),
+                );
+                return Task::none();
+            }
+            let changes = match keychain::changes(&self.preferences, &self.credentials, p, keys) {
+                Ok(changes) => changes,
+                Err(error) => {
+                    self.current.notice = Some(error);
+                    return Task::none();
+                }
+            };
+            if !stored.is_empty() && changes != stored {
+                self.current.notice = Some(
+                    self.label("Keys changed. Save again.", "密钥已更改，请重新保存。")
+                        .into(),
+                );
+                return Task::none();
+            }
+            if stored.is_empty() && !changes.is_empty() {
+                self.pending_keys
+                    .extend(changes.iter().map(|(id, _)| id.clone()));
+                return Task::future(async move {
+                    let batch = changes.clone();
+                    let result = tokio::task::spawn_blocking(move || keychain::persist(&batch))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    Message::KeysStored(session, close_after_save, changes, result)
+                });
+            }
         }
         let mut shortcuts_changed = false;
         #[cfg(target_os = "macos")]
