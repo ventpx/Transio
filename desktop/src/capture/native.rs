@@ -39,6 +39,13 @@ pub struct Region {
     pub h: u32,
 }
 impl Region {
+    pub fn selection(&self, img: &Arc<RgbaImage>) -> Result<Arc<RgbaImage>, String> {
+        if self.x == 0 && self.y == 0 && (self.w, self.h) == img.dimensions() {
+            return Ok(Arc::clone(img));
+        }
+        self.cut(img).map(Arc::new)
+    }
+
     pub fn cut(&self, img: &RgbaImage) -> Result<RgbaImage, String> {
         if self.w == 0
             || self.h == 0
@@ -376,8 +383,19 @@ pub fn place(id: Id, screen: &Screen) -> Task<Action> {
         // Position in physical pixels. The window may initially be on a
         // different monitor with a different logical scale.
         unsafe {
+            use windows_sys::Win32::Graphics::Dwm::{
+                DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
+            };
+            let hwnd = raw.hwnd.get() as _;
+            let disabled = 1i32;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED as _,
+                (&raw const disabled).cast(),
+                size_of::<i32>() as u32,
+            );
             SetWindowPos(
-                raw.hwnd.get() as _,
+                hwnd,
                 HWND_TOPMOST,
                 (b.x * scale).round() as i32,
                 (b.y * scale).round() as i32,

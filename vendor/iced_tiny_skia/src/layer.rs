@@ -255,34 +255,43 @@ impl Layer {
             },
         );
 
-        let primitives = damage::list(
+        let bounds = |item: &Item<Primitive>| match item {
+            Item::Live(primitive) => vec![primitive.visible_bounds()],
+            Item::Group(primitives, clip, transform) => primitives
+                .iter()
+                .filter_map(|p| {
+                    (p.visible_bounds() * *transform)
+                        .expand(1.0)
+                        .intersection(clip)
+                })
+                .collect(),
+            Item::Cached(_, bounds, _) => vec![*bounds],
+        };
+        let primitives = damage::diff(
             &previous.primitives,
             &current.primitives,
-            |item| match item {
-                Item::Live(primitive) => vec![primitive.visible_bounds()],
-                Item::Group(primitives, group_bounds, transformation) => {
-                    primitives
-                        .as_slice()
-                        .iter()
-                        .map(Primitive::visible_bounds)
-                        .map(|bounds| bounds * *transformation)
-                        .filter_map(|bounds| bounds.intersection(group_bounds))
-                        .collect()
+            bounds,
+            |a, b| match (a, b) {
+                (Item::Live(a), Item::Live(b)) if a == b => vec![],
+                (Item::Cached(a, ba, ta), Item::Cached(b, bb, tb))
+                    if Arc::ptr_eq(a, b) && ba == bb && ta == tb =>
+                {
+                    vec![]
                 }
-                Item::Cached(_primitives, bounds, _transformation) => {
-                    vec![*bounds]
+                (Item::Group(a, ba, ta), Item::Group(b, bb, tb))
+                    if ba == bb && ta == tb =>
+                {
+                    damage::diff(
+                        a,
+                        b,
+                        |p| vec![p.visible_bounds()],
+                        Primitive::damage,
+                    )
+                    .into_iter()
+                    .filter_map(|r| (r * *ta).expand(1.0).intersection(ba))
+                    .collect()
                 }
-            },
-            |primitive_a, primitive_b| match (primitive_a, primitive_b) {
-                (
-                    Item::Cached(cache_a, bounds_a, transformation_a),
-                    Item::Cached(cache_b, bounds_b, transformation_b),
-                ) => {
-                    Arc::ptr_eq(cache_a, cache_b)
-                        && bounds_a == bounds_b
-                        && transformation_a == transformation_b
-                }
-                _ => false,
+                _ => bounds(a).into_iter().chain(bounds(b)).collect(),
             },
         );
 

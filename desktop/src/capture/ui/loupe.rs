@@ -259,30 +259,33 @@ impl canvas::Program<Action, Theme> for Loupe<'_> {
             &swatch,
             canvas::Stroke::default().with_color(Color::WHITE.scale_alpha(0.6)),
         );
-        let mut label = |content: String, x, y, size, alpha| {
-            frame.fill_text(canvas::Text {
-                content,
-                position: point(x, y),
-                size: iced::Pixels(size),
-                color: Color::WHITE.scale_alpha(alpha),
-                shaping: iced::widget::text::Shaping::Advanced,
-                ..Default::default()
-            });
-        };
-        label(sample.value(state.shift), 34., 104., 13., 1.);
-        let (x, y) = sample.coordinates;
-        label(format!("X {x}   Y {y}"), 12., 127., 12., 0.8);
-        let hint = if state.copied {
-            lang.l("Copied", "已复制颜色")
-        } else if state.shift {
-            lang.l(
-                "C  Copy   ·   Release for RGB",
-                "C 复制  ·  松开 Shift 看 RGB",
-            )
-        } else {
-            lang.l("C  Copy   ·   Shift  HEX", "C 复制颜色  ·  Shift 看 HEX")
-        };
-        label(hint.into(), 12., 148., 11., 0.88);
+        // Limit text damage to the panel while the pointer moves.
+        frame.with_clip(Rectangle::new(at, Size::new(176., 176.)), |frame| {
+            let mut label = |content: String, x, y, size, alpha| {
+                frame.fill_text(canvas::Text {
+                    content,
+                    position: point(x, y),
+                    size: iced::Pixels(size),
+                    color: Color::WHITE.scale_alpha(alpha),
+                    shaping: iced::widget::text::Shaping::Advanced,
+                    ..Default::default()
+                });
+            };
+            label(sample.value(state.shift), 34., 104., 13., 1.);
+            let (x, y) = sample.coordinates;
+            label(format!("X {x}   Y {y}"), 12., 127., 12., 0.8);
+            let hint = if state.copied {
+                lang.l("Copied", "已复制颜色")
+            } else if state.shift {
+                lang.l(
+                    "C  Copy   ·   Release for RGB",
+                    "C 复制  ·  松开 Shift 看 RGB",
+                )
+            } else {
+                lang.l("C  Copy   ·   Shift  HEX", "C 复制颜色  ·  Shift 看 HEX")
+            };
+            label(hint.into(), 12., 148., 11., 0.88);
+        });
         vec![frame.into_geometry()]
     }
 }

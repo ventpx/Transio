@@ -33,7 +33,7 @@ impl Engine {
         background: &Background,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask<'_>,
         clip_bounds: Rectangle,
     ) {
         let physical_bounds = quad.bounds * transformation;
@@ -74,7 +74,7 @@ impl Engine {
             if !covered {
                 draw_shadow(
                     pixels,
-                    clip_mask,
+                    clip_mask.get(clip_bounds),
                     area,
                     quad.shadow,
                     physical_bounds,
@@ -87,10 +87,19 @@ impl Engine {
         if !draw_body {
             return;
         }
+        // A flat backdrop covering the damage needs no full-window mask.
+        if border_width == 0.0
+            && fill_border_radius == [0.0; 4]
+            && clip_bounds.is_within(&physical_bounds)
+            && let Background::Color(color) = background
+        {
+            fill_rect(pixels, clip_bounds, into_color(*color));
+            return;
+        }
         // Use the same masked antialiasing for full and partial shadowed frames.
         let clip_mask = (shadow_area.is_some()
             || !physical_bounds.is_within(&clip_bounds))
-        .then_some(clip_mask as &_);
+        .then(|| clip_mask.get(clip_bounds));
         let path = rounded_rectangle(quad.bounds, fill_border_radius);
 
         pixels.fill_path(
@@ -271,7 +280,7 @@ impl Engine {
         text: &Text,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask<'_>,
         clip_bounds: Rectangle,
     ) {
         match text {
@@ -297,13 +306,8 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+                    .then(|| clip_mask.get(clip_bounds));
 
                 self.text_pipeline.draw_paragraph(
                     paragraph,
@@ -335,13 +339,8 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+                    .then(|| clip_mask.get(clip_bounds));
 
                 self.text_pipeline.draw_editor(
                     editor,
@@ -370,13 +369,8 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+                    .then(|| clip_mask.get(clip_bounds));
 
                 self.text_pipeline.draw_cached(
                     content,
@@ -417,10 +411,7 @@ impl Engine {
                 }
 
                 let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then(|| {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        &*clip_mask
-                    });
+                    .then(|| clip_mask.get(clip_bounds));
                 self.text_pipeline.draw_raw(
                     &buffer,
                     raw.position,
@@ -438,10 +429,17 @@ impl Engine {
         primitive: &Primitive,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask<'_>,
         clip_bounds: Rectangle,
     ) {
         match primitive {
+            Primitive::SolidRect(bounds, color) => {
+                if let Some(area) =
+                    (*bounds * transformation).intersection(&clip_bounds)
+                {
+                    fill_rect(pixels, area, *color);
+                }
+            }
             Primitive::Fill { path, paint, rule } => {
                 let physical_bounds = {
                     let bounds = path.bounds();
@@ -459,7 +457,7 @@ impl Engine {
                 }
 
                 let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
+                    .then(|| clip_mask.get(clip_bounds));
 
                 pixels.fill_path(
                     path,
@@ -490,7 +488,7 @@ impl Engine {
                 }
 
                 let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
+                    .then(|| clip_mask.get(clip_bounds));
 
                 pixels.stroke_path(
                     path,
@@ -508,7 +506,7 @@ impl Engine {
         image: &Image,
         _transformation: Transformation,
         _pixels: &mut tiny_skia::PixmapMut<'_>,
-        _clip_mask: &mut tiny_skia::Mask,
+        _clip_mask: &mut ClipMask<'_>,
         _clip_bounds: Rectangle,
     ) {
         #[cfg(any(feature = "image", feature = "svg"))]
@@ -526,12 +524,7 @@ impl Engine {
             if !clip.intersects(&bounds) {
                 return;
             }
-            if bounds.is_within(&clip) {
-                None
-            } else {
-                adjust_clip_mask(_clip_mask, clip);
-                Some(_clip_mask as &_)
-            }
+            (!bounds.is_within(&clip)).then_some((_clip_mask, clip))
         };
 
         match image {
@@ -577,7 +570,7 @@ impl Engine {
                     svg.opacity,
                     _pixels,
                     transform,
-                    clip_mask,
+                    clip_mask.map(|(mask, bounds)| mask.get(bounds)),
                 );
             }
             #[cfg(not(feature = "image"))]
@@ -603,6 +596,33 @@ impl Engine {
 
         #[cfg(feature = "svg")]
         self.vector_pipeline.trim_cache();
+    }
+}
+
+fn fill_rect(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    r: Rectangle,
+    color: tiny_skia::Color,
+) {
+    // Snap endpoints together so adjacent dimmed strips meet exactly.
+    if let Some(r) = r.snap()
+        && let Some(rect) = tiny_skia::Rect::from_xywh(
+            r.x as f32,
+            r.y as f32,
+            r.width as f32,
+            r.height as f32,
+        )
+    {
+        pixels.fill_rect(
+            rect,
+            &tiny_skia::Paint {
+                shader: tiny_skia::Shader::SolidColor(color),
+                anti_alias: false,
+                ..Default::default()
+            },
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -876,7 +896,28 @@ fn rounded_box_sdf(
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
 }
 
-pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
+// Most layers in a damage pass share a clip. Populate the screen-sized
+// mask only for primitives that actually cross it, once per distinct clip.
+pub struct ClipMask<'a> {
+    mask: &'a mut tiny_skia::Mask,
+    bounds: Option<Rectangle>,
+}
+
+impl<'a> ClipMask<'a> {
+    pub fn new(mask: &'a mut tiny_skia::Mask) -> Self {
+        Self { mask, bounds: None }
+    }
+
+    pub fn get(&mut self, bounds: Rectangle) -> &tiny_skia::Mask {
+        if self.bounds != Some(bounds) {
+            adjust_clip_mask(self.mask, bounds);
+            self.bounds = Some(bounds);
+        }
+        self.mask
+    }
+}
+
+fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     if bounds
         == Rectangle::with_size(Size::new(
             clip_mask.width() as f32,

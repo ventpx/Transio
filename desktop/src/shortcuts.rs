@@ -154,7 +154,7 @@ impl Shortcuts {
                 let _ = send.try_send(*index);
             }
         }));
-        // A bad experimental binding in an imported config must not
+        // A bad capture binding in an imported config must not
         // disable the existing translation shortcuts at launch.
         let parsed = parse(keys).or_else(|error| {
             if keys.len() == COUNT + 1 {

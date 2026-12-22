@@ -120,13 +120,24 @@ impl geometry::frame::Backend for Frame {
         size: Size,
         fill: impl Into<Fill>,
     ) {
+        let fill = fill.into();
+        if self.transform.is_identity()
+            && let Style::Solid(color) = fill.style
+            && size.width > 0.0
+            && size.height > 0.0
+        {
+            self.primitives.push(Primitive::SolidRect(
+                Rectangle::new(top_left, size),
+                crate::engine::into_color(color),
+            ));
+            return;
+        }
+
         let Some(path) = convert_path(&Path::rectangle(top_left, size))
             .and_then(|path| path.transform(self.transform))
         else {
             return;
         };
-
-        let fill = fill.into();
 
         let mut paint = tiny_skia::Paint {
             anti_alias: false,
@@ -231,7 +242,7 @@ impl geometry::frame::Backend for Frame {
                 align_x: text.align_x,
                 align_y: text.align_y,
                 shaping: text.shaping,
-                clip_bounds: Rectangle::with_size(Size::INFINITE),
+                clip_bounds: self.clip_bounds,
             });
         } else {
             text.draw_with(|path, color| self.fill(&path, color));

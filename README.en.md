@@ -48,7 +48,7 @@ On macOS, grant Accessibility permission to read selections and Screen Recording
 
 ## Capture and annotate
 
-In **Settings → Capture**, turn on **Enable experimental capture** and save. Choose **Capture & Annotate** from the system tray or menu bar. This tool works independently of screenshot translation. Selecting a region does not automatically start OCR or translation.
+In **Settings → Capture**, turn on **Enable capture** and save. Choose **Capture & Annotate** from the system tray or menu bar. This tool works independently of screenshot translation. Selecting a region does not automatically start OCR or translation.
 
 ![Annotation toolbar in Chinese showing line styles, color presets, the color wheel, and an 8 px stroke](docs/images/capture-toolbar.png)
 

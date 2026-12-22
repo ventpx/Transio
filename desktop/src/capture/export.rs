@@ -97,7 +97,7 @@ impl Export {
             None
         };
         Ok(Some(Arc::new(Rendered {
-            img,
+            img: Arc::new(img),
             png,
             thumbnail,
             link,

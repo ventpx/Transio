@@ -219,6 +219,30 @@ pub fn present(
             &damage,
             background_color,
         );
+
+        // Win32 softbuffer issues one BitBlt per rectangle. Keep a full
+        // present for expose events, initial frames and fragmented updates.
+        #[cfg(target_os = "windows")]
+        if damage.len() <= 8 && damage.first() != Some(&full) {
+            let regions = damage
+                .iter()
+                .filter_map(|bounds| {
+                    let r = crate::physical_damage(*bounds, viewport).snap()?;
+                    Some(softbuffer::Rect {
+                        x: r.x,
+                        y: r.y,
+                        width: NonZeroU32::new(r.width)?,
+                        height: NonZeroU32::new(r.height)?,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !regions.is_empty() {
+                on_pre_present();
+                return buffer
+                    .present_with_damage(&regions)
+                    .map_err(|_| compositor::SurfaceError::Lost);
+            }
+        }
     }
 
     on_pre_present();

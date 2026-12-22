@@ -1,9 +1,10 @@
-//! Freeze the virtual desktop, then let the user drag a rectangle on a CPU-backed GDI window.
-use minifb::{CursorStyle, Key, MouseButton, MouseMode, Window, WindowOptions};
-use std::{mem::size_of, path::Path, ptr};
+//! Freeze the virtual desktop once, then repaint only the changing selection.
+use std::{cell::Cell, mem::size_of, path::Path, ptr};
 use windows_sys::Win32::{
-    Graphics::Gdi::*,
-    UI::{HiDpi::*, WindowsAndMessaging::*},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::{Dwm::*, Gdi::*},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 /// Win32 gives screen coordinates in physical pixels while this thread is per-monitor DPI aware.
@@ -33,93 +34,307 @@ fn choose_region(path: &Path) -> Result<(), String> {
     if width <= 0 || height <= 0 {
         return Err("No display available.".into());
     }
-    let pixels = snapshot(left, top, width, height)?;
-    let (w, h) = (width as usize, height as usize);
-    let dimmed: Vec<u32> = pixels.iter().map(|p| (p & 0xfefefe) >> 1).collect();
-    let mut frame = dimmed.clone();
-    let mut window = selection_overlay(left, top, width, height)?;
-    window.set_cursor_style(CursorStyle::Crosshair);
-    window.set_target_fps(30);
-    let mut start = None;
-    while window.is_open() && !window.is_key_down(Key::Escape) {
-        if let Some((x, y)) = window.get_mouse_pos(MouseMode::Clamp) {
-            let cursor = ((x as usize).min(w - 1), (y as usize).min(h - 1));
-            let down = window.get_mouse_down(MouseButton::Left);
-            if down && start.is_none() {
-                start = Some(cursor);
+    let desktop = Desktop::snapshot(left, top, width, height)?;
+    let hwnd = selection_overlay(left, top, width, height)?;
+    // SAFETY: the window and the borrowed desktop live on this thread. Clear
+    // the pointer before destruction, including on cancellation.
+    let rect = unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const desktop) as isize);
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        SetForegroundWindow(hwnd);
+        let result = desktop.select(hwnd);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
+        result?
+    };
+    let image = desktop.crop(rect);
+    drop(desktop);
+    image.save(path).map_err(|e| e.to_string())
+}
+
+struct Desktop {
+    dc: HDC,
+    bitmap: HBITMAP,
+    pixels: *const u32,
+    black: HDC,
+    black_pixel: HBITMAP,
+    width: i32,
+    height: i32,
+    selection: Cell<RECT>,
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: deleting the memory DC deselects the bitmap before deletion.
+        unsafe {
+            DeleteDC(self.dc);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.black);
+            DeleteObject(self.black_pixel);
+        }
+    }
+}
+
+impl Desktop {
+    fn snapshot(x: i32, y: i32, w: i32, h: i32) -> Result<Self, String> {
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        // SAFETY: this top-down DIB is both the frozen source for painting and
+        // the original pixels for export. No other thread accesses its DC.
+        unsafe {
+            let screen = GetDC(ptr::null_mut());
+            if screen.is_null() {
+                return Err("Cannot open the desktop device context.".into());
             }
-            if let Some((sx, sy)) = start {
-                let (x0, x1) = (sx.min(cursor.0), sx.max(cursor.0) + 1);
-                let (y0, y1) = (sy.min(cursor.1), sy.max(cursor.1) + 1);
-                if !down {
-                    if x1 - x0 < 2 || y1 - y0 < 2 {
-                        start = None;
-                        continue;
+            let mut bits = ptr::null_mut();
+            let dc = CreateCompatibleDC(screen);
+            let bitmap =
+                CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            // GdiAlphaBlend needs a real color bitmap, not the default
+            // monochrome placeholder in a new memory DC.
+            let black = CreateCompatibleDC(screen);
+            let black_pixel = CreateCompatibleBitmap(screen, 1, 1);
+            let desktop = Self {
+                black,
+                black_pixel,
+                dc,
+                bitmap,
+                pixels: bits.cast(),
+                width: w,
+                height: h,
+                selection: Cell::default(),
+            };
+            let ok = !black.is_null()
+                && !black_pixel.is_null()
+                && !SelectObject(black, black_pixel).is_null()
+                && PatBlt(black, 0, 0, 1, 1, BLACKNESS) != 0
+                && !dc.is_null()
+                && !bitmap.is_null()
+                && !bits.is_null()
+                && !SelectObject(dc, bitmap).is_null()
+                && BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT) != 0;
+            ReleaseDC(ptr::null_mut(), screen);
+            if !ok {
+                return Err("Could not capture the virtual desktop.".into());
+            }
+            Ok(desktop)
+        }
+    }
+
+    unsafe fn paint(&self, dc: HDC, b: RECT) {
+        let (x, y, w, h) = (b.left, b.top, b.right - b.left, b.bottom - b.top);
+        let r = self.selection.get();
+        // SAFETY: caller provides a valid paint DC clipped to the dirty region.
+        unsafe {
+            BitBlt(dc, x, y, w, h, self.dc, x, y, SRCCOPY);
+            ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+            GdiAlphaBlend(
+                dc,
+                x,
+                y,
+                w,
+                h,
+                self.black,
+                0,
+                0,
+                1,
+                1,
+                BLENDFUNCTION {
+                    SourceConstantAlpha: 128,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    fn crop(&self, r: RECT) -> image::RgbImage {
+        // SAFETY: selection coordinates are clamped to the DIB. Finish all
+        // pending GDI accesses before reading the packed, 32-bit scanlines.
+        unsafe {
+            GdiFlush();
+            let pixels =
+                std::slice::from_raw_parts(self.pixels, self.width as usize * self.height as usize);
+            image::RgbImage::from_fn(
+                (r.right - r.left) as u32,
+                (r.bottom - r.top) as u32,
+                |x, y| {
+                    let i = (r.top as usize + y as usize) * self.width as usize
+                        + r.left as usize
+                        + x as usize;
+                    let p = pixels[i];
+                    image::Rgb([(p >> 16) as u8, (p >> 8) as u8, p as u8])
+                },
+            )
+        }
+    }
+
+    fn select(&self, hwnd: HWND) -> Result<RECT, String> {
+        let mut start = None;
+        let mut msg = MSG::default();
+        // SAFETY: wait for local window events; a static desktop needs no timer.
+        unsafe {
+            while GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
+                let x = (msg.lParam as i16 as i32).clamp(0, self.width - 1);
+                let y = ((msg.lParam >> 16) as i16 as i32).clamp(0, self.height - 1);
+                match msg.message {
+                    WM_KEYDOWN | WM_SYSKEYDOWN if msg.wParam == VK_ESCAPE as usize => break,
+                    WM_CLOSE | WM_CANCELMODE | WM_RBUTTONDOWN => break,
+                    WM_LBUTTONDOWN => {
+                        SetCapture(hwnd);
+                        start = Some((x, y));
                     }
-                    let mut image = image::RgbImage::new((x1 - x0) as u32, (y1 - y0) as u32);
-                    for (x, y, out) in image.enumerate_pixels_mut() {
-                        let p = pixels[(y0 + y as usize) * w + x0 + x as usize];
-                        *out = image::Rgb([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+                    WM_MOUSEMOVE | WM_LBUTTONUP => {
+                        let Some((sx, sy)) = start else { continue };
+                        let mut rect = RECT {
+                            left: x.min(sx),
+                            top: y.min(sy),
+                            right: x.max(sx) + 1,
+                            bottom: y.max(sy) + 1,
+                        };
+                        if msg.message == WM_LBUTTONUP {
+                            ReleaseCapture();
+                            if sx != x && sy != y {
+                                return Ok(rect);
+                            }
+                            start = None;
+                            rect = RECT::default();
+                        }
+                        let previous = self.selection.replace(rect);
+                        let changed = CreateRectRgnIndirect(&previous);
+                        let next = CreateRectRgnIndirect(&rect);
+                        CombineRgn(changed, changed, next, RGN_XOR);
+                        InvalidateRgn(hwnd, changed, 0);
+                        DeleteObject(changed);
+                        DeleteObject(next);
                     }
-                    return image.save(path).map_err(|e| e.to_string());
-                }
-                frame.copy_from_slice(&dimmed);
-                for y in y0..y1 {
-                    frame[y * w + x0..y * w + x1].copy_from_slice(&pixels[y * w + x0..y * w + x1]);
+                    _ => {
+                        DispatchMessageW(&msg);
+                    }
                 }
             }
         }
-        window
-            .update_with_buffer(&frame, w, h)
-            .map_err(|e| e.to_string())?;
+        Err("Screen capture cancelled.".into())
     }
-    Err("Screen capture cancelled.".into())
 }
 
-fn selection_overlay(left: i32, top: i32, width: i32, height: i32) -> Result<Window, String> {
-    // Only minifb's `none` requests WS_POPUP. Win32 adds a caption to a zero-style window.
-    let options = WindowOptions {
-        none: true,
-        ..Default::default()
-    };
-    let window =
-        Window::new("", width as usize, height as usize, options).map_err(|e| e.to_string())?;
-    let hwnd = window.get_window_handle();
-    // SAFETY: minifb owns this HWND on the calling thread. Hide it while changing
-    // the taskbar style, then show it at the physical virtual-desktop bounds.
+unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: userdata points to the borrowed Desktop only while the caller
+    // owns the window. BeginPaint clips both operations to the invalid region.
     unsafe {
-        ShowWindow(hwnd, SW_HIDE);
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) as i32);
-        if SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
+        // A synchronous close (Alt+F4) must wake the waiting selection loop.
+        if msg == WM_CLOSE {
+            PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            return 0;
+        }
+        if msg == WM_PAINT {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let desktop = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Desktop;
+            if let Some(source) = desktop.as_ref() {
+                source.paint(dc, paint.rcPaint);
+            }
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+
+fn selection_overlay(left: i32, top: i32, width: i32, height: i32) -> Result<HWND, String> {
+    // SAFETY: the class, cursor and window procedure remain valid for the
+    // process lifetime. Create hidden with final position and styles.
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(overlay_proc),
+            hInstance: GetModuleHandleW(ptr::null()),
+            hCursor: LoadCursorW(ptr::null_mut(), IDC_CROSS),
+            lpszClassName: windows_sys::w!("TransioCaptureOverlay"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            class.lpszClassName,
+            ptr::null(),
+            WS_POPUP,
             left,
             top,
             width,
             height,
-            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        ) == 0
-        {
+            ptr::null_mut(),
+            ptr::null_mut(),
+            class.hInstance,
+            ptr::null(),
+        );
+        if hwnd.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        // Esc should work before the first click, even after hiding the popup.
-        SetForegroundWindow(hwnd);
+        let disabled = 1i32;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED as _,
+            (&raw const disabled).cast(),
+            size_of::<i32>() as u32,
+        );
+        Ok(hwnd)
     }
-    Ok(window)
 }
 
 #[test]
-#[ignore = "opens a selection overlay on the Windows desktop"]
+fn hidden_overlay_preserves_reverse_drag_pixels_and_can_cancel() {
+    let desktop = Desktop::snapshot(0, 0, 8, 8).unwrap();
+    let hwnd = selection_overlay(0, 0, 8, 8).unwrap();
+    // SAFETY: draw a synthetic sample into our own memory DC and send messages
+    // only to this thread's hidden window.
+    unsafe {
+        assert_ne!(SetPixelV(desktop.dc, 2, 3, 0x00332211), 0);
+        for (event, pos) in [
+            (WM_LBUTTONDOWN, 6 | (7 << 16)),
+            (WM_MOUSEMOVE, 4 | (5 << 16)),
+            (WM_LBUTTONUP, 2 | (3 << 16)),
+        ] {
+            assert_ne!(PostMessageW(hwnd, event, 0, pos), 0);
+        }
+        let rect = desktop.select(hwnd).unwrap();
+        desktop.selection.set(rect);
+        let output = Desktop::snapshot(0, 0, 8, 8).unwrap();
+        assert_ne!(SetPixelV(desktop.dc, 1, 1, 0x705040), 0);
+        desktop.paint(
+            output.dc,
+            RECT {
+                right: 8,
+                bottom: 8,
+                ..Default::default()
+            },
+        );
+        SelectClipRgn(output.dc, ptr::null_mut());
+        assert_eq!(GetPixel(output.dc, 1, 1), 0x382820);
+        assert_eq!(GetPixel(output.dc, 2, 3), 0x332211);
+        let image = desktop.crop(rect);
+        assert_eq!(image.dimensions(), (5, 5));
+        assert_eq!(image[(0, 0)].0, [17, 34, 51]);
+        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 0), 0);
+        assert!(desktop.select(hwnd).is_err());
+        DestroyWindow(hwnd);
+    }
+}
+
+#[test]
 fn selection_overlay_has_no_frame_or_taskbar_entry() {
     use windows_sys::Win32::Foundation::{POINT, RECT};
 
-    let window = selection_overlay(-24, 16, 480, 320).unwrap();
-    let hwnd = window.get_window_handle();
+    let hwnd = selection_overlay(-24, 16, 480, 320).unwrap();
+
     let mut origin = POINT::default();
     let mut client = RECT::default();
-    // SAFETY: window owns the live HWND and both output structures are writable.
+    // SAFETY: this test owns the hidden HWND and both output structures are writable.
     unsafe {
+        assert_eq!(IsWindowVisible(hwnd), 0);
         assert_ne!(ClientToScreen(hwnd, &mut origin), 0);
         assert_ne!(GetClientRect(hwnd, &mut client), 0);
         assert_eq!(
@@ -132,59 +347,6 @@ fn selection_overlay_has_no_frame_or_taskbar_entry() {
         assert_ne!(style & WS_POPUP, 0);
         assert_ne!(extended & WS_EX_TOOLWINDOW, 0);
         assert_ne!(extended & WS_EX_TOPMOST, 0);
+        DestroyWindow(hwnd);
     }
-}
-
-fn snapshot(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u32>, String> {
-    let mut pixels = vec![
-        0u32;
-        (w as usize)
-            .checked_mul(h as usize)
-            .ok_or("Display is too large.")?
-    ];
-    // SAFETY: every GDI object is released below. The destination bitmap is detached before
-    // GetDIBits, and its 32-bit top-down rows exactly match the preallocated u32 buffer.
-    unsafe {
-        let screen = GetDC(ptr::null_mut());
-        if screen.is_null() {
-            return Err("Cannot open the desktop device context.".into());
-        }
-        let memory = CreateCompatibleDC(screen);
-        let bitmap = CreateCompatibleBitmap(screen, w, h);
-        let mut copied = 0;
-        if !memory.is_null() && !bitmap.is_null() {
-            let previous = SelectObject(memory, bitmap);
-            let ok = BitBlt(memory, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
-            SelectObject(memory, previous);
-            if ok != 0 {
-                let mut info: BITMAPINFO = std::mem::zeroed();
-                info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-                info.bmiHeader.biWidth = w;
-                info.bmiHeader.biHeight = -h;
-                info.bmiHeader.biPlanes = 1;
-                info.bmiHeader.biBitCount = 32;
-                info.bmiHeader.biCompression = BI_RGB;
-                copied = GetDIBits(
-                    screen,
-                    bitmap,
-                    0,
-                    h as u32,
-                    pixels.as_mut_ptr().cast(),
-                    &mut info,
-                    DIB_RGB_COLORS,
-                );
-            }
-        }
-        if !bitmap.is_null() {
-            DeleteObject(bitmap);
-        }
-        if !memory.is_null() {
-            DeleteDC(memory);
-        }
-        ReleaseDC(ptr::null_mut(), screen);
-        if copied != h {
-            return Err("Could not capture the virtual desktop.".into());
-        }
-    }
-    Ok(pixels)
 }

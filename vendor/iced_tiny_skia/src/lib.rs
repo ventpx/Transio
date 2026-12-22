@@ -77,8 +77,9 @@ impl Renderer {
 
         self.layers.flush();
 
+        let clip_mask = &mut engine::ClipMask::new(clip_mask);
         for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
+            let damage_bounds = physical_damage(damage_bounds, viewport);
 
             let color = engine::into_color(background_color);
             if damage_bounds
@@ -120,7 +121,6 @@ impl Renderer {
                 };
 
                 if !layer.quads.is_empty() {
-                    engine::adjust_clip_mask(clip_mask, layer_bounds);
                     let render_span = debug::render(debug::Primitive::Quad);
                     for (quad, background) in &layer.quads {
                         self.engine.draw_quad(
@@ -145,8 +145,6 @@ impl Renderer {
                         else {
                             continue;
                         };
-
-                        engine::adjust_clip_mask(clip_mask, group_bounds);
 
                         for primitive in group.as_slice() {
                             self.engine.draw_primitive(
@@ -201,6 +199,21 @@ impl Renderer {
         }
 
         self.engine.trim();
+    }
+}
+
+// Use the same outward rounding for clearing, clipping and presenting.
+// Otherwise a fractional drag can leave a row of undimmed desktop pixels.
+fn physical_damage(bounds: Rectangle, viewport: &Viewport) -> Rectangle {
+    let r = bounds * viewport.scale_factor();
+    let size = viewport.physical_size();
+    let x = r.x.floor().max(0.0);
+    let y = r.y.floor().max(0.0);
+    Rectangle {
+        x,
+        y,
+        width: (r.x + r.width).ceil().min(size.width as f32) - x,
+        height: (r.y + r.height).ceil().min(size.height as f32) - y,
     }
 }
 
@@ -487,6 +500,53 @@ mod tests {
                 blur_radius: 10.,
             },
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fractional_drag_only_repaints_the_changed_strip() {
+        let viewport = Viewport::with_physical_size(Size::new(320, 240), 2.);
+        let full = Rectangle::with_size(viewport.logical_size());
+        let mut mask = tiny_skia::Mask::new(320, 240).unwrap();
+        let mut pixels = tiny_skia::Pixmap::new(320, 240).unwrap();
+        let mut renderer = Renderer::new(Font::DEFAULT, Pixels(14.));
+        let mut last = Layer::default();
+        for x in [74.12, 75.36, 75.36, 69.81] {
+            renderer.reset(full);
+            let (layer, transform) = renderer.layers.current_mut();
+            layer.draw_primitive_group(
+                vec![Primitive::SolidRect(
+                    Rectangle {
+                        x,
+                        width: full.width - x,
+                        ..full
+                    },
+                    engine::into_color(Color::BLACK.scale_alpha(0.48)),
+                )],
+                full,
+                transform,
+            );
+            let damage = Layer::damage(&last, layer);
+            if last.bounds == full {
+                assert!(damage.iter().all(|r| r.width < 9.0));
+            }
+            last = layer.clone();
+            renderer.draw(
+                &mut pixels.as_mut(),
+                &mut mask,
+                &viewport,
+                &damage,
+                Color::WHITE,
+            );
+            let mut fresh = tiny_skia::Pixmap::new(320, 240).unwrap();
+            renderer.draw(
+                &mut fresh.as_mut(),
+                &mut mask,
+                &viewport,
+                &[full],
+                Color::WHITE,
+            );
+            assert_eq!(pixels, fresh);
         }
     }
 

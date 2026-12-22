@@ -168,12 +168,14 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
                 &canvas::Path::rounded_rectangle(at, Size::new(128., 24.), 7.into()),
                 Color::BLACK.scale_alpha(0.73),
             );
-            frame.fill_text(canvas::Text {
-                content: format!("{} × {} px", region.w, region.h),
-                position: at + iced::Vector::new(9., 4.),
-                color: Color::WHITE,
-                size: 12.into(),
-                ..Default::default()
+            frame.with_clip(Rectangle::new(at, Size::new(128., 24.)), |frame| {
+                frame.fill_text(canvas::Text {
+                    content: format!("{} × {} px", region.w, region.h),
+                    position: at + iced::Vector::new(9., 4.),
+                    color: Color::WHITE,
+                    size: 12.into(),
+                    ..Default::default()
+                });
             });
         }
         vec![frame.into_geometry()]

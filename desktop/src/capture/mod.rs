@@ -56,8 +56,15 @@ impl Default for Config {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn handle(img: &RgbaImage) -> Handle {
-    Handle::from_rgba(img.width(), img.height(), img.as_raw().clone())
+fn handle(img: &Arc<RgbaImage>) -> Handle {
+    struct Pixels(Arc<RgbaImage>);
+    impl AsRef<[u8]> for Pixels {
+        fn as_ref(&self) -> &[u8] {
+            self.0.as_raw()
+        }
+    }
+    let bytes = iced::advanced::graphics::core::Bytes::from_owner(Pixels(Arc::clone(img)));
+    Handle::from_rgba(img.width(), img.height(), bytes)
 }
 fn clipboard(
     f: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
@@ -160,7 +167,7 @@ pub enum Action {
 }
 #[derive(Debug)]
 pub struct Rendered {
-    img: RgbaImage,
+    img: Arc<RgbaImage>,
     png: Vec<u8>,
     thumbnail: Vec<u8>,
     link: Option<String>,
@@ -238,7 +245,7 @@ impl Session {
             return Ok(());
         }
         let new = overlay.screen.crop(rect);
-        let base = Arc::new(new.cut(&overlay.screen.pixels)?);
+        let base = new.selection(&overlay.screen.pixels)?;
         if record {
             self.editor.finish();
             self.editor.checkpoint();
@@ -350,12 +357,7 @@ impl Session {
             }
             Edit::Tool(t) => {
                 ed.finish();
-                if !t.is_mosaic() || !ed.tool.is_mosaic() {
-                    self.panel = None;
-                }
-                if t.is_line() {
-                    self.panel = Some(Panel::Properties);
-                }
+                self.panel = Some(Panel::Properties);
                 self.typing = false;
                 ed.tool = t;
                 ed.selected = None;
@@ -366,8 +368,8 @@ impl Session {
                 self.typing = ed.selected().is_some_and(|m| m.tool == Tool::Text);
                 self.panel = match ed.tool {
                     Tool::Text => Some(Panel::Properties),
-                    Tool::Select if ed.selected.is_some() => Some(Panel::Properties),
-                    _ => None,
+                    Tool::Select => ed.selected.map(|_| Panel::Properties),
+                    _ => self.panel.filter(|p| *p == Panel::Properties),
                 };
             }
             Edit::Move(p) => ed.motion(p),
@@ -764,7 +766,16 @@ impl Studio {
                         let mut tasks = vec![];
                         for screen in screens {
                             let b = screen.bounds;
-                            let (id, open) = window::open(floating(b.position(), b.size()));
+                            let (id, open) = window::open(window::Settings {
+                                // On Windows, place() shows the overlay at its final physical bounds.
+                                visible: !cfg!(target_os = "windows"),
+                                #[cfg(target_os = "windows")]
+                                platform_specific: window::settings::PlatformSpecific {
+                                    skip_taskbar: true,
+                                    ..Default::default()
+                                },
+                                ..floating(b.position(), b.size())
+                            });
                             let place = native::place(id, &screen);
                             self.screens.insert(
                                 id,
@@ -784,7 +795,7 @@ impl Studio {
                     return Ok(none);
                 };
                 let region = overlay.screen.crop(r);
-                let img = region.cut(&overlay.screen.pixels)?;
+                let img = region.selection(&overlay.screen.pixels)?;
                 if self.picking {
                     let [r, g, b, _] = img.get_pixel(0, 0).0;
                     return Ok(self
@@ -799,7 +810,7 @@ impl Studio {
                     .remove(&id)
                     .expect("the chosen overlay is still open");
                 return Ok(self.close_screens().chain(self.show_editor(
-                    Arc::new(img),
+                    img,
                     None,
                     Some((id, region, backdrop)),
                     cfg.beautify,
@@ -1117,11 +1128,12 @@ impl Studio {
                                 let scale = (240. / img.width() as f32)
                                     .min(800. / img.height() as f32)
                                     .min(1.);
-                                handle(&image::imageops::thumbnail(
+                                let thumb = image::imageops::thumbnail(
                                     img,
                                     (img.width() as f32 * scale).max(1.) as u32,
                                     (img.height() as f32 * scale).max(1.) as u32,
-                                ))
+                                );
+                                Handle::from_rgba(thumb.width(), thumb.height(), thumb.into_raw())
                             });
                             Ok((outcome, thumb, st.canvas.height()))
                         })
@@ -1246,6 +1258,17 @@ fn floating(p: Point, size: Size) -> window::Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_handle_shares_pixels_and_outlives_the_screen() {
+        let img = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([3, 4, 5, 255])));
+        let Handle::Rgba { pixels, .. } = handle(&img) else {
+            panic!()
+        };
+        assert_eq!(pixels.as_ptr(), img.as_raw().as_ptr());
+        drop(img);
+        assert_eq!(&pixels[..4], &[3, 4, 5, 255]);
+    }
 
     #[test]
     fn cancelling_a_multi_monitor_selection_discards_every_overlay() {

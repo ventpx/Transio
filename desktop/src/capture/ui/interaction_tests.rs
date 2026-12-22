@@ -97,6 +97,66 @@ impl Fixture {
 }
 
 #[test]
+fn loupe_shows_original_pixels_over_the_toolbar() {
+    use iced::advanced::{Renderer as _, renderer::Headless};
+    let mut f = Fixture::new();
+    let p = Point::new(428., 400.);
+    let mut view = f.studio.view(f.id, &f.cfg, true, true);
+    let bounds = Rectangle::with_size(Size::new(900., 680.));
+    f.tree.diff(view.as_widget());
+    let layout = view.as_widget_mut().layout(
+        &mut f.tree,
+        &f.renderer,
+        &layout::Limits::new(Size::ZERO, bounds.size()),
+    );
+    f.renderer.reset(bounds);
+    view.as_widget().draw(
+        &f.tree,
+        &mut f.renderer,
+        &Theme::new(iced::Theme::Dark),
+        &Default::default(),
+        Layout::new(&layout),
+        mouse::Cursor::Available(p),
+        &bounds,
+    );
+    let rgba = f.renderer.screenshot(Size::new(900, 680), 1., Color::BLACK);
+    // The first cell of the row below the crosshair overlaps the toolbar.
+    let i = (480 * 900 + 467) * 4;
+    let expected = f.session().base.get_pixel(476 - 9, 630 + 1);
+    assert_eq!(rgba[i..i + 4], expected.0);
+}
+
+#[test]
+fn toolbar_opens_properties_on_first_click_and_preserves_manual_collapse() {
+    let mut f = Fixture::new();
+    assert_eq!(f.session().panel, None);
+    let at = toolbar_position(
+        Size::new(900., 680.),
+        f.session().region.unwrap().rect,
+        640.,
+    );
+    let button = |index: usize| at + iced::Vector::new(22. + 34. * index as f32, 21.);
+    for (index, tool) in document::TOOLS.into_iter().enumerate() {
+        let p = button(index);
+        f.drag(p, p);
+        assert_eq!(f.session().editor.tool, tool);
+        assert_eq!(f.session().panel, Some(Panel::Properties), "{tool:?}");
+    }
+
+    f.edit(Edit::Toggle(Panel::Style));
+    let pen = button(4);
+    f.drag(pen, pen);
+    f.drag(Point::new(320., 200.), Point::new(540., 200.));
+    assert_eq!(f.session().panel, Some(Panel::Properties));
+    f.drag(pen, pen);
+    assert_eq!(f.session().panel, None);
+    f.drag(Point::new(320., 250.), Point::new(540., 250.));
+    assert_eq!(f.session().panel, None);
+    f.drag(pen, pen);
+    assert_eq!(f.session().panel, Some(Panel::Properties));
+}
+
+#[test]
 fn select_tool_keeps_all_eight_handles_and_toolbar_across_relayouts() {
     let mut f = Fixture::new();
     assert_eq!(f.session().editor.tool, Tool::Select);

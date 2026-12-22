@@ -465,7 +465,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 Message::CaptureConfig(next)
             };
             let mut settings = column![switch(
-                l("Enable experimental capture", "启用实验性截图"),
+                l("Enable capture", "启用截图"),
                 c.enabled,
                 move |v| change(|c, v| c.enabled = v, v)
             )];

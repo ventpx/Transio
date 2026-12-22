@@ -172,10 +172,7 @@ impl Session {
             (Symbol::Highlight, l("Highlight", "高亮")),
             (
                 Symbol::Mosaic,
-                l(
-                    "Mosaic · click again for options",
-                    "马赛克 · 再点切换涂抹或框选",
-                ),
+                l("Mosaic · brush or box", "马赛克 · 涂抹或框选"),
             ),
             (Symbol::Number, l("Number", "序号")),
             (Symbol::Text, l("Text", "文字")),
@@ -679,22 +676,7 @@ impl Studio {
             } else {
                 space().width(Fill).height(Fill).into()
             };
-            // Keep Handles at a stable stack index. Removing the loupe on the
-            // first drag event would discard the canvas state holding the anchor.
-            let loupe: Ui = if s.resizing.is_none()
-                && !s.busy
-                && !s.typing
-                && s.panel != Some(Panel::Color)
-                && ed.tool == Tool::Select
-            {
-                canvas(loupe::Loupe::Image(s, lang, area, scale, pad))
-                    .width(Fill)
-                    .height(Fill)
-                    .into()
-            } else {
-                space().width(Fill).height(Fill).into()
-            };
-            let mut layers = stack![background, stage, loupe];
+            let mut layers = stack![background, stage];
             if let (Some(overlay), Some(rect)) = (&s.backdrop, selection)
                 && s.zoom == 1.
                 && !s.busy
@@ -759,6 +741,15 @@ impl Studio {
                 let right = (at.x + width).max(available.min(width.max(810.)) + GAP);
                 let panel = opaque(container(extra).padding([5, 8]).style(material));
                 layers = layers.push(pin(container(panel).align_right(right - GAP)).x(GAP).y(y));
+            }
+            // The read-only loupe stays above both bars without shifting the
+            // handles' canvas state when a resize starts.
+            if !s.busy && !s.typing && s.panel != Some(Panel::Color) && ed.tool == Tool::Select {
+                layers = layers.push(
+                    canvas(loupe::Loupe::Image(s, lang, area, scale, pad))
+                        .width(Fill)
+                        .height(Fill),
+                );
             }
             layers.into()
         })
@@ -1018,13 +1009,15 @@ impl canvas::Program<Action, Theme> for Area<'_> {
                 &canvas::Path::rounded_rectangle(at, Size::new(width, 31.), 8.into()),
                 Color::from_rgba8(30, 31, 35, 0.9),
             );
-            frame.fill_text(canvas::Text {
-                content: hint,
-                position: at + iced::Vector::new(10., 6.),
-                color: Color::WHITE,
-                size: 13.into(),
-                shaping: iced::widget::text::Shaping::Advanced,
-                ..Default::default()
+            frame.with_clip(Rectangle::new(at, Size::new(width, 31.)), |frame| {
+                frame.fill_text(canvas::Text {
+                    content: hint,
+                    position: at + iced::Vector::new(10., 6.),
+                    color: Color::WHITE,
+                    size: 13.into(),
+                    shaping: iced::widget::text::Shaping::Advanced,
+                    ..Default::default()
+                });
             });
         }
         vec![frame.into_geometry()]
