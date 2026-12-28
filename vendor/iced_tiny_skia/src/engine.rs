@@ -342,15 +342,19 @@ impl Engine {
         if !clip_bounds.intersects(&physical_bounds) {
             return;
         }
-        let clip_mask = clip.get(clip_bounds);
         match primitive {
+            Primitive::SolidRect(_, color) => {
+                if let Some(area) = physical_bounds.intersection(&clip_bounds) {
+                    fill_rect(pixels, area, *color);
+                }
+            }
             Primitive::Fill { path, paint, rule } => {
                 pixels.fill_path(
                     path,
                     paint,
                     *rule,
                     into_transform(transformation),
-                    clip_mask,
+                    clip.get(clip_bounds),
                 );
             }
             Primitive::Stroke {
@@ -363,7 +367,7 @@ impl Engine {
                     paint,
                     stroke,
                     into_transform(transformation),
-                    clip_mask,
+                    clip.get(clip_bounds),
                 );
             }
         }
@@ -397,8 +401,6 @@ impl Engine {
                 {
                     return;
                 }
-                let clip_mask = _clip.get(visible);
-
                 let center = physical_bounds.center();
                 let radians = f32::from(image.rotation);
 
@@ -415,7 +417,7 @@ impl Engine {
                     image.opacity,
                     _pixels,
                     transform,
-                    clip_mask,
+                    Some((_clip, visible)),
                 );
             }
             #[cfg(feature = "svg")]
@@ -481,6 +483,33 @@ impl Engine {
 
         #[cfg(feature = "svg")]
         self.vector_pipeline.trim_cache();
+    }
+}
+
+fn fill_rect(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    r: Rectangle,
+    color: tiny_skia::Color,
+) {
+    // Snap endpoints together so adjacent dimmed strips meet exactly.
+    if let Some(r) = r.snap()
+        && let Some(rect) = tiny_skia::Rect::from_xywh(
+            r.x as f32,
+            r.y as f32,
+            r.width as f32,
+            r.height as f32,
+        )
+    {
+        pixels.fill_rect(
+            rect,
+            &tiny_skia::Paint {
+                shader: tiny_skia::Shader::SolidColor(color),
+                anti_alias: false,
+                ..Default::default()
+            },
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
 }
 

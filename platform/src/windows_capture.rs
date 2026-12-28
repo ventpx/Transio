@@ -10,7 +10,10 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::{Dwm::DwmFlush, Gdi::*},
+        Graphics::{
+            Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmFlush, DwmSetWindowAttribute},
+            Gdi::*,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -50,9 +53,43 @@ pub(crate) fn capture(path: &Path) -> Result<(), CaptureError> {
 }
 
 fn choose_region() -> Result<Region, CaptureError> {
+    // SAFETY: metrics and the picker belong to this DPI-aware worker thread.
+    unsafe {
+        let desktop = Region {
+            x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+            y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+            width: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        };
+        if desktop.width <= 0 || desktop.height <= 0 {
+            return Err(CaptureError::Failed("No display available.".into()));
+        }
+        SELECTION.set(None);
+        let hwnd = selection_overlay(desktop)?;
+        let result = if SetLayeredWindowAttributes(hwnd, CUTOUT, 78, LWA_ALPHA | LWA_COLORKEY) != 0
+        {
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+            SetCursor(LoadCursorW(ptr::null_mut(), IDC_CROSS));
+            UpdateWindow(hwnd);
+            drag(hwnd, desktop)
+        } else {
+            Err(std::io::Error::last_os_error().to_string().into())
+        };
+        ShowWindow(hwnd, SW_HIDE);
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+        DestroyWindow(hwnd);
+        SELECTION.set(None);
+        result
+    }
+}
+
+fn selection_overlay(desktop: Region) -> Result<HWND, CaptureError> {
     static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
     // SAFETY: class name and window procedure live for the process lifetime.
-    // Creation, dispatch, capture release and destruction all use this thread.
+    // Create the window hidden with its final position and styles.
     unsafe {
         let instance = GetModuleHandleW(ptr::null());
         REGISTERED
@@ -71,16 +108,6 @@ fn choose_region() -> Result<Region, CaptureError> {
             })
             .clone()?;
 
-        let desktop = Region {
-            x: GetSystemMetrics(SM_XVIRTUALSCREEN),
-            y: GetSystemMetrics(SM_YVIRTUALSCREEN),
-            width: GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        };
-        if desktop.width <= 0 || desktop.height <= 0 {
-            return Err(CaptureError::Failed("No display available.".into()));
-        }
-        SELECTION.set(None);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             CLASS,
@@ -98,23 +125,14 @@ fn choose_region() -> Result<Region, CaptureError> {
         if hwnd.is_null() {
             return Err(std::io::Error::last_os_error().to_string().into());
         }
-        let result = if SetLayeredWindowAttributes(hwnd, CUTOUT, 78, LWA_ALPHA | LWA_COLORKEY) != 0
-        {
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-            SetCursor(LoadCursorW(ptr::null_mut(), IDC_CROSS));
-            UpdateWindow(hwnd);
-            drag(hwnd, desktop)
-        } else {
-            Err(std::io::Error::last_os_error().to_string().into())
-        };
-        ShowWindow(hwnd, SW_HIDE);
-        if GetCapture() == hwnd {
-            ReleaseCapture();
-        }
-        DestroyWindow(hwnd);
-        SELECTION.set(None);
-        result
+        let disabled = 1i32;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED as _,
+            (&raw const disabled).cast(),
+            size_of::<i32>() as u32,
+        );
+        Ok(hwnd)
     }
 }
 
@@ -187,9 +205,40 @@ fn drag(hwnd: HWND, desktop: Region) -> Result<Region, CaptureError> {
                         bottom: r.y - desktop.y + r.height,
                     });
                     let old = SELECTION.replace(next);
+                    // The overlapping cutout stays transparent. Invalidate only
+                    // the changed strips and the two one-pixel outlines.
+                    let mut common = RECT::default();
+                    if let (Some(a), Some(b)) = (old, next) {
+                        IntersectRect(&mut common, &a, &b);
+                    }
                     for mut rect in [old, next].into_iter().flatten() {
                         InflateRect(&mut rect, 1, 1);
-                        InvalidateRect(hwnd, &rect, 0);
+                        if IsRectEmpty(&common) != 0 {
+                            InvalidateRect(hwnd, &rect, 0);
+                            continue;
+                        }
+                        for strip in [
+                            RECT {
+                                bottom: common.top,
+                                ..rect
+                            },
+                            RECT {
+                                top: common.bottom,
+                                ..rect
+                            },
+                            RECT {
+                                left: rect.left,
+                                right: common.left,
+                                ..common
+                            },
+                            RECT {
+                                left: common.right,
+                                right: rect.right,
+                                ..common
+                            },
+                        ] {
+                            InvalidateRect(hwnd, &strip, 0);
+                        }
                     }
                 }
                 _ => {
@@ -258,4 +307,40 @@ fn snapshot(area: Region) -> Result<image::RgbaImage, String> {
         pixel[3] = 255;
     }
     Ok(pixels)
+}
+
+#[test]
+fn selection_overlay_has_no_frame_or_taskbar_entry() {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+
+    let desktop = Region {
+        x: -24,
+        y: 16,
+        width: 480,
+        height: 320,
+    };
+    let hwnd = selection_overlay(desktop).unwrap();
+
+    let mut origin = POINT::default();
+    let mut client = RECT::default();
+    // SAFETY: this test owns the hidden HWND and both output structures are writable.
+    unsafe {
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        assert_ne!(ClientToScreen(hwnd, &mut origin), 0);
+        assert_ne!(GetClientRect(hwnd, &mut client), 0);
+        assert_eq!(
+            (origin.x, origin.y, client.right, client.bottom),
+            (-24, 16, 480, 320)
+        );
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let extended = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        assert_eq!(style & (WS_CAPTION | WS_THICKFRAME), 0);
+        assert_ne!(style & WS_POPUP, 0);
+        assert_ne!(extended & WS_EX_TOOLWINDOW, 0);
+        assert_ne!(extended & WS_EX_TOPMOST, 0);
+        assert_ne!(extended & WS_EX_LAYERED, 0);
+        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 0), 0);
+        assert!(matches!(drag(hwnd, desktop), Err(CaptureError::Cancelled)));
+        DestroyWindow(hwnd);
+    }
 }

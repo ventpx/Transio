@@ -180,7 +180,15 @@ fn frame_damage(
             *r = r.expand(1.);
         }
     }
-    damage::group(dirty, canvas)
+    let grouped = damage::group(dirty, canvas);
+    // Avoid replaying the entire scene for overlapping selection strips.
+    if grouped.len() > 1
+        && grouped.iter().map(Rectangle::area).sum::<f32>() >= canvas.area()
+    {
+        vec![canvas]
+    } else {
+        grouped
+    }
 }
 
 pub fn present(
@@ -236,7 +244,44 @@ pub fn present(
     }
 
     on_pre_present();
-    if buffer.present().is_err() {
+    #[cfg(target_os = "windows")]
+    let presented = {
+        let full = Rectangle::with_size(viewport.logical_size());
+        let canvas = Rectangle::with_size(crate::core::Size::new(
+            physical_size.width as f32,
+            physical_size.height as f32,
+        ));
+        // Win32 softbuffer issues one BitBlt per rectangle. Expose events
+        // and fragmented updates still need a full present.
+        let regions = if damage.len() <= 8 && damage.first() != Some(&full) {
+            damage
+                .iter()
+                .filter_map(|bounds| {
+                    let r = crate::clip::damage(
+                        *bounds * viewport.scale_factor(),
+                        canvas,
+                    )?
+                    .snap()?;
+                    Some(softbuffer::Rect {
+                        x: r.x,
+                        y: r.y,
+                        width: NonZeroU32::new(r.width)?,
+                        height: NonZeroU32::new(r.height)?,
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if regions.is_empty() {
+            buffer.present()
+        } else {
+            buffer.present_with_damage(&regions)
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let presented = buffer.present();
+    if presented.is_err() {
         surface.frames.clear();
         return Err(compositor::SurfaceError::Lost);
     }

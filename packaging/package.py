@@ -22,6 +22,9 @@ def copy_documentation(destination):
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / path, output)
     shutil.copy2(ROOT / "vendor/iced_tiny_skia/LICENSE", destination / "LICENSE-iced.txt")
+    for project in ("capcap", "ScrollSnap"):
+        shutil.copy2(ROOT / "desktop/src/capture" / f"LICENSE-{project}",
+                     destination / f"LICENSE-{project}.txt")
 
 
 def mac_icon(staging, output):
@@ -69,6 +72,7 @@ def mac_bundle(staging, binary, server, version):
         "CFBundleGetInfoString": f"Transio {version}", "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "Transio", "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,
+        "NSAppleEventsUsageDescription": "Open the selected Finder image for annotation when you invoke Capture. 原图不会被修改。",
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
         "CFBundleURLTypes": [{"CFBundleURLName": "Transio query", "CFBundleURLSchemes": ["transio"]}],
     }

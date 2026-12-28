@@ -10,6 +10,15 @@ The built-in imagegen tool produced the icon in edit mode, with transparency ena
 
 > Edit this square Transio app icon. Remove the dark smudge / transparent hole on the lower left blue area beside the T, and produce an immaculate final flat vector-like icon. Preserve the white T with rounded ends and its elegant little tapered speech-tail, its scale and placement. Preserve the rounded square, same shape and position. The entire interior of the tile must be fully opaque, an utterly clean, even, flat azure-blue solid fill #1262ED edge to edge behind the white T, exactly two solid colors and absolutely no shadows, no gradients, highlights, blemishes, grain, textures or other objects. Outside the rounded blue square leave real transparency and clean equal margins. Visually precise, optically centered flat mark. Single 1024x1024 icon.
 
+## Control icons
+
+The query window, capture toolbar, and preferences use the same artwork on all platforms. Each
+24-unit cell of `controls/symbols.svg` corresponds to a `Symbol` in
+`src/view/icons.rs`, ordered left to right and then top to bottom. Export the
+SVG at its declared 576 × 768 size with a transparent background to
+`controls/symbols.png`. The app uses the alpha channel and applies the light
+or dark tint once per icon.
+
 ## Service icons
 
 The app bundles these PNG files unchanged for offline use. Each mark belongs to its respective owner.

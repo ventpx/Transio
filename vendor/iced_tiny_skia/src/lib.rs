@@ -477,3 +477,155 @@ impl renderer::Headless for Renderer {
 
 #[cfg(test)]
 mod repaint_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Border, Renderer as _, Shadow, Vector};
+
+    fn menu() -> renderer::Quad {
+        renderer::Quad {
+            bounds: Rectangle {
+                x: 8.,
+                y: 12.,
+                width: 64.,
+                height: 54.,
+            },
+            border: Border::default().rounded(9),
+            shadow: Shadow {
+                color: Color::BLACK.scale_alpha(0.13),
+                offset: Vector::new(0., 3.),
+                blur_radius: 10.,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fractional_drag_only_repaints_the_changed_strip() {
+        let viewport = Viewport::with_physical_size(Size::new(320, 240), 2.);
+        let full = Rectangle::with_size(viewport.logical_size());
+        let mut mask = tiny_skia::Mask::new(320, 240).unwrap();
+        let mut pixels = tiny_skia::Pixmap::new(320, 240).unwrap();
+        let mut renderer = Renderer::new(Font::DEFAULT, Pixels(14.));
+        let mut last = Layer::default();
+        for x in [74.12, 75.36, 75.36, 69.81] {
+            renderer.reset(full);
+            let (layer, transform) = renderer.layers.current_mut();
+            layer.draw_primitive_group(
+                vec![Primitive::SolidRect(
+                    Rectangle {
+                        x,
+                        width: full.width - x,
+                        ..full
+                    },
+                    engine::into_color(Color::BLACK.scale_alpha(0.48)),
+                )],
+                full,
+                transform,
+            );
+            let damage = Layer::damage(&last, layer);
+            if last.bounds == full {
+                assert!(damage.iter().all(|r| r.width < 9.0));
+            }
+            last = layer.clone();
+            renderer.draw(
+                &mut pixels.as_mut(),
+                &mut mask,
+                &viewport,
+                &damage,
+                Color::WHITE,
+            );
+            let mut fresh = tiny_skia::Pixmap::new(320, 240).unwrap();
+            renderer.draw(
+                &mut fresh.as_mut(),
+                &mut mask,
+                &viewport,
+                &[full],
+                Color::WHITE,
+            );
+            assert_eq!(pixels, fresh);
+        }
+    }
+
+    #[test]
+    fn partial_menu_repaints_match_a_clean_frame() {
+        check_repaints(menu(), Color::WHITE);
+    }
+
+    #[test]
+    fn translucent_capture_toolbar_does_not_darken_on_hover() {
+        let mut toolbar = menu();
+        toolbar.shadow.color = Color::BLACK.scale_alpha(0.24);
+        toolbar.shadow.blur_radius = 12.;
+        toolbar.border = Border::default()
+            .rounded(12)
+            .width(1)
+            .color(Color::BLACK.scale_alpha(0.16));
+        for color in [
+            Color::from_rgb8(250, 250, 252),
+            Color::from_rgb8(54, 54, 57),
+        ] {
+            check_repaints(toolbar, color.scale_alpha(0.94));
+        }
+    }
+
+    fn check_repaints(quad: renderer::Quad, background: Color) {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let side = (80. * scale) as u32;
+            let viewport =
+                Viewport::with_physical_size(Size::new(side, side), scale);
+            let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
+            let mut mask = tiny_skia::Mask::new(side, side).unwrap();
+            let mut renderer = Renderer::new(Font::DEFAULT, Pixels(14.));
+            let full = Rectangle::with_size(viewport.logical_size());
+            renderer.reset(full);
+            renderer.fill_quad(quad, background);
+            let mut draw = |pixels: &mut tiny_skia::Pixmap, area| {
+                renderer.draw(
+                    &mut pixels.as_mut(),
+                    &mut mask,
+                    &viewport,
+                    &[area],
+                    Color::WHITE,
+                );
+            };
+            draw(&mut pixels, full);
+            let clean = pixels.clone();
+            assert!(
+                clean.pixel(side / 2, (68. * scale) as u32).unwrap().red()
+                    < 255
+            );
+            for y in [22.5, 38., 48.25, 22.5] {
+                draw(
+                    &mut pixels,
+                    Rectangle {
+                        x: 7.,
+                        y,
+                        width: 66.,
+                        height: 14.,
+                    },
+                );
+            }
+            assert_eq!(pixels, clean, "hover at {scale}");
+            draw(
+                &mut pixels,
+                Rectangle {
+                    x: 25.,
+                    y: 67.,
+                    width: 12.,
+                    height: 8.,
+                },
+            );
+            assert_eq!(pixels, clean, "shadow alone at {scale}");
+        }
+    }
+
+    #[test]
+    fn closing_menu_invalidates_the_offset_blur() {
+        let mut layer = Layer::default();
+        layer.draw_quad(menu(), Color::WHITE.into(), Transformation::IDENTITY);
+        let damage = Layer::damage(&layer, &Layer::default());
+        assert!(damage.iter().any(|r| r.contains(Point::new(32., 76.))));
+    }
+}

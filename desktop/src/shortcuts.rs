@@ -75,6 +75,7 @@ pub(super) fn tray_item(index: usize) -> Option<Item> {
         6 => Some(Item::Favorites),
         7 => Some(Item::Ocr),
         8 => Some(Item::Auto),
+        COUNT => Some(Item::Studio),
         PREVIEW => Some(Item::Preview),
         _ => None,
     }
@@ -98,7 +99,7 @@ pub struct Shortcuts {
     pub unavailable: Vec<String>,
 }
 
-fn parse(keys: &[String; COUNT]) -> Result<Vec<(HotKey, usize)>, String> {
+fn parse(keys: &[String]) -> Result<Vec<(HotKey, usize)>, String> {
     let mut found = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         if key.trim().is_empty() {
@@ -125,7 +126,7 @@ impl Shortcuts {
             .clone()
     }
 
-    pub fn install(keys: &[String; COUNT]) -> Self {
+    pub fn install(keys: &[String]) -> Self {
         let mut owner = Self {
             manager: None,
             active: Default::default(),
@@ -153,7 +154,17 @@ impl Shortcuts {
                 let _ = send.try_send(*index);
             }
         }));
-        match parse(keys) {
+        // A bad capture binding in an imported config must not
+        // disable the existing translation shortcuts at launch.
+        let parsed = parse(keys).or_else(|error| {
+            if keys.len() == COUNT + 1 {
+                owner.unavailable.push(error);
+                parse(&keys[..COUNT])
+            } else {
+                Err(error)
+            }
+        });
+        match parsed {
             Ok(keys) => {
                 for (key, index) in keys {
                     match manager.register(key) {
@@ -169,7 +180,7 @@ impl Shortcuts {
     }
 
     // Register new combinations first, preserving current hotkeys if any registration fails.
-    pub fn change(&mut self, keys: &[String; COUNT]) -> Result<(), String> {
+    pub fn change(&mut self, keys: &[String]) -> Result<(), String> {
         let desired = parse(keys)?;
         let Some(manager) = &self.manager else {
             return Ok(());
@@ -196,10 +207,10 @@ impl Shortcuts {
         Ok(())
     }
 
-    pub fn events(&self) -> Subscription<Message> {
+    pub fn events(&self, _studio: Option<&str>) -> Subscription<Message> {
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            return wayland_events();
+            return wayland_events(_studio.map(str::to_owned));
         }
         if self.manager.is_none() {
             return Subscription::none();
@@ -209,25 +220,43 @@ impl Shortcuts {
 }
 
 #[cfg(target_os = "linux")]
-fn wayland_events() -> Subscription<Message> {
+fn wayland_events(studio: Option<String>) -> Subscription<Message> {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use iced::futures::{SinkExt, StreamExt};
-    Subscription::run(|| {
-        iced::stream::channel(8, async |mut messages| {
+    Subscription::run_with(studio, |studio| {
+        let studio = studio.clone();
+        iced::stream::channel(8, async move |mut messages| {
             let events = async {
                 let portal = GlobalShortcuts::new().await?;
                 let session = portal.create_session().await?;
                 let shortcuts = portal.list_shortcuts(&session).await?.response()?;
                 let mut activated = portal.receive_activated().await?;
+                let capture = studio.as_ref().filter(|v| !v.is_empty());
+                let mut bindings = vec![];
                 if shortcuts.shortcuts().is_empty() {
-                    let bindings = [
+                    bindings.extend([
                         NewShortcut::new("input", "Transio: input translation")
                             .preferred_trigger("ALT+a"),
                         NewShortcut::new("selection", "Transio: translate selection")
                             .preferred_trigger("ALT+d"),
                         NewShortcut::new("screenshot", "Transio: screenshot OCR")
                             .preferred_trigger("ALT+s"),
-                    ];
+                    ]);
+                }
+                if let Some(key) = capture
+                    && !shortcuts.shortcuts().iter().any(|s| s.id() == "annotate")
+                {
+                    let trigger = key
+                        .replace("Ctrl+", "CTRL+")
+                        .replace("Shift+", "SHIFT+")
+                        .replace("Alt+", "ALT+")
+                        .replace("Super+", "LOGO+");
+                    bindings.push(
+                        NewShortcut::new("annotate", "Transio: capture & annotate")
+                            .preferred_trigger(trigger.as_str()),
+                    );
+                }
+                if !bindings.is_empty() {
                     portal
                         .bind_shortcuts(&session, &bindings, None)
                         .await?
@@ -238,6 +267,7 @@ fn wayland_events() -> Subscription<Message> {
                         "input" => Message::Show,
                         "selection" => Message::Selection,
                         "screenshot" => Message::Capture,
+                        "annotate" if capture.is_some() => Item::Studio.message(),
                         _ => continue,
                     };
                     if messages.send(msg).await.is_err() {
@@ -306,6 +336,22 @@ mod tests {
         assert_eq!(p.keys[..9], keys);
         assert!(p.keys[9..].iter().all(String::is_empty));
         assert!(p.replacement_models.iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn capture_binding_is_separate_from_legacy_translation_keys() {
+        let mut prefs = crate::Preferences::default();
+        assert_eq!(prefs.active_keys(), defaults());
+        prefs.capture.enabled = true;
+        prefs.capture.shortcut = "Ctrl+Shift+4".into();
+        let active = prefs.active_keys();
+        assert_eq!(parse(&active).unwrap().last().unwrap().1, COUNT);
+        assert_eq!(tray_item(COUNT), Some(Item::Studio));
+        assert_eq!(tray_item(2), Some(Item::Screenshot));
+        prefs.capture.shortcut = "Alt+S".into();
+        assert!(parse(&prefs.active_keys()).is_err());
+        prefs.capture.enabled = false;
+        assert_eq!(prefs.active_keys(), defaults());
     }
 
     #[test]

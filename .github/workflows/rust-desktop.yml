@@ -129,6 +129,25 @@ jobs:
           $setup = Start-Process -FilePath "dist\$env:INSTALLER" -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Setup failed ($($setup.ExitCode))" }
           if (!(Test-Path "$app\transio-server.exe")) { throw 'Server missing' }
+          $original = $app
+          $app = Join-Path $env:RUNNER_TEMP '自选目录\Transio Test'
+          $setup = Start-Process -FilePath "dist\$env:INSTALLER" -ArgumentList "/S /D=$app" -Wait -PassThru
+          if ($setup.ExitCode -ne 0 -or !(Test-Path "$app\Transio.exe")) { throw 'Custom install failed' }
+          $remove = Start-Process -FilePath "$original\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Transio'
+          if ($remove.ExitCode -ne 0 -or (Get-ItemPropertyValue $key InstallLocation) -ne $app) {
+            throw 'Custom installation registration lost'
+          }
+          # An upgrade must stop before extracting any files when an executable is in use.
+          foreach ($exe in 'Transio.exe', 'transio-server.exe') {
+            $lock = [IO.File]::OpenRead("$app\$exe")
+            try {
+              $blocked = Start-Process -FilePath "dist\$env:INSTALLER" -ArgumentList '/S' -Wait -PassThru
+              if ($blocked.ExitCode -ne 2) { throw "Upgrade did not report locked $exe" }
+            } finally {
+              $lock.Dispose()
+            }
+          }
           $protocol = 'HKCU:\Software\Classes\transio\shell\open\command'
           if ((Get-Item $protocol).GetValue('') -ne ('"{0}\Transio.exe" "%1"' -f $app)) {
             throw 'URL registration failed'

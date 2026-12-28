@@ -1,5 +1,5 @@
 mod components;
-mod icons;
+pub(crate) mod icons;
 use components::*;
 use icons::*;
 pub(crate) mod actions;
@@ -173,6 +173,17 @@ fn editor_key(event: text_editor::KeyPress) -> Option<text_editor::Binding<Messa
 static APP_ICON: LazyLock<image::Handle> =
     LazyLock::new(|| image::Handle::from_bytes(crate::APP_ICON_BYTES));
 pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
+    if app.studio.owns(id) {
+        return app
+            .studio
+            .view(
+                id,
+                &app.preferences.capture,
+                app.preferences.chinese,
+                app.is_dark(),
+            )
+            .map(Message::Studio);
+    }
     if app.preview.id == Some(id) {
         return preview::view(app);
     }
@@ -218,8 +229,8 @@ fn selection_notice<'a>(app: &App, error: &'a SelectionError) -> Ui<'a> {
             "返回内容为空，未替换原文。",
         ),
         SelectionError::SelectionChanged => l(
-            "The selection changed. No text was replaced.",
-            "所选文字已更改，未替换原文。",
+            "The selection changed. Select the text again and retry.",
+            "选区已变化，请重新选中文字后再试。",
         ),
         SelectionError::Other(message) => message,
     };
@@ -432,11 +443,10 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         symbol(
             app,
             if pane.show_input {
-                "chevron.up"
+                Symbol::Up
             } else {
-                "chevron.down"
+                Symbol::Down
             },
-            if pane.show_input { "−" } else { "+" },
             if pane.show_input {
                 l("Hide input", "隐藏输入框")
             } else {
@@ -448,8 +458,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
     .push(O::ActionLink.enabled(&app.preferences).then(|| {
         symbol(
             app,
-            "ellipsis.circle",
-            "⋯",
+            Symbol::Actions,
             if cfg!(target_os = "macos") {
                 l("Quick actions  ⌘/", "快捷操作  ⌘/")
             } else {
@@ -522,7 +531,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
             );
         }
     } else {
-        if current.is_none() && !pane.cards.is_empty() {
+        if (current.is_none() || pane.selection_error.is_some()) && !pane.cards.is_empty() {
             content = content.push(
                 text(l("Previous results", "上次翻译结果"))
                     .size(12)
@@ -636,16 +645,14 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
                     {
                         symbol(
                             app,
-                            "star.fill",
-                            "★",
+                            Symbol::Favorite,
                             l("Remove favorite", "取消收藏"),
                             Some(Message::DeleteRecord(false, q.text.clone())),
                         )
                     } else {
                         symbol(
                             app,
-                            "star",
-                            "☆",
+                            Symbol::Star,
                             l("Favorite", "收藏"),
                             Some(Message::Favorite(i)),
                         )
@@ -784,7 +791,7 @@ fn key_buttons<'a>(app: &App, slot: Slot, can_save: bool) -> Ui<'a> {
         .as_ref()
         .and_then(|(p, _)| slot.id(p).ok())
         .is_some_and(|id| app.pending_keys.contains(&id));
-    row![
+    let buttons = row![
         subtle(
             l("Load saved key", "读取密钥"),
             available.then_some(Message::KeyAction(slot, KeyAction::Load))
@@ -799,8 +806,19 @@ fn key_buttons<'a>(app: &App, slot: Slot, can_save: bool) -> Ui<'a> {
         )
     ]
     .spacing(4)
-    .wrap()
-    .into()
+    .wrap();
+    #[cfg(windows)]
+    let buttons = column![
+        buttons,
+        text(l(
+            "Saving settings stores keys in Windows Credential Manager. Transio loads them at startup.",
+            "保存设置时，密钥会存入 Windows 凭据管理器，下次启动时自动读取。"
+        ))
+        .size(12)
+        .style(theme::caption)
+    ]
+    .spacing(4);
+    buttons.into()
 }
 mod form;
 mod markdown;
@@ -975,9 +993,14 @@ fn preferences(app: &App) -> Ui<'_> {
                                 .style(panel),
                             tooltip::Position::Top
                         ),
-                        subtle("↑", i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))),
-                        subtle(
-                            "↓",
+                        move_button(
+                            app,
+                            true,
+                            i.checked_sub(1).map(|j| Message::MoveDictionary(i, j))
+                        ),
+                        move_button(
+                            app,
+                            false,
                             (i + 1 < p.dictionaries.len())
                                 .then_some(Message::MoveDictionary(i, i + 1))
                         ),

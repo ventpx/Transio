@@ -76,12 +76,14 @@ pub(super) fn split<'a>(
         list = list.push(
             row![
                 entry,
-                index.map(|i| subtle(
-                    "↑",
+                index.map(|i| move_button(
+                    app,
+                    true,
                     (i > 0).then(|| Message::ServiceMove(key.clone(), true))
                 )),
-                index.map(|i| subtle(
-                    "↓",
+                index.map(|i| move_button(
+                    app,
+                    false,
                     (i + 1 < order.len()).then(|| Message::ServiceMove(key.clone(), false))
                 )),
                 toggler(index.is_some())
