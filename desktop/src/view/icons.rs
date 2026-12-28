@@ -204,6 +204,44 @@ pub(super) fn swap_button(app: &App, enabled: bool) -> Ui<'static> {
     )
 }
 
+// Draw the same outline on every platform. Coordinates are in the 18-point
+// toolbar grid. Supersampling keeps the thin strokes smooth at fractional DPI.
+fn trash(ink: u8) -> image::Handle {
+    const SCALE: u32 = 8;
+    const SIDE: u32 = 18 * SCALE;
+    let pixels = ::image::RgbaImage::from_fn(SIDE, SIDE, |x, y| {
+        let x = ((x as f32 + 0.5) / SCALE as f32 - 9.).abs();
+        let y = (y as f32 + 0.5) / SCALE as f32;
+        let stroke = 0.65;
+        let lid = (x - 6.5).max(0.).hypot(y - 4.5) <= stroke;
+        let handle = y <= 4.5 && ((x - 1.5).max(0.).hypot((3. - y).max(0.)) - 1.25).abs() <= stroke;
+        let bin = y >= 4.5 && ((x - 3.).max(0.).hypot((y - 14.).max(0.)) - 2.).abs() <= stroke;
+        let slots = (x - 1.75).hypot(y - y.clamp(7.25, 13.25)) <= stroke;
+        let alpha = if lid || handle || bin || slots {
+            255
+        } else {
+            0
+        };
+        ::image::Rgba([ink, ink, ink, alpha])
+    });
+    image::Handle::from_rgba(SIDE, SIDE, pixels.into_raw())
+}
+
+pub(super) fn clear_button(app: &App) -> Ui<'static> {
+    static LIGHT: LazyLock<image::Handle> = LazyLock::new(|| trash(78));
+    static DARK: LazyLock<image::Handle> = LazyLock::new(|| trash(222));
+    let icon = if app.is_dark() { &DARK } else { &LIGHT };
+    let label = if cfg!(target_os = "macos") {
+        app.label("Clear text and results  ⇧⌘K", "清空原文和结果  ⇧⌘K")
+    } else {
+        app.label(
+            "Clear text and results  Ctrl+Shift+K",
+            "清空原文和结果  Ctrl+Shift+K",
+        )
+    };
+    tool_button(glyph((**icon).clone()), label, Some(Message::Clear))
+}
+
 // Draw the same neutral globe at 4× for every browser action, regardless of platform.
 fn globe(ink: u8) -> image::Handle {
     let pixels = ::image::RgbaImage::from_fn(72, 72, |x, y| {

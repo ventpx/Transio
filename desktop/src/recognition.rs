@@ -8,6 +8,7 @@ use iced::{
     window,
 };
 use std::path::{Path, PathBuf};
+use transio_platform::CaptureError;
 use transio_services::{PROFILES, Provider, ServiceError};
 
 pub enum Input {
@@ -210,10 +211,9 @@ impl Recognition {
 
     pub fn screenshot(self, mode: window::Mode, version: u64, silent: bool) -> Task<Message> {
         Task::future(async move {
-            // Let the hidden window leave the screen before starting the system picker.
-            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            wait_for_picker().await;
             let captured = match self.config_error() {
-                Some(error) => Err(error.to_owned()),
+                Some(error) => Err(CaptureError::Failed(error.to_owned())),
                 None => temporary_image(transio_platform::capture_image).await,
             };
             (self, captured)
@@ -270,7 +270,7 @@ fn screenshot_events(
     mode: window::Mode,
     version: u64,
     silent: bool,
-    captured: Result<(PathBuf, tempfile::TempDir), String>,
+    captured: Result<(PathBuf, tempfile::TempDir), CaptureError>,
     recognize: impl AsyncFnOnce(PathBuf) -> Result<String, String>,
 ) -> impl Stream<Item = Message> {
     let ready = captured
@@ -281,7 +281,8 @@ fn screenshot_events(
     stream::iter(ready).chain(stream::once(async move {
         let (path, _guard) = match captured {
             Ok(image) => image,
-            Err(error) => return Message::CaptureFailed(mode, error),
+            Err(CaptureError::Cancelled) => return Message::CaptureStopped(mode, None),
+            Err(CaptureError::Failed(error)) => return Message::CaptureStopped(mode, Some(error)),
         };
         let result = recognize(path).await;
         if silent {
@@ -292,9 +293,16 @@ fn screenshot_events(
     }))
 }
 
-async fn temporary_image(
-    write: fn(&Path) -> Result<(), String>,
-) -> Result<(PathBuf, tempfile::TempDir), String> {
+// Windows reads only after button-up and desktop composition. Other system
+// pickers may snapshot immediately, so allow the hidden pane to disappear.
+pub(crate) async fn wait_for_picker() {
+    #[cfg(not(windows))]
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+}
+
+async fn temporary_image<E: From<String> + Send + 'static>(
+    write: fn(&Path) -> Result<(), E>,
+) -> Result<(PathBuf, tempfile::TempDir), E> {
     tokio::task::spawn_blocking(move || {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let path = dir.path().join("selection.png");
@@ -364,18 +372,34 @@ mod tests {
     }
 
     #[test]
+    fn failed_capture_preserves_the_reason_without_starting_ocr() {
+        let failed = screenshot_events(
+            window::Mode::Windowed,
+            1,
+            false,
+            Err(CaptureError::Failed("readback".into())),
+            async |_| panic!("unexpected OCR"),
+        );
+        assert!(matches!(
+            failed.collect::<Vec<_>>().now_or_never().unwrap().as_slice(),
+            [Message::CaptureStopped(window::Mode::Windowed, Some(e))] if e == "readback"
+        ));
+    }
+
+    #[test]
     fn cancelled_and_silent_screenshots_skip_progress() {
         let hidden = window::Mode::Hidden;
-        let cancelled = screenshot_events(hidden, 1, false, Err("cancelled".into()), async |_| {
-            panic!("unexpected OCR")
-        });
+        let cancelled =
+            screenshot_events(hidden, 1, false, Err(CaptureError::Cancelled), async |_| {
+                panic!("unexpected OCR")
+            });
         assert!(matches!(
             cancelled
                 .collect::<Vec<_>>()
                 .now_or_never()
                 .unwrap()
                 .as_slice(),
-            [Message::CaptureFailed(window::Mode::Hidden, _)]
+            [Message::CaptureStopped(window::Mode::Hidden, None)]
         ));
         let dir = tempfile::tempdir().unwrap();
         let captured = Ok((dir.path().join("selection.png"), dir));

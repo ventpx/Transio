@@ -2,6 +2,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod window;
 
+mod clip;
 mod coverage;
 mod engine;
 mod layer;
@@ -74,36 +75,47 @@ impl Renderer {
         background_color: Color,
     ) {
         let scale_factor = viewport.scale_factor();
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return;
+        }
+        if clip_mask.width() != pixels.width()
+            || clip_mask.height() != pixels.height()
+        {
+            let Some(mask) =
+                tiny_skia::Mask::new(pixels.width(), pixels.height())
+            else {
+                return;
+            };
+            *clip_mask = mask;
+        }
 
         self.layers.flush();
 
-        for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
+        let canvas = Rectangle::with_size(Size::new(
+            pixels.width() as f32,
+            pixels.height() as f32,
+        ));
+        let mut clip = clip::Clip::new(clip_mask);
+        let background = engine::into_color(background_color)
+            .to_color_u8()
+            .premultiply();
 
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    damage_bounds.x,
-                    damage_bounds.y,
-                    damage_bounds.width,
-                    damage_bounds.height,
-                )
-                .expect("Create damage rectangle"),
-            );
+        for &bounds in damage {
+            let Some(damage_bounds) =
+                clip::damage(bounds * scale_factor, canvas)
+            else {
+                continue;
+            };
 
-            pixels.fill_path(
-                &path,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(engine::into_color(
-                        background_color,
-                    )),
-                    anti_alias: false,
-                    blend_mode: tiny_skia::BlendMode::Source,
-                    ..Default::default()
-                },
-                tiny_skia::FillRule::default(),
-                tiny_skia::Transform::identity(),
-                None,
-            );
+            let stride = pixels.width() as usize;
+            let x = damage_bounds.x as usize;
+            let y = damage_bounds.y as usize;
+            for row in y..y + damage_bounds.height as usize {
+                let start = row * stride + x;
+                pixels.pixels_mut()
+                    [start..start + damage_bounds.width as usize]
+                    .fill(background);
+            }
 
             for layer in self.layers.iter() {
                 let Some(layer_bounds) =
@@ -111,8 +123,6 @@ impl Renderer {
                 else {
                     continue;
                 };
-
-                engine::adjust_clip_mask(clip_mask, layer_bounds);
 
                 if !layer.quads.is_empty() {
                     let render_span = debug::render(debug::Primitive::Quad);
@@ -122,7 +132,7 @@ impl Renderer {
                             background,
                             Transformation::scale(scale_factor),
                             pixels,
-                            clip_mask,
+                            &mut clip,
                             layer_bounds,
                         );
                     }
@@ -140,20 +150,16 @@ impl Renderer {
                             continue;
                         };
 
-                        engine::adjust_clip_mask(clip_mask, group_bounds);
-
                         for primitive in group.as_slice() {
                             self.engine.draw_primitive(
                                 primitive,
                                 Transformation::scale(scale_factor)
                                     * group.transformation(),
                                 pixels,
-                                clip_mask,
+                                &mut clip,
                                 group_bounds,
                             );
                         }
-
-                        engine::adjust_clip_mask(clip_mask, layer_bounds);
                     }
 
                     render_span.finish();
@@ -167,7 +173,7 @@ impl Renderer {
                             image,
                             Transformation::scale(scale_factor),
                             pixels,
-                            clip_mask,
+                            &mut clip,
                             layer_bounds,
                         );
                     }
@@ -179,14 +185,20 @@ impl Renderer {
                     let render_span = debug::render(debug::Primitive::Image);
 
                     for group in &layer.text {
+                        let Some(group_bounds) = (group.clip_bounds()
+                            * scale_factor)
+                            .intersection(&layer_bounds)
+                        else {
+                            continue;
+                        };
                         for text in group.as_slice() {
                             self.engine.draw_text(
                                 text,
                                 Transformation::scale(scale_factor)
                                     * group.transformation(),
                                 pixels,
-                                clip_mask,
-                                layer_bounds,
+                                &mut clip,
+                                group_bounds,
                             );
                         }
                     }
@@ -462,3 +474,6 @@ impl renderer::Headless for Renderer {
         window::compositor::screenshot(self, &viewport, background_color)
     }
 }
+
+#[cfg(test)]
+mod repaint_tests;

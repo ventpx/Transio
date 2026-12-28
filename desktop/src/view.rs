@@ -395,22 +395,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         }
         actions = actions
             .push(space::horizontal())
-            .push((!input.is_empty() || !pane.cards.is_empty()).then(|| {
-                symbol(
-                    app,
-                    "trash",
-                    "⌫",
-                    if cfg!(target_os = "macos") {
-                        l("Clear text and results  ⇧⌘K", "清空原文和结果  ⇧⌘K")
-                    } else {
-                        l(
-                            "Clear text and results  Ctrl+Shift+K",
-                            "清空原文和结果  Ctrl+Shift+K",
-                        )
-                    },
-                    Some(Message::Clear),
-                )
-            }))
+            .push((!input.is_empty() || !pane.cards.is_empty()).then(|| clear_button(app)))
             .push(primary_action(l("Query", "查询"), typed.then_some(Message::Submit)).height(26));
         let mut input_box = column![].spacing(7);
         if pane.show_languages {

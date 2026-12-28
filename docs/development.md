@@ -27,7 +27,7 @@ sudo apt-get install -y dpkg-dev libxkbcommon-dev libxkbcommon-x11-dev libwaylan
 | `platform/` | 系统词典、选区、截图、OCR 和朗读 |
 | `services/` | 翻译服务、语言检测、模型调用和 Anki 集成 |
 | `server/` | 桌面内置 HTTP 服务和独立的 `transio-server` 程序 |
-| `vendor/iced_tiny_skia/` | 本地字体和图标渲染补丁，保留上游 MIT 许可证 |
+| `vendor/iced_tiny_skia/` | 本地字体、图标与阴影重绘补丁，保留上游 MIT 许可证 |
 | `packaging/` | 各平台的安装包脚本和桌面入口文件 |
 
 工作区默认运行桌面应用。使用测试图片打开 OCR 预览时，请先退出已运行的应用。
@@ -51,6 +51,12 @@ cargo test --locked -p iced_tiny_skia --lib
 ```sh
 cargo test --locked -p transio-platform --test recognition recognizes_local_english_image -- --ignored
 ```
+
+### Windows 桌面回归检查
+
+- 在 100%、125%、150% 和 200% 缩放下打开查询窗口的「更多」菜单，反复从首行移动到末行，再关闭菜单。检查悬浮行以外的背景、圆角和阴影是否稳定，关闭后应无残影。
+- 在有动态内容的桌面按 Alt+S，确认桌面仍在更新，没有标题栏或画面位移。从不同方向框选已知文字，松开后核对预览范围和翻译结果。选区内不应包含遮罩和边框。
+- 在主屏左侧或上方放置不同缩放的副屏，复查跨屏和贴边框选。分别用 Esc、右键和切换应用取消，确认不会启动识别或留下遮罩。再测试静默截图和 OCR 预览的截图入口。
 
 ## 构建发行包
 

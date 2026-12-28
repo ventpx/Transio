@@ -5,7 +5,7 @@ use iced::widget::{pane_grid, text_editor};
 use iced::{Size, Task, widget::image::Handle, window};
 use image::{ImageDecoder, ImageReader, Rgba, RgbaImage};
 use std::{path::PathBuf, sync::Arc};
-use transio_platform::{OcrPage, capture_image, preview_image};
+use transio_platform::{CaptureError, OcrPage, capture_image, preview_image};
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -73,10 +73,11 @@ impl Document {
                 clipboard_png(&file)?;
                 file
             }
-            Action::Capture => {
-                capture_image(&file)?;
-                file
-            }
+            Action::Capture => match capture_image(&file) {
+                Ok(()) => file,
+                Err(CaptureError::Cancelled) => return Ok(None),
+                Err(CaptureError::Failed(message)) => return Err(message),
+            },
             Action::Choose => {
                 let Some(path) = rfd::FileDialog::new()
                     .add_filter(
@@ -353,7 +354,7 @@ impl Preview {
                     Task::perform(
                         async move {
                             if capture {
-                                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+                                crate::recognition::wait_for_picker().await;
                             }
                             tokio::task::spawn_blocking(move || Document::load(input, send))
                                 .await

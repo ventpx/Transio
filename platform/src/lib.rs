@@ -3,6 +3,8 @@ use std::path::Path;
 
 mod browser;
 pub use browser::open_in_browser;
+#[cfg(any(windows, test))]
+mod capture_region;
 mod normalizer;
 mod ocr;
 mod ocr_geometry;
@@ -151,13 +153,29 @@ pub fn capture_text(language: &str) -> Result<String, String> {
 pub fn capture_text_with(language: &str, merge: bool, normalize: bool) -> Result<String, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = dir.path().join("selection.png");
-    backend::capture(&path)?;
+    capture_image(&path).map_err(|error| match error {
+        CaptureError::Cancelled => "Screen capture cancelled.".to_owned(),
+        CaptureError::Failed(message) => message,
+    })?;
     recognize_image_with(&path, language, merge, normalize)
 }
 
+#[derive(Debug, Clone)]
+pub enum CaptureError {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for CaptureError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// Acquire the desktop selection in a fresh application-owned file.
-pub fn capture_image(path: &Path) -> Result<(), String> {
-    backend::capture(path)
+pub fn capture_image(path: &Path) -> Result<(), CaptureError> {
+    backend::capture(path)?;
+    Ok(())
 }
 
 /// Keep permission failures distinct from controls that do not expose a selection.

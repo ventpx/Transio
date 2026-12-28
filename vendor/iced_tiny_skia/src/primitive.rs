@@ -25,9 +25,15 @@ pub enum Primitive {
 impl Primitive {
     /// Returns the visible bounds of the [`Primitive`].
     pub fn visible_bounds(&self) -> Rectangle {
-        let bounds = match self {
-            Primitive::Fill { path, .. } => path.bounds(),
-            Primitive::Stroke { path, .. } => path.bounds(),
+        let (bounds, padding) = match self {
+            Primitive::Fill { path, .. } => (path.bounds(), 1.0),
+            Primitive::Stroke { path, stroke, .. } => {
+                // Include hairlines, caps and projecting miter joins.
+                (
+                    path.bounds(),
+                    1.0 + stroke.width * 0.5 * stroke.miter_limit.max(2.0),
+                )
+            }
         };
 
         Rectangle {
@@ -36,5 +42,6 @@ impl Primitive {
             width: bounds.width(),
             height: bounds.height(),
         }
+        .expand(padding)
     }
 }

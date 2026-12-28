@@ -504,7 +504,7 @@ enum Message {
     Capture,
     Selection,
     Show,
-    CaptureFailed(window::Mode, String),
+    CaptureStopped(window::Mode, Option<String>),
     ScreenshotReady(u64, PathBuf),
     ScreenshotPreview(u64, Option<iced::widget::image::Handle>),
     SilentOcrDone(window::Mode, Result<String, String>),
@@ -2071,9 +2071,9 @@ impl App {
                         .chain(ocr.clone().screenshot(mode, version, silent))
                 });
             }
-            Message::CaptureFailed(mode, error) => {
+            Message::CaptureStopped(mode, error) => {
                 self.ocr_running = false;
-                self.current.notice = Some(error);
+                self.current.notice = error;
                 return window::set_mode(self.current.id, mode);
             }
             Message::ScreenshotReady(version, path) => {

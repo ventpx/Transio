@@ -4,12 +4,13 @@ use crate::graphics;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::hash_map;
 
 #[derive(Debug)]
 pub struct Pipeline {
     cache: RefCell<Cache>,
-    icons: FxHashMap<raster::Id, tiny_skia::Pixmap>,
+    icons: FxHashMap<(raster::Id, u32, u32), (tiny_skia::Pixmap, u64)>,
+    access: u64,
+    files: FxHashSet<raster::Id>,
 }
 
 impl Pipeline {
@@ -17,6 +18,8 @@ impl Pipeline {
         Self {
             cache: RefCell::new(Cache::default()),
             icons: FxHashMap::default(),
+            access: 0,
+            files: FxHashSet::default(),
         }
     }
 
@@ -71,13 +74,29 @@ impl Pipeline {
                 && w.max(h) <= 96
                 && image.width().max(image.height()) <= 1024
             {
-                let icon = self
-                    .icons
-                    .entry(handle.id())
-                    .or_insert_with(|| resize_icon(image, w, h));
-                if icon.width() != w || icon.height() != h {
-                    *icon = resize_icon(image, w, h);
+                let key = (handle.id(), w, h);
+                if matches!(handle, raster::Handle::Path(..)) {
+                    let _ = self.files.insert(handle.id());
                 }
+                // Size is part of the key. A toolbar and a menu may draw
+                // the same source at different DPIs on alternating paints.
+                const MAX_ICONS: usize = 256;
+                if self.icons.len() >= MAX_ICONS
+                    && !self.icons.contains_key(&key)
+                    && let Some(oldest) = self
+                        .icons
+                        .iter()
+                        .min_by_key(|(_, (_, tick))| *tick)
+                        .map(|(key, _)| *key)
+                {
+                    let _ = self.icons.remove(&oldest);
+                }
+                self.access = self.access.wrapping_add(1);
+                let (icon, last) = self
+                    .icons
+                    .entry(key)
+                    .or_insert_with(|| (resize_icon(image, w, h), 0));
+                *last = self.access;
                 pixels.draw_pixmap(
                     (bounds.x * transform.sx + transform.tx).round() as i32,
                     (bounds.y * transform.sy + transform.ty).round() as i32,
@@ -96,7 +115,11 @@ impl Pipeline {
         let width_scale = bounds.width / image.width() as f32;
         let height_scale = bounds.height / image.height() as f32;
 
-        let transform = transform.pre_scale(width_scale, height_scale);
+        // Translate in logical space. Converting to source texels first
+        // loses up to one *scaled* texel on either axis.
+        let transform = transform
+            .pre_translate(bounds.x, bounds.y)
+            .pre_scale(width_scale, height_scale);
 
         let quality = match filter_method {
             raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
@@ -104,8 +127,8 @@ impl Pipeline {
         };
 
         pixels.draw_pixmap(
-            (bounds.x / width_scale) as i32,
-            (bounds.y / height_scale) as i32,
+            0,
+            0,
             image,
             &tiny_skia::PixmapPaint {
                 quality,
@@ -119,14 +142,20 @@ impl Pipeline {
 
     pub fn trim_cache(&mut self) {
         let cache = self.cache.get_mut();
-        self.icons.retain(|id, _| cache.hits.contains(id));
         cache.trim();
+        // Path IDs name files. Expire their icons with the source pixels.
+        if !self.files.is_empty() {
+            self.icons.retain(|(id, _, _), _| {
+                !self.files.contains(id) || cache.entries.contains_key(id)
+            });
+            self.files.retain(|id| cache.entries.contains_key(id));
+        }
     }
 }
 
 #[derive(Debug, Default)]
 struct Cache {
-    entries: FxHashMap<raster::Id, Option<Entry>>,
+    entries: FxHashMap<raster::Id, Result<tiny_skia::Pixmap, raster::Error>>,
     hits: FxHashSet<raster::Id>,
 }
 
@@ -137,67 +166,35 @@ impl Cache {
     ) -> Result<tiny_skia::PixmapRef<'_>, raster::Error> {
         let id = handle.id();
 
-        if let hash_map::Entry::Vacant(entry) = self.entries.entry(id) {
-            let image = match graphics::image::load(handle) {
-                Ok(image) => image,
-                Err(error) => {
-                    let _ = entry.insert(None);
-
-                    return Err(error);
-                }
-            };
-
+        let _ = self.hits.insert(id);
+        let result = self.entries.entry(id).or_insert_with(|| {
+            let image = graphics::image::load(handle)?;
             if image.width() == 0 || image.height() == 0 {
                 return Err(raster::Error::Empty);
             }
-
-            let mut buffer =
-                vec![0u32; image.width() as usize * image.height() as usize];
-
-            for (i, pixel) in image.pixels().enumerate() {
+            let mut pixmap =
+                tiny_skia::Pixmap::new(image.width(), image.height())
+                    .ok_or(raster::Error::OutOfMemory)?;
+            for (out, pixel) in
+                pixmap.pixels_mut().iter_mut().zip(image.pixels())
+            {
                 let [r, g, b, a] = pixel.0;
-
-                buffer[i] = bytemuck::cast(
-                    tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply(),
-                );
+                *out = tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply();
             }
-
-            let _ = entry.insert(Some(Entry {
-                width: image.width(),
-                height: image.height(),
-                pixels: buffer,
-            }));
-        }
-
-        let _ = self.hits.insert(id);
-
-        Ok(self
-            .entries
-            .get(&id)
-            .unwrap()
+            Ok(pixmap)
+        });
+        result
             .as_ref()
-            .map(|entry| {
-                tiny_skia::PixmapRef::from_bytes(
-                    bytemuck::cast_slice(&entry.pixels),
-                    entry.width,
-                    entry.height,
-                )
-                .expect("Build pixmap from image bytes")
-            })
-            .expect("Image should be allocated"))
+            .map(tiny_skia::Pixmap::as_ref)
+            .map_err(Clone::clone)
     }
 
     fn trim(&mut self) {
-        self.entries.retain(|key, _| self.hits.contains(key));
+        // Cache failures for one frame only. A file may become available later.
+        self.entries
+            .retain(|key, result| result.is_ok() && self.hits.contains(key));
         self.hits.clear();
     }
-}
-
-#[derive(Debug)]
-struct Entry {
-    width: u32,
-    height: u32,
-    pixels: Vec<u32>,
 }
 
 // Input is already premultiplied (BGRA on softbuffer). Filtering all four
@@ -248,5 +245,42 @@ mod tests {
                 .iter()
                 .all(|p| p.red() <= p.alpha() && p.green() <= p.alpha())
         );
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn alternating_sizes_survive_partial_repaints_and_stay_bounded() {
+        let mut pipeline = Pipeline::new();
+        let mut canvas = tiny_skia::Pixmap::new(32, 32).unwrap();
+        let image = || raster::Handle::from_rgba(8, 8, vec![240; 256]);
+        let handle = image();
+        let mut draw =
+            |pipeline: &mut Pipeline, handle: &raster::Handle, size| {
+                pipeline.draw(
+                    handle,
+                    raster::FilterMethod::Linear,
+                    Rectangle::with_size(Size::new(size, size)),
+                    1.,
+                    &mut canvas.as_mut(),
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+                pipeline.trim_cache();
+            };
+        for size in [5., 8., 5.] {
+            draw(&mut pipeline, &handle, size);
+        }
+        pipeline.trim_cache();
+        assert_eq!(pipeline.icons.len(), 2);
+        for _ in 0..300 {
+            draw(&mut pipeline, &image(), 4.);
+            draw(&mut pipeline, &handle, 5.);
+        }
+        assert_eq!(pipeline.icons.len(), 256);
+        assert!(pipeline.icons.contains_key(&(handle.id(), 5, 5)));
     }
 }

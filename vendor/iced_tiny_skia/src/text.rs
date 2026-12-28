@@ -42,7 +42,7 @@ impl Pipeline {
         position: Point,
         color: Color,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        clip_mask: crate::clip::Section<'_, '_>,
         transformation: Transformation,
     ) {
         let Some(paragraph) = paragraph.upgrade() else {
@@ -69,7 +69,7 @@ impl Pipeline {
         position: Point,
         color: Color,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        clip_mask: crate::clip::Section<'_, '_>,
         transformation: Transformation,
     ) {
         let Some(editor) = editor.upgrade() else {
@@ -102,7 +102,7 @@ impl Pipeline {
         align_y: alignment::Vertical,
         shaping: Shaping,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        clip_mask: crate::clip::Section<'_, '_>,
         transformation: Transformation,
     ) {
         let line_height = f32::from(line_height);
@@ -157,7 +157,7 @@ impl Pipeline {
         position: Point,
         color: Color,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        clip_mask: crate::clip::Section<'_, '_>,
         transformation: Transformation,
     ) {
         let mut font_system = font_system().write().expect("Write font system");
@@ -187,7 +187,7 @@ fn draw(
     position: Point,
     color: Color,
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip_mask: Option<&tiny_skia::Mask>,
+    mut clip: crate::clip::Section<'_, '_>,
     transformation: Transformation,
 ) {
     let position = position * transformation;
@@ -204,6 +204,28 @@ fn draw(
                 glyph.color_opt.map(from_color).unwrap_or(color),
                 font_system,
             ) {
+                let x = physical_glyph.x.saturating_add(placement.left);
+                let y = physical_glyph
+                    .y
+                    .saturating_sub(placement.top)
+                    .saturating_add(
+                        (run.line_y * transformation.scale_factor()).round()
+                            as i32,
+                    );
+                let ink = Rectangle {
+                    x: x as f32,
+                    y: y as f32,
+                    width: placement.width as f32,
+                    height: placement.height as f32,
+                };
+                if !ink.intersects(&clip.bounds) {
+                    continue;
+                }
+                let clip_mask = if ink.is_within(&clip.bounds) {
+                    None
+                } else {
+                    clip.mask()
+                };
                 let pixmap = tiny_skia::PixmapRef::from_bytes(
                     buffer,
                     placement.width,
@@ -218,10 +240,8 @@ fn draw(
                         .unwrap_or(1.0);
 
                 pixels.draw_pixmap(
-                    physical_glyph.x + placement.left,
-                    physical_glyph.y - placement.top
-                        + (run.line_y * transformation.scale_factor()).round()
-                            as i32,
+                    x,
+                    y,
                     pixmap,
                     &tiny_skia::PixmapPaint {
                         opacity,
@@ -250,11 +270,14 @@ struct GlyphCache {
     >,
     recently_used: FxHashSet<(cosmic_text::CacheKey, [u8; 3])>,
     trim_count: usize,
+    pixel_count: usize,
 }
 
 impl GlyphCache {
     const TRIM_INTERVAL: usize = 300;
     const CAPACITY_LIMIT: usize = 16 * 1024;
+    // Large font sizes and color glyphs can exhaust a count-only budget.
+    const MAX_PIXELS: usize = 4 * 1024 * 1024;
 
     fn new() -> Self {
         Self {
@@ -262,6 +285,7 @@ impl GlyphCache {
             entries: FxHashMap::default(),
             recently_used: FxHashSet::default(),
             trim_count: 0,
+            pixel_count: 0,
         }
     }
 
@@ -282,58 +306,8 @@ impl GlyphCache {
                 cache_key,
             )?;
 
-            let glyph_size = image.placement.width as usize
-                * image.placement.height as usize;
-
-            let mut buffer = vec![0u32; glyph_size];
-
-            match image.content {
-                cosmic_text::SwashContent::Mask => {
-                    let mut i = 0;
-
-                    // TODO: Blend alpha
-
-                    for _y in 0..image.placement.height {
-                        for _x in 0..image.placement.width {
-                            buffer[i] = bytemuck::cast(
-                                tiny_skia::ColorU8::from_rgba(
-                                    b,
-                                    g,
-                                    r,
-                                    image.data[i],
-                                )
-                                .premultiply(),
-                            );
-
-                            i += 1;
-                        }
-                    }
-                }
-                cosmic_text::SwashContent::Color => {
-                    let mut i = 0;
-
-                    for _y in 0..image.placement.height {
-                        for _x in 0..image.placement.width {
-                            // TODO: Blend alpha
-                            buffer[i >> 2] = bytemuck::cast(
-                                tiny_skia::ColorU8::from_rgba(
-                                    image.data[i + 2],
-                                    image.data[i + 1],
-                                    image.data[i],
-                                    image.data[i + 3],
-                                )
-                                .premultiply(),
-                            );
-
-                            i += 4;
-                        }
-                    }
-                }
-                cosmic_text::SwashContent::SubpixelMask => {
-                    // TODO
-                }
-            }
-
+            let buffer = glyph_pixels(&image, [r, g, b])?;
+            self.pixel_count += buffer.len();
             let _ = entry.insert((buffer, image.placement));
         }
 
@@ -349,20 +323,91 @@ impl GlyphCache {
     }
 
     pub fn trim(&mut self) {
-        if self.trim_count > Self::TRIM_INTERVAL
-            || self.recently_used.len() >= Self::CAPACITY_LIMIT
+        self.trim_count += 1;
+        if self.trim_count >= Self::TRIM_INTERVAL
+            || self.entries.len() > Self::CAPACITY_LIMIT
+            || self.pixel_count > Self::MAX_PIXELS
         {
-            self.entries
-                .retain(|key, _| self.recently_used.contains(key));
-
+            let mut retained = 0;
+            let mut pixels = 0;
+            self.entries.retain(|key, (buffer, _)| {
+                if retained >= Self::CAPACITY_LIMIT
+                    || pixels + buffer.len() > Self::MAX_PIXELS
+                    || !self.recently_used.contains(key)
+                {
+                    return false;
+                }
+                retained += 1;
+                pixels += buffer.len();
+                true
+            });
+            self.pixel_count = pixels;
             self.recently_used.clear();
-
             self.entries.shrink_to(Self::CAPACITY_LIMIT);
             self.recently_used.shrink_to(Self::CAPACITY_LIMIT);
-
             self.trim_count = 0;
-        } else {
-            self.trim_count += 1;
         }
+    }
+}
+
+fn glyph_pixels(
+    image: &cosmic_text::SwashImage,
+    [r, g, b]: [u8; 3],
+) -> Option<Vec<u32>> {
+    use cosmic_text::SwashContent;
+    let count = (image.placement.width as usize)
+        .checked_mul(image.placement.height as usize)?;
+    let channels = if image.content == SwashContent::Mask {
+        1
+    } else {
+        4
+    };
+    if image.data.len() != count.checked_mul(channels)? {
+        return None;
+    }
+    Some(
+        image
+            .data
+            .chunks_exact(channels)
+            .map(|sample| {
+                let color = match image.content {
+                    SwashContent::Mask => {
+                        tiny_skia::ColorU8::from_rgba(b, g, r, sample[0])
+                    }
+                    SwashContent::Color => tiny_skia::ColorU8::from_rgba(
+                        sample[2], sample[1], sample[0], sample[3],
+                    ),
+                    // Panels may be RGB, BGR or rotated. Collapse the three coverages
+                    // to neutral alpha instead of dropping the glyph or adding fringes.
+                    SwashContent::SubpixelMask => {
+                        let coverage = (u16::from(sample[0])
+                            + u16::from(sample[1])
+                            + u16::from(sample[2])
+                            + 1)
+                            / 3;
+                        tiny_skia::ColorU8::from_rgba(b, g, r, coverage as u8)
+                    }
+                };
+                bytemuck::cast(color.premultiply())
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subpixel_coverage_produces_neutral_ink_and_rejects_short_data() {
+        let mut image = cosmic_text::SwashImage::new();
+        image.placement.width = 1;
+        image.placement.height = 1;
+        image.content = cosmic_text::SwashContent::SubpixelMask;
+        image.data = vec![255, 0, 0, 0];
+        let pixels = glyph_pixels(&image, [255; 3]).unwrap();
+        assert_eq!(pixels[0].to_ne_bytes(), [85; 4]);
+        image.data.truncate(3);
+        assert!(glyph_pixels(&image, [255; 3]).is_none());
     }
 }

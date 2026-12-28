@@ -1,4 +1,4 @@
-use crate::core::{Color, Rectangle, Size};
+use crate::core::{Color, Rectangle};
 use crate::graphics::compositor::{self, Information};
 use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
@@ -18,10 +18,9 @@ pub struct Surface {
         Box<dyn compositor::Display>,
         Box<dyn compositor::Window>,
     >,
-    clip_mask: tiny_skia::Mask,
-    layer_stack: VecDeque<Vec<Layer>>,
-    background_color: Color,
-    max_age: u8,
+    clip_mask: Option<tiny_skia::Mask>,
+    frames: VecDeque<Frame>,
+    max_age: usize,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -69,10 +68,9 @@ impl crate::graphics::Compositor for Compositor {
 
         let mut surface = Surface {
             window,
-            clip_mask: tiny_skia::Mask::new(1, 1).expect("Create clip mask"),
-            layer_stack: VecDeque::new(),
-            background_color: Color::BLACK,
-            max_age: 0,
+            clip_mask: None,
+            frames: VecDeque::new(),
+            max_age: 1,
         };
 
         if width > 0 && height > 0 {
@@ -88,17 +86,17 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
-        surface
-            .window
-            .resize(
-                NonZeroU32::new(width).expect("Non-zero width"),
-                NonZeroU32::new(height).expect("Non-zero height"),
-            )
-            .expect("Resize surface");
-
-        surface.clip_mask =
-            tiny_skia::Mask::new(width, height).expect("Create clip mask");
-        surface.layer_stack.clear();
+        surface.frames.clear();
+        surface.clip_mask = None;
+        let (Some(w), Some(h)) =
+            (NonZeroU32::new(width), NonZeroU32::new(height))
+        else {
+            return;
+        };
+        if surface.window.resize(w, h).is_err() {
+            return;
+        }
+        surface.clip_mask = tiny_skia::Mask::new(width, height);
     }
 
     fn information(&self) -> Information {
@@ -146,6 +144,45 @@ pub fn new(
     Compositor { context, settings }
 }
 
+// Buffer age refers to a specific presented frame, which need not be
+// the latest one. Never mix its layers with a different background or DPI.
+struct Frame {
+    layers: Vec<Layer>,
+    background: Color,
+    scale: f32,
+}
+
+fn frame_damage(
+    frames: &VecDeque<Frame>,
+    age: u8,
+    current: &[Layer],
+    viewport: &Viewport,
+    background: Color,
+) -> Vec<Rectangle> {
+    let canvas = Rectangle::with_size(viewport.logical_size());
+    let previous = age.checked_sub(1).and_then(|i| frames.get(i as usize));
+    let Some(frame) = previous.filter(|f| {
+        f.background == background && f.scale == viewport.scale_factor()
+    }) else {
+        return vec![canvas];
+    };
+
+    let mut dirty = damage::diff(
+        &frame.layers,
+        current,
+        |layer| vec![layer.bounds],
+        Layer::damage,
+    );
+    // iced groups in logical units and discards sub-unit strips. They can
+    // still contain physical pixels at fractional or high DPI.
+    for r in &mut dirty {
+        if r.width < 1. || r.height < 1. {
+            *r = r.expand(1.);
+        }
+    }
+    damage::group(dirty, canvas)
+}
+
 pub fn present(
     renderer: &mut Renderer,
     surface: &mut Surface,
@@ -154,61 +191,44 @@ pub fn present(
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
     let physical_size = viewport.physical_size();
+    let clip_mask = surface
+        .clip_mask
+        .as_mut()
+        .ok_or(compositor::SurfaceError::Outdated)?;
 
     let mut buffer = surface
         .window
         .buffer_mut()
         .map_err(|_| compositor::SurfaceError::Lost)?;
 
-    let last_layers = {
-        let age = buffer.age();
+    if buffer.width().get() != physical_size.width
+        || buffer.height().get() != physical_size.height
+        || clip_mask.width() != physical_size.width
+        || clip_mask.height() != physical_size.height
+    {
+        surface.frames.clear();
+        return Err(compositor::SurfaceError::Outdated);
+    }
 
-        surface.max_age = surface.max_age.max(age);
-        surface.layer_stack.truncate(surface.max_age as usize);
-
-        if age > 0 {
-            surface.layer_stack.get(age as usize - 1)
-        } else {
-            None
-        }
-    };
-
-    let damage = last_layers
-        .and_then(|last_layers| {
-            (surface.background_color == background_color).then(|| {
-                damage::diff(
-                    last_layers,
-                    renderer.layers(),
-                    |layer| vec![layer.bounds],
-                    Layer::damage,
-                )
-            })
-        })
-        .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
-
-    if damage.is_empty() {
-        if let Some(last_layers) = last_layers {
-            surface.layer_stack.push_front(last_layers.clone());
-        }
-    } else {
-        surface.layer_stack.push_front(renderer.layers().to_vec());
-        surface.background_color = background_color;
-
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
-
+    let age = buffer.age();
+    let damage = frame_damage(
+        &surface.frames,
+        age,
+        renderer.layers(),
+        viewport,
+        background_color,
+    );
+    if !damage.is_empty() {
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
             physical_size.width,
             physical_size.height,
         )
-        .expect("Create pixel map");
+        .ok_or(compositor::SurfaceError::Outdated)?;
 
         renderer.draw(
             &mut pixels,
-            &mut surface.clip_mask,
+            clip_mask,
             viewport,
             &damage,
             background_color,
@@ -216,7 +236,21 @@ pub fn present(
     }
 
     on_pre_present();
-    buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+    if buffer.present().is_err() {
+        surface.frames.clear();
+        return Err(compositor::SurfaceError::Lost);
+    }
+
+    // Older or unknown ages fall back to a clean redraw rather than
+    // retaining an arbitrary number of scene snapshots.
+    surface.max_age = surface.max_age.max(age as usize).min(4);
+    surface.frames.truncate(surface.max_age - 1);
+    surface.frames.push_front(Frame {
+        layers: renderer.layers().to_vec(),
+        background: background_color,
+        scale: viewport.scale_factor(),
+    });
+    Ok(())
 }
 
 pub fn screenshot(
@@ -225,44 +259,54 @@ pub fn screenshot(
     background_color: Color,
 ) -> Vec<u8> {
     let size = viewport.physical_size();
-
-    let mut offscreen_buffer: Vec<u32> =
-        vec![0; size.width as usize * size.height as usize];
-
-    let mut clip_mask = tiny_skia::Mask::new(size.width, size.height)
-        .expect("Create clip mask");
+    let Some(mut pixels) = tiny_skia::Pixmap::new(size.width, size.height)
+    else {
+        return Vec::new();
+    };
+    let Some(mut clip_mask) = tiny_skia::Mask::new(size.width, size.height)
+    else {
+        return Vec::new();
+    };
 
     renderer.draw(
-        &mut tiny_skia::PixmapMut::from_bytes(
-            bytemuck::cast_slice_mut(&mut offscreen_buffer),
-            size.width,
-            size.height,
-        )
-        .expect("Create offscreen pixel map"),
+        &mut pixels.as_mut(),
         &mut clip_mask,
         viewport,
-        &[Rectangle::with_size(Size::new(
-            size.width as f32,
-            size.height as f32,
-        ))],
+        &[Rectangle::with_size(viewport.logical_size())],
         background_color,
     );
 
-    offscreen_buffer.iter().fold(
-        Vec::with_capacity(offscreen_buffer.len() * 4),
-        |mut acc, pixel| {
-            const A_MASK: u32 = 0xFF_00_00_00;
-            const R_MASK: u32 = 0x00_FF_00_00;
-            const G_MASK: u32 = 0x00_00_FF_00;
-            const B_MASK: u32 = 0x00_00_00_FF;
+    let mut bytes = pixels.take();
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    bytes
+}
 
-            let a = ((A_MASK & pixel) >> 24) as u8;
-            let r = ((R_MASK & pixel) >> 16) as u8;
-            let g = ((G_MASK & pixel) >> 8) as u8;
-            let b = (B_MASK & pixel) as u8;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Size;
 
-            acc.extend([r, g, b, a]);
-            acc
-        },
-    )
+    #[test]
+    fn buffer_age_selects_its_own_background_and_scale() {
+        let view = Viewport::with_physical_size(Size::new(240, 180), 1.5);
+        let frame = |background, scale| Frame {
+            layers: Vec::new(),
+            background,
+            scale,
+        };
+        let frames = VecDeque::from([
+            frame(Color::WHITE, 1.5),
+            frame(Color::BLACK, 1.5),
+            frame(Color::WHITE, 1.),
+        ]);
+        let dirty = |age, color| frame_damage(&frames, age, &[], &view, color);
+        let full = vec![Rectangle::with_size(view.logical_size())];
+        assert!(dirty(1, Color::WHITE).is_empty());
+        assert!(dirty(2, Color::BLACK).is_empty());
+        for age in [0, 2, 3, 4, 255] {
+            assert_eq!(dirty(age, Color::WHITE), full);
+        }
+    }
 }

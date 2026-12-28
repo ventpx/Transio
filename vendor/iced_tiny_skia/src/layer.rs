@@ -28,7 +28,12 @@ impl Layer {
         background: Background,
         transformation: Transformation,
     ) {
+        let scale = transformation.scale_factor();
         quad.bounds = quad.bounds * transformation;
+        quad.border.width *= scale;
+        quad.border.radius = quad.border.radius * scale;
+        quad.shadow.offset = quad.shadow.offset * scale;
+        quad.shadow.blur_radius *= scale;
         self.quads.push((quad, background));
     }
 
@@ -114,8 +119,11 @@ impl Layer {
         clip_bounds: Rectangle,
         transformation: Transformation,
     ) {
-        self.text
-            .push(Item::Group(text, clip_bounds, transformation));
+        self.text.push(Item::Group(
+            text,
+            clip_bounds * transformation,
+            transformation,
+        ));
     }
 
     pub fn draw_text_cache(
@@ -124,8 +132,11 @@ impl Layer {
         clip_bounds: Rectangle,
         transformation: Transformation,
     ) {
-        self.text
-            .push(Item::Cached(text, clip_bounds, transformation));
+        self.text.push(Item::Cached(
+            text,
+            clip_bounds * transformation,
+            transformation,
+        ));
     }
 
     pub fn draw_image(&mut self, image: Image, transformation: Transformation) {
@@ -218,7 +229,8 @@ impl Layer {
             &previous.quads,
             &current.quads,
             |(quad, _)| {
-                quad.bounds
+                crate::engine::shadow_bounds(quad)
+                    .map_or(quad.bounds, |shadow| quad.bounds.union(&shadow))
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()
@@ -229,28 +241,50 @@ impl Layer {
             },
         );
 
-        let text = damage::diff(
+        // Compare the group transform and clip too. Moving a cached run
+        // changes both its old and new coverage even if the string is equal.
+        let text = damage::list(
             &previous.text,
             &current.text,
             |item| {
                 item.as_slice()
                     .iter()
-                    .filter_map(Text::visible_bounds)
+                    .filter_map(|text| match text {
+                        Text::Raw {
+                            raw,
+                            transformation,
+                        } => Some(raw.clip_bounds * *transformation),
+                        // Cached text can be anchored at its center or right
+                        // edge. Its measured width is only known during layout.
+                        Text::Cached {
+                            align_x,
+                            align_y,
+                            clip_bounds,
+                            ..
+                        } if matches!(
+                            align_x,
+                            core::text::Alignment::Center
+                                | core::text::Alignment::Right
+                        ) || *align_y
+                            != core::alignment::Vertical::Top =>
+                        {
+                            Some(*clip_bounds)
+                        }
+                        _ => text
+                            .visible_bounds()
+                            .map(|bounds| bounds.expand(2.0)),
+                    })
                     .map(|bounds| bounds * item.transformation())
+                    .filter_map(|bounds| bounds.intersection(&current.bounds))
+                    .filter_map(|bounds| {
+                        bounds.intersection(&item.clip_bounds())
+                    })
                     .collect()
             },
-            |text_a, text_b| {
-                damage::list(
-                    text_a.as_slice(),
-                    text_b.as_slice(),
-                    |text| {
-                        text.visible_bounds()
-                            .into_iter()
-                            .map(|bounds| bounds * text_a.transformation())
-                            .collect()
-                    },
-                    |text_a, text_b| text_a == text_b,
-                )
+            |a, b| {
+                a.transformation() == b.transformation()
+                    && a.clip_bounds() == b.clip_bounds()
+                    && a.as_slice() == b.as_slice()
             },
         );
 
