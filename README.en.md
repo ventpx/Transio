@@ -25,17 +25,17 @@ Transio is a desktop translation and screen capture tool for Windows, macOS, and
 
 ## Download and install
 
-Each [v0.5.0 release package](https://github.com/ventpx/Transio/releases/tag/v0.5.0) includes the desktop app and a standalone HTTP server. Before a manual upgrade, quit Transio from the system tray or menu bar.
+Each [v0.5.1 release package](https://github.com/ventpx/Transio/releases/tag/v0.5.1) includes the desktop app and a standalone HTTP server. Save your work before a manual upgrade. On Windows, the installer waits for Transio to quit or lets you choose **End task and continue**.
 
 | Platform | Download | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/ventpx/Transio/releases/download/v0.5.0/Transio-v0.5.0-windows-x86_64.exe) | Choose an installation folder in the setup wizard, then open Transio from the Start menu. |
-| macOS 13+ · Apple Silicon | [DMG](https://github.com/ventpx/Transio/releases/download/v0.5.0/Transio-v0.5.0-macos-arm64.dmg) | Drag Transio to Applications, launch it, and open it from the menu bar. |
-| Ubuntu / Debian amd64 · glibc 2.39+ | [DEB](https://github.com/ventpx/Transio/releases/download/v0.5.0/Transio-v0.5.0-linux-x86_64.deb) | Double-click the package or run `sudo apt install ./Transio-v0.5.0-linux-x86_64.deb` in your downloads directory. |
+| Windows x64 | [EXE](https://github.com/ventpx/Transio/releases/download/v0.5.1/Transio-v0.5.1-windows-x86_64.exe) | Choose an installation folder. Upgrades default to the current location. |
+| macOS 13+ · Apple Silicon | [DMG](https://github.com/ventpx/Transio/releases/download/v0.5.1/Transio-v0.5.1-macos-arm64.dmg) | Drag Transio to Applications, launch it, and open it from the menu bar. |
+| Ubuntu / Debian amd64 · glibc 2.39+ | [DEB](https://github.com/ventpx/Transio/releases/download/v0.5.1/Transio-v0.5.1-linux-x86_64.deb) | Double-click the package or run `sudo apt install ./Transio-v0.5.1-linux-x86_64.deb` in your downloads directory. |
 
-The Windows installer is unsigned. The macOS app uses an ad hoc signature and has not been notarized by Apple. See the [verification instructions](docs/releases.md) and [SHA256SUMS](https://github.com/ventpx/Transio/releases/download/v0.5.0/SHA256SUMS).
+The Windows installer is unsigned. The macOS app uses an ad hoc signature and has not been notarized by Apple. See the [verification instructions](docs/releases.md) and [SHA256SUMS](https://github.com/ventpx/Transio/releases/download/v0.5.1/SHA256SUMS).
 
-**Automatic updates.** If you're on v0.4.0 or earlier, install v0.5.0 manually once. Transio then downloads and verifies stable releases in the background and installs them when you quit. Open **Settings → About** to view progress, choose **Update & Restart**, or disable [automatic updates (中文)](docs/usage.md#自动更新). Linux asks for authorization during installation.
+**Automatic updates.** If you're on v0.4.0 or earlier, install v0.5.1 manually once. Transio then downloads and verifies stable releases in the background and installs them when you quit. Open **Settings → About** to view progress, choose **Update & Restart**, or disable [automatic updates (中文)](docs/usage.md#自动更新). Linux asks for authorization during installation.
 
 ## Getting started
 

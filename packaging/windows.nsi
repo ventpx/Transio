@@ -1,13 +1,17 @@
 Unicode true
+ManifestDPIAware true
+ManifestDPIAwareness PerMonitorV2
 RequestExecutionLevel user
 Name "Transio"
 OutFile "Transio-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Transio"
 SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 AllowSkipFiles off
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!define DEVELOPER "ventpx"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Transio"
 !define PROTOCOL "Software\Classes\transio"
 !define LAUNCH '"$INSTDIR\Transio.exe" "%1"'
@@ -18,7 +22,8 @@ VIAddVersionKey "ProductName" "Transio"
 VIAddVersionKey "FileDescription" "Transio Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Transio contributors"
+VIAddVersionKey "CompanyName" "${DEVELOPER}"
+VIAddVersionKey "LegalCopyright" "© ${DEVELOPER}"
 
 !define MUI_ICON "payload\Transio.ico"
 !define MUI_UNICON "payload\Transio.ico"
@@ -38,8 +43,26 @@ LangString FileInUse ${LANG_SIMPCHINESE} "无法更新 $0。请从系统托盘�
 
 Var Relaunch
 
-; Only the in-app updater passes a PID. Never terminate the desktop or the server.
+; The interactive wizard runs separately from the installed single-instance app.
+; Its /S child and the in-app updater share the same guarded installation section.
 Function .onInit
+  IfSilent silent
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\TransioSetupUI.exe" "payload\Transio.exe"
+  ReadRegStr $1 HKCU "${UNINSTALL}" "InstallLocation"
+  StrCpy $0 ""
+  ${If} $1 == $INSTDIR
+  ${AndIf} ${FileExists} "$INSTDIR\Transio.exe"
+    ReadRegStr $0 HKCU "${UNINSTALL}" "DisplayVersion"
+  ${EndIf}
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\TransioSetupUI.exe" --transio-setup "$INSTDIR" "$0"' $1
+  IfErrors fallback
+  SetErrorLevel $1
+  Quit
+  fallback:
+    Return
+  silent:
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/TRANSIOPID=" $1
@@ -101,6 +124,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Transio.lnk" "$INSTDIR\Transio.exe" "" "$INSTDIR\Transio.ico"
   ReadRegStr $1 HKCU "${UNINSTALL}" "InstallLocation"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Transio"
+  WriteRegStr HKCU "${UNINSTALL}" "Publisher" "${DEVELOPER}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\Transio.ico"

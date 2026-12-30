@@ -65,6 +65,7 @@ def mac_bundle(staging, binary, server, version):
         shutil.copy2(server, programs / "transio-server")
     mac_icon(staging, resources / "Transio.icns")
     info = {
+        "NSHumanReadableCopyright": "© ventpx",
         "CFBundleName": "Transio", "CFBundleDisplayName": "Transio",
         "CFBundleIdentifier": "com.ventpx.Transio", "CFBundleExecutable": "Transio",
         "CFBundleVersion": os.environ.get("GITHUB_RUN_NUMBER", "1"),
@@ -115,14 +116,15 @@ def windows_installer(staging, binary, server, version, output):
     (payload / "Transio.ico").write_bytes(windows_icon())
 
     # Only remove files installed by Transio. Leave user-created files in place.
-    with (staging / "uninstall-files.nsh").open("w", encoding="utf-8") as script:
+    with (staging / "uninstall-files.nsh").open("w", encoding="utf-8-sig") as script:
         for path in sorted(payload.rglob("*"), reverse=True):
             relative = str(path.relative_to(payload)).replace("/", "\\")
             command = "RMDir" if path.is_dir() else "Delete"
             script.write(f'{command} "$INSTDIR\\{relative}"\n')
     shutil.copy2(ROOT / "packaging/windows.nsi", staging)
     flag = "/" if os.name == "nt" else "-"
-    subprocess.run([compiler, flag + "V2", flag + "DVERSION=" + version,
+    subprocess.run([compiler, flag + "V2", flag + "INPUTCHARSET", "UTF8",
+                    flag + "DVERSION=" + version,
                     flag + "DNUMERIC_VERSION=" + version.split("-", 1)[0],
                     "windows.nsi"], cwd=staging, check=True)
     (staging / "Transio-Setup.exe").rename(output)
@@ -152,7 +154,7 @@ Version: {deb_version}
 Architecture: amd64
 Section: utils
 Priority: optional
-Maintainer: Transio contributors <ventpx@users.noreply.github.com>
+Maintainer: ventpx <ventpx@users.noreply.github.com>
 Homepage: https://github.com/ventpx/Transio
 Depends: libc6 (>= 2.39), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxi6, libxrandr2, libxcursor1, libwayland-client0, libasound2t64 | libasound2
 Recommends: pkexec, tesseract-ocr, tesseract-ocr-eng, espeak-ng, xdg-utils, xclip, wl-clipboard

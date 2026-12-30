@@ -2,6 +2,8 @@
 name = "transio-server"
 version = "0.1.0"
 edition = "2024"
+authors.workspace = true
+build = "../packaging/build.rs"
 publish = false
 license = "GPL-3.0-only"
 
@@ -22,6 +24,10 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }
 sys-locale = "0.3"
 uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+embedinator = "0.1"
+semver = "1"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

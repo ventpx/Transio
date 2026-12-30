@@ -5,6 +5,8 @@ mod accessibility;
 mod capture;
 mod diagnostics;
 mod dictionaries;
+#[cfg(windows)]
+mod installer;
 mod instance;
 mod integration;
 mod keychain;
@@ -50,6 +52,10 @@ use transio_platform::SelectionError;
 use transio_services::{LANGUAGES, PROFILES, Provider, ServiceError, Translation};
 
 fn main() -> iced::Result {
+    #[cfg(windows)]
+    if let Some(setup) = installer::start() {
+        return setup;
+    }
     let _instance = match instance::start(std::env::args().nth(1)) {
         Ok(Some(primary)) => primary,
         Ok(None) => return Ok(()),

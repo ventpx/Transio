@@ -420,18 +420,14 @@ fn install_command(
     _pkg: &Package,
     restart: bool,
 ) -> Result<Command, String> {
-    use std::os::windows::process::CommandExt;
-    // NSIS consumes the unquoted remainder after /D=, including spaces.
     let dir = exe.parent().ok_or("Missing installation directory")?;
-    let mut destination = std::ffi::OsString::from("/D=");
-    destination.push(dir);
     let mut cmd = Command::new(path);
     cmd.arg("/S")
         .arg(format!("/TRANSIOPID={}", std::process::id()));
     if restart {
         cmd.arg("/RELAUNCH");
     }
-    cmd.raw_arg(destination);
+    crate::installer::destination(&mut cmd, dir);
     Ok(cmd)
 }
 

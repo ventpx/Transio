@@ -148,6 +148,13 @@ jobs:
           if ($remove.ExitCode -ne 0 -or (Get-ItemPropertyValue $key InstallLocation) -ne $app) {
             throw 'Custom installation registration lost'
           }
+          if ((Get-ItemPropertyValue $key Publisher) -ne 'ventpx') { throw 'Incorrect publisher' }
+          foreach ($binary in @("dist\$env:INSTALLER", "$app\Transio.exe", "$app\transio-server.exe")) {
+            $version = (Get-Item -LiteralPath $binary).VersionInfo
+            if ($version.CompanyName -ne 'ventpx' -or $version.ProductVersion -ne $env:TRANSIO_VERSION) {
+              throw "Incorrect developer or version in $binary"
+            }
+          }
           # An upgrade must stop before extracting any files when an executable is in use.
           foreach ($exe in 'Transio.exe', 'transio-server.exe') {
             $lock = [IO.File]::OpenRead("$app\$exe")
