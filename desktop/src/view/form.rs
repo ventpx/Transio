@@ -1092,13 +1092,6 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                             env!("TRANSIO_VERSION")
                         ))
                         .size(12),
-                        text(format!(
-                            "{} {}",
-                            l("Developed by", "开发者"),
-                            env!("CARGO_PKG_AUTHORS")
-                        ))
-                        .size(12)
-                        .style(theme::caption),
                         row![
                             button(
                                 row![browser_icon(app), text(l("Releases", "发行版本")).size(13)]

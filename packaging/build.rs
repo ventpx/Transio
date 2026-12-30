@@ -18,15 +18,12 @@ fn main() {
             0,
         );
         let server = env!("CARGO_PKG_NAME") == "transio-server";
-        let author = env!("CARGO_PKG_AUTHORS");
         ResourceBuilder::from_env()
             .set_file_version(numeric)
             .set_product_version(numeric)
             .add_string("FileVersion", version.clone())
             .add_string("ProductVersion", version)
             .add_string("ProductName", "Transio")
-            .add_string("CompanyName", author)
-            .add_string("LegalCopyright", format!("© {author}"))
             .add_string(
                 "FileDescription",
                 if server {

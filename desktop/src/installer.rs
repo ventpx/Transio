@@ -370,14 +370,13 @@ impl Wizard {
             ),
         };
         let version = env!("TRANSIO_VERSION");
-        let author = env!("CARGO_PKG_AUTHORS");
         let label = if matches!(self.step, Step::Location)
             && !self.version.is_empty()
             && self.version != version
         {
-            format!("{}  →  {version}    ·    {author}", self.version)
+            format!("{}  →  {version}", self.version)
         } else {
-            format!("Transio {version}    ·    {author}")
+            format!("Transio {version}")
         };
         let error = self.error.map(|problem| {
             text(match problem {

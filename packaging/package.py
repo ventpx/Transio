@@ -65,7 +65,6 @@ def mac_bundle(staging, binary, server, version):
         shutil.copy2(server, programs / "transio-server")
     mac_icon(staging, resources / "Transio.icns")
     info = {
-        "NSHumanReadableCopyright": "© ventpx",
         "CFBundleName": "Transio", "CFBundleDisplayName": "Transio",
         "CFBundleIdentifier": "com.ventpx.Transio", "CFBundleExecutable": "Transio",
         "CFBundleVersion": os.environ.get("GITHUB_RUN_NUMBER", "1"),
@@ -154,7 +153,7 @@ Version: {deb_version}
 Architecture: amd64
 Section: utils
 Priority: optional
-Maintainer: ventpx <ventpx@users.noreply.github.com>
+Maintainer: Transio contributors <ventpx@users.noreply.github.com>
 Homepage: https://github.com/ventpx/Transio
 Depends: libc6 (>= 2.39), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxi6, libxrandr2, libxcursor1, libwayland-client0, libasound2t64 | libasound2
 Recommends: pkexec, tesseract-ocr, tesseract-ocr-eng, espeak-ng, xdg-utils, xclip, wl-clipboard

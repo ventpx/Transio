@@ -3,9 +3,6 @@ resolver = "3"
 members = ["desktop", "mdict", "platform", "services", "server"]
 default-members = ["desktop"]
 
-[workspace.package]
-authors = ["ventpx"]
-
 # CPU text, icon and shadow rendering, see vendor/iced_tiny_skia/README.md.
 [patch.crates-io]
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

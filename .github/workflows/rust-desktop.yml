@@ -151,8 +151,8 @@ jobs:
           if ((Get-ItemPropertyValue $key Publisher) -ne 'ventpx') { throw 'Incorrect publisher' }
           foreach ($binary in @("dist\$env:INSTALLER", "$app\Transio.exe", "$app\transio-server.exe")) {
             $version = (Get-Item -LiteralPath $binary).VersionInfo
-            if ($version.CompanyName -ne 'ventpx' -or $version.ProductVersion -ne $env:TRANSIO_VERSION) {
-              throw "Incorrect developer or version in $binary"
+            if ("$($version.CompanyName) $($version.LegalCopyright)" -match 'ventpx' -or $version.ProductVersion -ne $env:TRANSIO_VERSION) {
+              throw "Unexpected attribution or version in $binary"
             }
           }
           # An upgrade must stop before extracting any files when an executable is in use.
