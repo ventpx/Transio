@@ -237,29 +237,26 @@ impl App {
         if self.preferences.capture.limit != p.capture.limit {
             self.studio.trim(p.capture.limit);
         }
+        let enable_updates = !O::AutoUpdate.enabled(&self.preferences) && self.updater.automatic(p);
         self.preferences = p.clone();
         self.credentials = keys.clone();
         self.set_source_languages();
         self.configure_listener();
+        let check = if enable_updates {
+            Task::done(Message::Update(update::Action::Check))
+        } else {
+            Task::none()
+        };
         if close_after_save {
-            return self.close_preferences();
+            return Task::batch([check, self.close_preferences()]);
         }
         self.pending_import = None;
         self.current.notice = None;
-        Task::none()
+        check
     }
 
     pub fn configure(&mut self, msg: Message) -> Task<Message> {
         match msg {
-            Message::CheckUpdate if !self.checking_update => {
-                self.checking_update = true;
-                let zh = self.preferences.chinese;
-                return Task::perform(check_latest(zh), Message::News);
-            }
-            Message::News(result) => {
-                self.checking_update = false;
-                self.update_news = Some(result.unwrap_or_else(|e| e));
-            }
             Message::Project => {
                 return Task::perform(
                     async {
@@ -520,46 +517,6 @@ impl App {
         }
         Task::none()
     }
-}
-
-async fn check_latest(zh: bool) -> Result<String, String> {
-    let get = async {
-        let response = reqwest::Client::new()
-            .get("https://api.github.com/repos/ventpx/Transio/releases/latest")
-            .header("User-Agent", "Transio-Desktop")
-            .timeout(std::time::Duration::from_secs(12))
-            .send()
-            .await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok::<_, reqwest::Error>(None);
-        }
-        let release = response
-            .error_for_status()?
-            .json::<serde_json::Value>()
-            .await?;
-        Ok(release["tag_name"].as_str().map(str::to_owned))
-    };
-    let Some(tag) = get.await.map_err(|e| e.to_string())? else {
-        return Ok(if zh {
-            "尚无可用的公开发行版"
-        } else {
-            "No public release is available"
-        }
-        .into());
-    };
-    let remote = semver::Version::parse(tag.trim_start_matches('v')).map_err(|e| e.to_string())?;
-    let installed = semver::Version::parse(env!("TRANSIO_VERSION")).map_err(|e| e.to_string())?;
-    Ok(if remote > installed {
-        if zh {
-            format!("有新版本 {remote}，可前往发布页下载。")
-        } else {
-            format!("Version {remote} is available on the releases page.")
-        }
-    } else if zh {
-        "当前已是最新版本".into()
-    } else {
-        "Up to date".into()
-    })
 }
 
 #[cfg(target_os = "macos")]

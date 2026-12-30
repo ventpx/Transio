@@ -540,8 +540,8 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 ));
             let startup = column![opt(
                 O::AutoUpdate,
-                "Check for updates at startup",
-                "启动时检查更新"
+                "Download updates automatically and install on quit",
+                "自动下载更新，退出时安装"
             )];
             #[cfg(target_os = "macos")]
             let startup = startup.push(opt(O::Login, "Launch at login", "登录时启动"));
@@ -1021,6 +1021,63 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             }
         }
         Section::About => {
+            use crate::update::{Action, State};
+            let check = Some(Message::Update(Action::Check));
+            let (title, action, status) = match &app.updater {
+                State::Idle => (l("Check for updates", "检查更新"), check, String::new()),
+                State::Checking => (l("Checking…", "正在检查…"), None, String::new()),
+                State::Current => (
+                    l("Check again", "重新检查"),
+                    check,
+                    l("You're up to date.", "已是最新版本。").into(),
+                ),
+                State::Manual(v) => (
+                    l("Check again", "重新检查"),
+                    check,
+                    if app.preferences.chinese {
+                        format!("发现 {v}。请先从发行版本安装 Transio，才能使用自动更新。")
+                    } else {
+                        format!(
+                            "Version {v} is available. Install Transio from Releases to enable automatic updates."
+                        )
+                    },
+                ),
+                State::Downloading(v, percent) => (
+                    l("Downloading…", "正在下载…"),
+                    None,
+                    format!("Transio {v}  ·  {percent}%"),
+                ),
+                State::Ready(pkg) => {
+                    let hint = if O::AutoUpdate.enabled(&app.preferences) {
+                        l(
+                            "Ready to install when you quit.",
+                            "将在退出 Transio 时安装。",
+                        )
+                    } else {
+                        l("Ready to install.", "已下载，可立即安装。")
+                    };
+                    (
+                        l("Update & Restart", "立即更新并重启"),
+                        Some(Message::Update(Action::Restart)),
+                        format!("Transio {}  ·  {hint}", pkg.version),
+                    )
+                }
+                State::Installing => (l("Installing…", "正在安装…"), None, String::new()),
+                State::Failed(error) => (
+                    l("Try again", "重试"),
+                    check,
+                    format!("{}  {error}", l("Update failed.", "更新失败。")),
+                ),
+                State::Incomplete => (
+                    l("Try again", "重试"),
+                    check,
+                    l(
+                        "Update incomplete. Close other Transio processes and try again.",
+                        "上次更新未完成。请关闭其他 Transio 进程后重试。",
+                    )
+                    .into(),
+                ),
+            };
             out = out.push(
                 container(
                     column![
@@ -1044,20 +1101,41 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                             .on_press(Message::Project)
                             .style(theme::secondary)
                             .padding([6, 14]),
-                            button(text(l("Check for updates", "检查更新")).size(13))
-                                .on_press_maybe(
-                                    (!app.checking_update).then_some(Message::CheckUpdate)
-                                )
+                            button(text(title).size(13))
+                                .on_press_maybe(action)
                                 .padding([6, 14])
                         ]
                         .spacing(8),
-                        app.update_news.as_ref().map(|s| text(s).size(12))
+                        if let State::Downloading(_, percent) = &app.updater {
+                            Some(
+                                iced::widget::progress_bar(0.0..=100.0, f32::from(*percent))
+                                    .length(240)
+                                    .girth(5),
+                            )
+                        } else {
+                            None
+                        },
+                        (!status.is_empty()).then(|| text(status).size(12).center().style(
+                            if matches!(app.updater, State::Failed(_) | State::Incomplete) {
+                                theme::warning
+                            } else {
+                                theme::caption
+                            }
+                        ))
                     ]
                     .spacing(8)
                     .align_x(Alignment::Center),
                 )
                 .center_x(Fill),
             );
+            out = out.push(group(l("Updates", "软件更新"), column![
+                opt(O::AutoUpdate, "Automatic updates", "自动更新"),
+                container(text(if cfg!(target_os = "linux") {
+                    l("Downloads stable releases in the background. Linux requests authorization when you quit.", "后台下载正式版，退出时由系统请求安装授权。")
+                } else {
+                    l("Downloads stable releases in the background and installs them when you quit Transio.", "后台下载正式版，退出 Transio 时安装。关闭窗口到托盘不会安装。")
+                }).size(12).style(theme::caption)).padding([8,12])
+            ]));
         }
         _ => (),
     }

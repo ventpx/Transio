@@ -120,7 +120,17 @@ jobs:
           ditto "$mount/Transio.app" "$RUNNER_TEMP/Transio.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/Transio.app"
           test -x "$RUNNER_TEMP/Transio.app/Contents/MacOS/transio-server"
-          python3 desktop/verification/smoke.py "$RUNNER_TEMP/Transio.app/Contents/MacOS/Transio"
+          hdiutil detach "$mount"
+          trap - EXIT
+          # Exercise the same verified replacement used after a normal quit.
+          app="$RUNNER_TEMP/Transio.app"
+          touch "$app/before-update"
+          digest=$(shasum -a 256 < "dist/$INSTALLER" | cut -d' ' -f1)
+          /bin/sh desktop/src/update/install.sh 99999999 "$PWD/dist/$INSTALLER" \
+            "$app/Contents/MacOS/Transio" 0 "$digest" "${TRANSIO_VERSION%%-*}"
+          test ! -e "$app/before-update"
+          codesign --verify --deep --strict "$app"
+          python3 desktop/verification/smoke.py "$app/Contents/MacOS/Transio"
       - name: 安装并卸载 EXE / Install and uninstall EXE
         if: runner.os == 'Windows'
         shell: pwsh

@@ -52,7 +52,7 @@ def run(binary, work, sample):
     settings = config / "settings.json"
     settings.write_text(json.dumps(dict(
         google=False, youdao=False, system_dictionary=False, dictionaries=[str(sample)],
-        notebook=str(work), source="en", target="zh-CN",
+        notebook=str(work), source="en", target="zh-CN", options={"AutoUpdate": False},
     )), encoding="utf-8")
     try:
         process = subprocess.Popen([binary, "transio://query?text=book"], env=env)

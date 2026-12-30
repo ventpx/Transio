@@ -1,8 +1,8 @@
 //! App-wide defaults, including controls created internally by iced (picker menus).
 use iced::theme::{Base, Mode, Palette, Style};
 use iced::widget::{
-    button, checkbox, container, overlay::menu, pane_grid, pick_list, rule, scrollable, text,
-    text_editor, text_input, toggler,
+    button, checkbox, container, overlay::menu, pane_grid, pick_list, progress_bar, rule,
+    scrollable, text, text_editor, text_input, toggler,
 };
 use iced::{Border, Color, Shadow, Vector};
 
@@ -283,6 +283,7 @@ macro_rules! catalog {
 
 catalog!(text, text::default);
 catalog!(rule, divider);
+catalog!(progress_bar, progress_bar::primary; 3);
 catalog!(container, container::transparent);
 catalog!(pane_grid, pane_grid::default);
 catalog!(menu, popup);

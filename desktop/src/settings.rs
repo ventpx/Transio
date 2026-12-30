@@ -298,7 +298,8 @@ impl OptionKey {
         let default = (self == HideMain && cfg!(target_os = "macos"))
             || matches!(
                 self,
-                OcrMerge
+                AutoUpdate
+                    | OcrMerge
                     | OcrNormalize
                     | KeepPrevious
                     | QuerySelection

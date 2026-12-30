@@ -21,6 +21,7 @@ mod settings;
 mod shortcuts;
 mod theme;
 mod tray;
+mod update;
 mod view;
 mod windows;
 use diagnostics::{Kind as LogKind, emit};
@@ -289,8 +290,7 @@ struct App {
     apple_names: Vec<String>,
     #[cfg(target_os = "macos")]
     voices: Vec<(String, String)>,
-    checking_update: bool,
-    update_news: Option<String>,
+    updater: update::State,
 
     icon: Option<(window::Id, String)>,
 
@@ -428,8 +428,7 @@ enum Message {
         Option<Vec<u8>>,
         Result<Option<Box<migration::Import>>, String>,
     ),
-    CheckUpdate,
-    News(Result<String, String>),
+    Update(update::Action),
     Project,
     #[cfg(target_os = "macos")]
     PrivacyPanel(PrivacyPanel),
@@ -602,7 +601,8 @@ impl App {
         if OptionKey::Pinned.enabled(&preferences) {
             settings.level = window::Level::AlwaysOnTop;
         }
-        let check = OptionKey::AutoUpdate.enabled(&preferences);
+        let updater = update::State::startup();
+        let check = updater.automatic(&preferences);
         if !shortcuts.unavailable.is_empty() {
             emit(
                 LogKind::Warn,
@@ -633,8 +633,7 @@ impl App {
             preview: Default::default(),
             #[cfg(target_os = "macos")]
             replacing: false,
-            checking_update: false,
-            update_news: None,
+            updater,
             #[cfg(target_os = "macos")]
             apple_names: vec![],
             #[cfg(target_os = "macos")]
@@ -698,7 +697,7 @@ impl App {
                 windows::TitleBar::measure(main_window),
                 initial,
                 if check {
-                    Task::done(Message::CheckUpdate)
+                    Task::done(Message::Update(update::Action::Check))
                 } else {
                     Task::none()
                 },
@@ -789,6 +788,12 @@ impl App {
                     .enabled
                     .then_some(self.preferences.capture.shortcut.as_str()),
             ),
+            if self.updater.automatic(&self.preferences) {
+                iced::time::every(std::time::Duration::from_secs(24 * 60 * 60))
+                    .map(|_| Message::Update(update::Action::Check))
+            } else {
+                Subscription::none()
+            },
             instance::events(),
             self.tray.events(),
             window::close_requests().map(Message::CloseWindow),
@@ -2157,12 +2162,14 @@ impl App {
                 return window::set_level(self.current.id, level);
             }
             Message::TraySettings => return self.update(Message::OpenPreferences),
-            Message::Quit => return iced::exit(),
+            Message::Update(update::Action::Restart) => return self.exit_with_update(true),
+            Message::Update(action) => return self.updater.handle(action),
+            Message::Quit => return self.exit_with_update(false),
             Message::CloseWindow(id) if id == self.current.id => {
                 return if self.tray_active || id != self.main_window {
                     windows::hide_pane(id)
                 } else {
-                    iced::exit()
+                    self.exit_with_update(false)
                 };
             }
             #[cfg(target_os = "linux")]

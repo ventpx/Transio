@@ -25,15 +25,17 @@ Transio 是一款用 Rust 编写的桌面翻译与截图工具，支持 Windows�
 
 ## 下载与安装
 
-[v0.4.0 正式版](https://github.com/ventpx/Transio/releases/tag/v0.4.0) 的安装包均包含桌面应用和独立的 HTTP 服务。升级前请先从托盘或菜单栏退出 Transio。
+[v0.5.0 正式版](https://github.com/ventpx/Transio/releases/tag/v0.5.0) 的安装包均包含桌面应用和独立的 HTTP 服务。从旧版手动升级前，请先从托盘或菜单栏退出 Transio。
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/ventpx/Transio/releases/download/v0.4.0/Transio-v0.4.0-windows-x86_64.exe) | 运行安装向导，可自选安装目录。安装后从开始菜单打开 |
-| macOS 13+ · Apple Silicon | [DMG](https://github.com/ventpx/Transio/releases/download/v0.4.0/Transio-v0.4.0-macos-arm64.dmg) | 将 Transio 拖到「应用程序」，启动后从菜单栏打开 |
-| Ubuntu / Debian amd64 · glibc 2.39+ | [DEB](https://github.com/ventpx/Transio/releases/download/v0.4.0/Transio-v0.4.0-linux-x86_64.deb) | 双击安装，或在下载目录执行 `sudo apt install ./Transio-v0.4.0-linux-x86_64.deb` |
+| Windows x64 | [EXE](https://github.com/ventpx/Transio/releases/download/v0.5.0/Transio-v0.5.0-windows-x86_64.exe) | 运行安装向导，可自选安装目录。安装后从开始菜单打开 |
+| macOS 13+ · Apple Silicon | [DMG](https://github.com/ventpx/Transio/releases/download/v0.5.0/Transio-v0.5.0-macos-arm64.dmg) | 将 Transio 拖到「应用程序」，启动后从菜单栏打开 |
+| Ubuntu / Debian amd64 · glibc 2.39+ | [DEB](https://github.com/ventpx/Transio/releases/download/v0.5.0/Transio-v0.5.0-linux-x86_64.deb) | 双击安装，或在下载目录执行 `sudo apt install ./Transio-v0.5.0-linux-x86_64.deb` |
 
-Windows 安装包未签名，macOS 应用采用临时签名、未经 Apple 公证。下载 [SHA256SUMS](https://github.com/ventpx/Transio/releases/download/v0.4.0/SHA256SUMS) 后，可按[发布指南](docs/releases.md)校验安装包。
+Windows 安装包未签名，macOS 应用采用临时签名、未经 Apple 公证。下载 [SHA256SUMS](https://github.com/ventpx/Transio/releases/download/v0.5.0/SHA256SUMS) 后，可按[发布指南](docs/releases.md)校验安装包。
+
+**自动更新**　使用 v0.4.0 或更早版本时，需要先手动安装一次 v0.5.0。此后，Transio 默认在后台下载并校验正式版，正常退出时安装。也可在「设置 → 关于」查看进度、点击「立即更新并重启」或关闭[自动更新](docs/usage.md#自动更新)。Linux 安装时需要系统授权。
 
 ## 第一次使用
 

@@ -7,6 +7,7 @@ SetCompressor /SOLID lzma
 AllowSkipFiles off
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Transio"
 !define PROTOCOL "Software\Classes\transio"
 !define LAUNCH '"$INSTDIR\Transio.exe" "%1"'
@@ -35,6 +36,40 @@ VIAddVersionKey "LegalCopyright" "Transio contributors"
 LangString FileInUse ${LANG_ENGLISH} "Cannot update $0. Quit Transio from the system tray, stop any running transio-server, then click Retry."
 LangString FileInUse ${LANG_SIMPCHINESE} "无法更新 $0。请从系统托盘退出 Transio，并关闭正在运行的 transio-server，然后点击“重试”。"
 
+Var Relaunch
+
+; Only the in-app updater passes a PID. Never terminate the desktop or the server.
+Function .onInit
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/TRANSIOPID=" $1
+  IfErrors done
+  StrCmp $1 "" done
+  System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i r1) p.r2'
+  StrCmp $2 0 ready
+  System::Call 'kernel32::WaitForSingleObject(p r2, i 60000) i.r3'
+  System::Call 'kernel32::CloseHandle(p r2)'
+  StrCmp $3 0 ready
+  SetErrorLevel 2
+  Quit
+  ready:
+    ClearErrors
+    ${GetOptions} $0 "/RELAUNCH" $1
+    IfErrors done
+    StrCpy $Relaunch 1
+  done:
+FunctionEnd
+
+Function RelaunchIfRequested
+  StrCmp $Relaunch 1 0 done
+  Exec '"$INSTDIR\Transio.exe"'
+  done:
+FunctionEnd
+
+Function .onInstSuccess
+  Call RelaunchIfRequested
+FunctionEnd
+
 ; Append mode checks write access without truncating the installed executable.
 Function CheckExecutable
   retry:
@@ -46,6 +81,7 @@ Function CheckExecutable
   done:
     Return
   blocked:
+    Call RelaunchIfRequested
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FileInUse)" /SD IDCANCEL IDRETRY retry
     SetErrorLevel 2
     Quit

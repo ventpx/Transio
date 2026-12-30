@@ -155,7 +155,7 @@ Priority: optional
 Maintainer: Transio contributors <ventpx@users.noreply.github.com>
 Homepage: https://github.com/ventpx/Transio
 Depends: libc6 (>= 2.39), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxi6, libxrandr2, libxcursor1, libwayland-client0, libasound2t64 | libasound2
-Recommends: tesseract-ocr, tesseract-ocr-eng, espeak-ng, xdg-utils, xclip, wl-clipboard
+Recommends: pkexec, tesseract-ocr, tesseract-ocr-eng, espeak-ng, xdg-utils, xclip, wl-clipboard
 Description: Desktop translator and dictionary
  Translate selected text and screenshots, look up words in local dictionaries
  and access translation services through a local HTTP API.
