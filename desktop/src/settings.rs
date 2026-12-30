@@ -2,8 +2,8 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
-    path::PathBuf,
+    io::{BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
 };
 
 pub const OLLAMA_URL: &str = "http://localhost:11434";
@@ -81,7 +81,11 @@ impl Default for Preferences {
             window_services: Default::default(),
             mute_mdict: false,
             service_order: vec![],
-            blocked_apps: vec!["com.apple.keychainaccess".into()],
+            blocked_apps: if cfg!(target_os = "macos") {
+                vec!["com.apple.keychainaccess".into()]
+            } else {
+                vec![]
+            },
             apple_names: vec![],
             selection_min: 0,
             excluded_language: String::new(),
@@ -96,7 +100,7 @@ impl Default for Preferences {
             anki: Default::default(),
             dark_mode: None,
             disabled_dictionaries: Default::default(),
-            google: true,
+            google: false,
             youdao: true,
             model_defaults_version: 1,
             ollama: false,
@@ -134,6 +138,25 @@ pub fn config_path(name: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "Could not locate the configuration directory.".into())
 }
 
+// Both settings and history are replaced atomically. Buffer JSON fragments
+// and surface any final write failure before replacing the previous file.
+pub(crate) fn save_json(path: &Path, value: &impl Serialize, pretty: bool) -> Result<(), String> {
+    let dir = path.parent().ok_or("Configuration path has no parent.")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    {
+        let mut writer = BufWriter::new(&mut file);
+        if pretty {
+            serde_json::to_writer_pretty(&mut writer, value)
+        } else {
+            serde_json::to_writer(&mut writer, value)
+        }
+        .map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
+    file.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
 impl Preferences {
     pub fn active_keys(&self) -> Vec<String> {
         let mut keys = self.keys.to_vec();
@@ -152,8 +175,8 @@ impl Preferences {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.to_string()),
         };
-        let mut prefs: Self =
-            serde_json::from_reader(file.take(4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+        let mut prefs: Self = serde_json::from_reader(BufReader::new(file.take(4 * 1024 * 1024)))
+            .map_err(|e| e.to_string())?;
         prefs.migrate_model_defaults();
         Ok(prefs)
     }
@@ -188,11 +211,7 @@ impl Preferences {
         let path = config_path("settings.json")?;
         let dir = path.parent().ok_or("Configuration path has no parent.")?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(&mut file, self).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        file.persist(path).map_err(|e| e.error.to_string())?;
-        Ok(())
+        save_json(&path, self, true)
     }
 }
 
@@ -200,6 +219,7 @@ impl Preferences {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
     pub openai: String,
+    pub google: String,
     pub deepl: String,
     pub profiles: std::collections::BTreeMap<String, String>,
 }

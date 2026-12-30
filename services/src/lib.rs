@@ -10,6 +10,7 @@ pub mod credentials;
 mod deepl;
 mod detect;
 mod google;
+mod recent;
 pub use detect::{Detection, detect_language};
 mod cli;
 mod languages;
@@ -47,7 +48,9 @@ pub enum Provider {
         account: String,
         key: String,
     },
-    Google,
+    Google {
+        api_key: String,
+    },
     Youdao,
     Ollama {
         base_url: String,
@@ -365,8 +368,8 @@ async fn translate_mode(
             }
         }
         Provider::Youdao => return youdao::lookup(&client, text, source, target).await,
-        Provider::Google => {
-            google::GOOGLE
+        Provider::Google { api_key } => {
+            google::account(api_key)?
                 .translate(&client, text, source, target)
                 .await?
         }
@@ -649,9 +652,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "Calls the live Google service"]
     async fn live_google_translates_english_to_chinese() {
-        let translation = translate(&Provider::Google, "hello", "en", "zh-CN")
-            .await
-            .unwrap();
+        let translation = translate(
+            &Provider::Google {
+                api_key: std::env::var("TRANSIO_GOOGLE_API_KEY").unwrap(),
+            },
+            "hello",
+            "en",
+            "zh-CN",
+        )
+        .await
+        .unwrap();
         assert!(
             translation.contains("你好") || translation.contains("您好"),
             "unexpected translation: {translation}"

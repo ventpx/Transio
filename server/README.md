@@ -27,7 +27,7 @@ curl -sS http://127.0.0.1:8080/translate \
 | `POST /ocr` | 接收 Base64 编码的 `imageData` 和可选的 `sourceLanguage`，返回 `ocrText`、`sourceLanguage`。JSON 请求体上限 10 MiB |
 | `GET /selectedText` | 从当前系统选区读取文本并返回 `selectedText`，需要相应系统权限 |
 
-独立服务默认启用 Google 和有道。有道会并行查询网页翻译和适用的词典。中英查词优先用 V4 接口，日语、韩语和法语与中文互查使用兼容接口。查到翻译和词条时，`translatedText` 返回译文，`dictionaryEntry` 返回详情。两者独立，单个接口不可用时仍显示另一项查询的结果。
+独立服务默认启用有道。使用 Google 翻译时，请在启动前将自己的 Google Cloud Translation API 密钥设为环境变量 `TRANSIO_GOOGLE_API_KEY`。没有密钥时不注册 Google 服务。有道会并行查询网页翻译和适用的词典。中英查词优先用 V4 接口，日语、韩语和法语与中文互查使用兼容接口。查到翻译和词条时，`translatedText` 返回译文，`dictionaryEntry` 返回详情。两者独立，单个接口不可用时仍显示另一项查询的结果。
 
 可重复传 `--dictionary FILE.mdx` 启用 MDict。MDict 找到词条后返回的 `translatedText` 为空字符串。桌面应用提供词条内容。
 

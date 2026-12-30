@@ -10,7 +10,7 @@ use windows::{
         Globalization::LocaleNameToLCID,
         Media::Speech::{ISpeechVoice, SVSFIsNotXML, SpVoice},
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage},
             WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
         },
     },
@@ -45,18 +45,50 @@ fn with_runtime<T>(op: impl FnOnce() -> windows::core::Result<T>) -> Result<T, S
 }
 
 pub(crate) fn recognize(path: &Path, language: &str) -> Result<crate::Observations, String> {
-    native_recognize(path, language)
-        .map(|lines| (lines, "Windows OCR"))
-        .or_else(|native_error| {
-            super::tesseract::recognize(path, language).map_err(|fallback_error| {
-                format!("Windows OCR: {native_error}. Tesseract OCR: {fallback_error}")
-            })
-        })
+    let first = native_recognize(path, language);
+    if let Ok(Some(lines)) = first {
+        return Ok((lines, "Windows OCR"));
+    }
+    super::tesseract::recognize(path, language).or_else(|fallback_error| {
+        // Only fall back to a different language after trying both matching engines.
+        if matches!(first, Ok(None))
+            && !matches!(language, "" | "auto")
+            && let Ok(Some(lines)) = native_recognize(path, "auto")
+        {
+            return Ok((lines, "Windows OCR"));
+        }
+        let native_error = first.err().unwrap_or_else(|| {
+            format!("No Windows OCR language pack available for {language}. Install OCR in Windows language options")
+        });
+        Err(format!("Windows OCR: {native_error}. Tesseract OCR: {fallback_error}"))
+    })
 }
 
-fn native_recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
+fn native_recognize(path: &Path, language: &str) -> Result<Option<Vec<Line>>, String> {
+    // windows-rs caches agile WinRT factories for the process. Keep the MTA
+    // alive between OCR workers, including early exits for missing languages.
+    static OCR_MTA: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    OCR_MTA
+        .get_or_init(|| {
+            // SAFETY: one process-lifetime reference, independent of each worker's apartment.
+            unsafe { CoIncrementMTAUsage() }
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .clone()?;
     let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
     with_runtime(|| {
+        let engine = if language == "auto" || language.is_empty() {
+            OcrEngine::TryCreateFromUserProfileLanguages()
+        } else {
+            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(language))?)
+        };
+        let engine = match engine {
+            Ok(engine) => engine,
+            // A successful HRESULT with a null engine means no matching OCR pack.
+            Err(error) if error.code().is_ok() => return Ok(None),
+            Err(error) => return Err(error),
+        };
         let file =
             StorageFile::GetFileFromPathAsync(&HSTRING::from(absolute.as_os_str()))?.join()?;
         let stream = file.OpenAsync(FileAccessMode::Read)?.join()?;
@@ -67,22 +99,6 @@ fn native_recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
                 BitmapAlphaMode::Premultiplied,
             )?
             .join()?;
-        let engine = if language == "auto" || language.is_empty() {
-            OcrEngine::TryCreateFromUserProfileLanguages()
-        } else {
-            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(language))?)
-        }
-        .map_err(|error| {
-            // A successful HRESULT with a null engine means no matching OCR pack.
-            if error.code().is_ok() {
-                windows::core::Error::new(
-                    windows::Win32::Foundation::E_FAIL,
-                    format!("No Windows OCR language pack available for {language}. Install OCR in Windows language options"),
-                )
-            } else {
-                error
-            }
-        })?;
         let lines = engine.RecognizeAsync(&bitmap)?.join()?.Lines()?;
         let width = f64::from(bitmap.PixelWidth()?);
         let height = f64::from(bitmap.PixelHeight()?);
@@ -109,7 +125,7 @@ fn native_recognize(path: &Path, language: &str) -> Result<Vec<Line>, String> {
                 });
             }
         }
-        Ok(observations)
+        Ok(Some(observations))
     })
 }
 pub(crate) fn speak(text: &str, language: &str) -> Result<(), String> {

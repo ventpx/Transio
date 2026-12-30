@@ -23,9 +23,42 @@ pub struct Surface {
     max_age: usize,
 }
 
+// Window actions and presentation run on the same event loop. A weak
+// reference lets the tray release a hidden window's buffers without
+// extending its lifetime or changing its size, position, or widget state.
+#[cfg(windows)]
+thread_local! {
+    static SURFACES: std::cell::RefCell<Vec<std::rc::Weak<std::cell::RefCell<Surface>>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(windows)]
+pub fn suspend(hwnd: std::num::NonZeroIsize) {
+    use raw_window_handle::RawWindowHandle;
+    SURFACES.with_borrow(|surfaces| {
+        for surface in surfaces.iter().filter_map(std::rc::Weak::upgrade) {
+            let mut s = surface.borrow_mut();
+            if let Ok(handle) = s.window.window().window_handle()
+                && let RawWindowHandle::Win32(raw) = handle.as_raw()
+                && raw.hwnd == hwnd
+            {
+                // softbuffer requires a non-zero size. Discard the damage
+                // history too, so the next present repaints every pixel.
+                let _ = s.window.resize(NonZeroU32::MIN, NonZeroU32::MIN);
+                s.clip_mask = None;
+                s.frames.clear();
+                break;
+            }
+        }
+    });
+}
+
 impl crate::graphics::Compositor for Compositor {
     type Renderer = Renderer;
+    #[cfg(not(windows))]
     type Surface = Surface;
+    #[cfg(windows)]
+    type Surface = std::rc::Rc<std::cell::RefCell<Surface>>;
 
     async fn with_backend(
         settings: graphics::Settings,
@@ -73,10 +106,20 @@ impl crate::graphics::Compositor for Compositor {
             max_age: 1,
         };
 
-        if width > 0 && height > 0 {
-            self.configure_surface(&mut surface, width, height);
+        // A Windows tray launch may never show the main window.
+        if !cfg!(windows) && width > 0 && height > 0 {
+            surface.resize(width, height);
         }
 
+        #[cfg(windows)]
+        let surface = {
+            let surface = std::rc::Rc::new(std::cell::RefCell::new(surface));
+            SURFACES.with_borrow_mut(|entries| {
+                entries.retain(|entry| entry.strong_count() > 0);
+                entries.push(std::rc::Rc::downgrade(&surface));
+            });
+            surface
+        };
         surface
     }
 
@@ -86,17 +129,11 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
-        surface.frames.clear();
-        surface.clip_mask = None;
-        let (Some(w), Some(h)) =
-            (NonZeroU32::new(width), NonZeroU32::new(height))
-        else {
-            return;
-        };
-        if surface.window.resize(w, h).is_err() {
-            return;
+        #[cfg(windows)]
+        let surface = &mut *surface.borrow_mut();
+        if !cfg!(windows) || surface.clip_mask.is_some() {
+            surface.resize(width, height);
         }
-        surface.clip_mask = tiny_skia::Mask::new(width, height);
     }
 
     fn information(&self) -> Information {
@@ -114,6 +151,13 @@ impl crate::graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
+        #[cfg(windows)]
+        let surface = &mut *surface.borrow_mut();
+        #[cfg(windows)]
+        if surface.clip_mask.is_none() {
+            let size = viewport.physical_size();
+            surface.resize(size.width, size.height);
+        }
         present(
             renderer,
             surface,
@@ -130,6 +174,22 @@ impl crate::graphics::Compositor for Compositor {
         background_color: Color,
     ) -> Vec<u8> {
         screenshot(renderer, viewport, background_color)
+    }
+}
+
+impl Surface {
+    fn resize(&mut self, width: u32, height: u32) {
+        self.frames.clear();
+        self.clip_mask = None;
+        let (Some(w), Some(h)) =
+            (NonZeroU32::new(width), NonZeroU32::new(height))
+        else {
+            return;
+        };
+        if self.window.resize(w, h).is_err() {
+            return;
+        }
+        self.clip_mask = tiny_skia::Mask::new(width, height);
     }
 }
 
@@ -226,6 +286,11 @@ pub fn present(
         viewport,
         background_color,
     );
+    // Damage no longer borrows the previous layers. Drop stale image
+    // handles before allocating the next large annotation preview.
+    surface.max_age = surface.max_age.max(age as usize).min(4);
+    surface.frames.truncate(surface.max_age - 1);
+
     if !damage.is_empty() {
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -286,10 +351,6 @@ pub fn present(
         return Err(compositor::SurfaceError::Lost);
     }
 
-    // Older or unknown ages fall back to a clean redraw rather than
-    // retaining an arbitrary number of scene snapshots.
-    surface.max_age = surface.max_age.max(age as usize).min(4);
-    surface.frames.truncate(surface.max_age - 1);
     surface.frames.push_front(Frame {
         layers: renderer.layers().to_vec(),
         background: background_color,

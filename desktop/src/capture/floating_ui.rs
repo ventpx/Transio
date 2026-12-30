@@ -109,6 +109,7 @@ impl Layout {
 
 pub fn open(rect: Rectangle, edge: bool) -> (Id, Task<Action>) {
     let (id, open) = window::open(window::Settings {
+        icon: crate::window_icon(),
         transparent: cfg!(target_os = "macos"),
         visible: !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]

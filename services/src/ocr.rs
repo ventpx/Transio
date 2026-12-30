@@ -213,9 +213,15 @@ mod tests {
         assert_eq!(STANDARD.decode(&image.data).unwrap(), original);
         assert!(encode(file.path(), 1).await.is_err());
         assert!(
-            vision_ocr(&crate::Provider::Google, file.path(), "en")
-                .await
-                .is_err()
+            vision_ocr(
+                &crate::Provider::Google {
+                    api_key: String::new()
+                },
+                file.path(),
+                "en"
+            )
+            .await
+            .is_err()
         );
         assert!(youdao_cloud_ocr(file.path(), "", "").await.is_err());
     }

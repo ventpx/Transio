@@ -78,7 +78,9 @@ pub(super) struct Pane {
     pub composing: bool,
     pub cards: Vec<Card>,
     pub detecting: Option<(u64, task::Handle)>,
-    pub request: Option<Query>,
+    pub debounce: Option<task::Handle>,
+    pub request: Option<Arc<Query>>,
+    pub request_version: u64,
     pub source: String,
     pub target: String,
     pub actions_open: bool,
@@ -107,7 +109,9 @@ impl Pane {
             composing: false,
             cards: vec![],
             detecting: None,
+            debounce: None,
             request: None,
+            request_version: 0,
             source: p.source.clone(),
             target: p.target.clone(),
             actions_open: false,
@@ -136,6 +140,29 @@ impl Pane {
         }
     }
 
+    pub fn replace_input(&mut self, text: String) {
+        use text_editor::{Action, Edit, Motion};
+        // Keep the current viewport. A new Content::with_text initially lays
+        // out the entire document with unbounded width and height.
+        self.editor.perform(Action::SelectAll);
+        self.editor
+            .perform(Action::Edit(Edit::Paste(Arc::new(text))));
+        self.editor.perform(Action::Move(Motion::DocumentStart));
+        self.editor_version = self.editor_version.wrapping_add(1);
+    }
+
+    // Reading iced's editor materializes every line. During streaming the
+    // editor draws itself, so only the trimmed query is needed for controls.
+    pub fn view_input(&self) -> std::borrow::Cow<'_, str> {
+        if self.show_input
+            && self.request_version == self.editor_version
+            && let Some(q) = &self.request
+        {
+            return std::borrow::Cow::Borrowed(&q.text);
+        }
+        std::borrow::Cow::Owned(self.editor.text())
+    }
+
     pub fn active_screenshot(&self) -> Option<&Screenshot> {
         self.screenshot
             .as_ref()
@@ -143,6 +170,7 @@ impl Pane {
     }
 
     pub fn stop_detection(&mut self) {
+        self.debounce = None;
         if let Some((_, handle)) = self.detecting.take() {
             handle.abort();
             self.notice = None;
@@ -240,6 +268,18 @@ impl App {
                 self.title_bar = bar;
                 return Task::none();
             }
+            Message::Studio(capture::Action::Start) if self.studio.recording => {
+                // A registered chord is delivered as a global action instead of a local key.
+                if let Some((draft, _)) = &mut self.editing {
+                    draft
+                        .capture
+                        .shortcut
+                        .clone_from(&self.preferences.capture.shortcut);
+                }
+                self.studio.recording = false;
+                return Task::none();
+            }
+            Message::Studio(capture::Action::Read(cmd)) => return self.read_capture(cmd),
             Message::Studio(action) => {
                 if self.studio.configure(
                     &action,
@@ -259,10 +299,14 @@ impl App {
                         self.current.notice = Some(error);
                     }
                 }
-                return task.map(Message::Studio);
+                let task = task.map(Message::Studio);
+                if self.studio.capturing() && self.icon.is_some() {
+                    return self.dismiss_icon().chain(task);
+                }
+                return task;
             }
             Message::CloseWindow(id) if self.studio.owns(id) => {
-                return self.studio.close(id).map(Message::Studio);
+                return self.route(Message::Studio(capture::Action::Close(id)));
             }
             Message::In(id, _)
                 if self.studio.owns(id)
@@ -356,7 +400,7 @@ impl App {
                         .pane(id)
                         .is_some_and(|p| !p.pinned && p.kind != WindowKind::Main)
                 {
-                    return window::set_mode(id, window::Mode::Hidden);
+                    return hide_pane(id);
                 }
                 return Task::none();
             }
@@ -404,6 +448,9 @@ impl App {
             }
             Message::ToggleSelection => {
                 self.preferences.selection_icon = !self.preferences.selection_icon;
+                if let Some((draft, _)) = &mut self.editing {
+                    draft.selection_icon = self.preferences.selection_icon;
+                }
                 self.current.notice = self.preferences.save().err();
                 return self.dismiss_icon();
             }
@@ -474,7 +521,7 @@ impl App {
             Message::Selection => return Task::none(),
 
             Message::CloseWindow(w) if w != self.main_window && self.pane(w).is_some() => {
-                return window::set_mode(w, window::Mode::Hidden);
+                return hide_pane(w);
             }
             _ => (),
         }
@@ -562,8 +609,7 @@ impl App {
             } else {
                 Task::none()
             };
-            self.current.editor = text_editor::Content::with_text(&text);
-            self.current.editor_version += 1;
+            self.current.replace_input(text);
             self.current.notice = None;
             self.current.selection_error = None;
             self.current.mode = Mode::Standard;
@@ -582,6 +628,28 @@ impl App {
         }
         show
     }
+}
+
+pub(super) fn hide_pane(id: window::Id) -> Task<Message> {
+    let hide = window::set_mode(id, window::Mode::Hidden);
+    #[cfg(windows)]
+    let hide = hide.chain(
+        window::run(id, |window| {
+            use iced::window::raw_window_handle::RawWindowHandle;
+            use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+            if let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::Win32(raw) = handle.as_raw()
+            {
+                // The pane may already have reopened. The borrowed handle
+                // stays valid for the duration of this event loop callback.
+                if unsafe { IsWindowVisible(raw.hwnd.get() as _) } == 0 {
+                    iced_tiny_skia::window::compositor::suspend(raw.hwnd);
+                }
+            }
+        })
+        .discard(),
+    );
+    hide
 }
 
 fn pane_position(prefs: &Preferences, kind: WindowKind) -> Position {
@@ -670,7 +738,19 @@ fn windows_position(
     let cursor = iced::Point::new(cursor.x / scale, cursor.y / scale);
     let p = match pane {
         Some(place) => placement(place, frame, size, Some(cursor)),
-        None => cursor + iced::Vector::new(8., 12.),
+        None => {
+            let dx = if cursor.x + 8. + size.width <= frame.x + frame.width {
+                8.
+            } else {
+                -size.width - 8.
+            };
+            let dy = if cursor.y + 12. + size.height <= frame.y + frame.height {
+                12.
+            } else {
+                -size.height - 12.
+            };
+            cursor + iced::Vector::new(dx, dy)
+        }
     };
     iced::Point::new(
         (p.x * scale).clamp(work.x, work.x + (work.width - size.width * scale).max(0.)),
@@ -751,6 +831,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replacing_editor_content_preserves_line_endings_and_resets_selection() {
+        let mut pane = Pane::new(
+            window::Id::unique(),
+            WindowKind::Main,
+            &Preferences::default(),
+            iced::Size::ZERO,
+        );
+        for (i, text) in [
+            "first\nsecond\n",
+            "\r\nHello 🌐\r\n中文\n\n",
+            "",
+            "  again  ",
+        ]
+        .iter()
+        .enumerate()
+        {
+            pane.editor.perform(text_editor::Action::SelectAll);
+            pane.replace_input((*text).into());
+            assert_eq!(pane.editor.text(), *text);
+            assert!(pane.editor.selection().is_none());
+            let pos = pane.editor.cursor().position;
+            assert_eq!((pos.line, pos.column), (0, 0));
+            assert_eq!(pane.editor_version, i as u64 + 1);
+        }
+    }
+
+    #[test]
+    fn view_borrows_only_the_active_query_and_preserves_collapsed_text() {
+        let mut pane = Pane::new(
+            window::Id::unique(),
+            WindowKind::Main,
+            &Preferences::default(),
+            iced::Size::ZERO,
+        );
+        pane.editor = text_editor::Content::with_text("  first\nsecond  ");
+        pane.request = Some(Arc::new(Query {
+            text: "first\nsecond".into(),
+            source: "en".into(),
+            target: "zh".into(),
+        }));
+        assert!(matches!(
+            pane.view_input(),
+            std::borrow::Cow::Borrowed("first\nsecond")
+        ));
+        pane.show_input = false;
+        assert_eq!(pane.view_input(), "  first\nsecond  ");
+        pane.show_input = true;
+        pane.editor = text_editor::Content::with_text("   ");
+        pane.editor_version += 1;
+        assert_eq!(pane.view_input(), "   ");
+        pane.request = None;
+        assert_eq!(pane.view_input(), "   ");
+    }
+
+    #[test]
+    fn editing_again_cancels_the_previous_auto_query_timer() {
+        let mut pane = Pane::new(
+            window::Id::unique(),
+            WindowKind::Main,
+            &Preferences::default(),
+            iced::Size::ZERO,
+        );
+        let (_task, handle) = Task::<Message>::future(std::future::pending()).abortable();
+        pane.debounce = Some(handle.clone().abort_on_drop());
+        assert!(!handle.is_aborted());
+        pane.stop_detection();
+        assert!(handle.is_aborted());
+        assert!(pane.debounce.is_none());
+    }
+
+    #[test]
     fn right_aligned_capture_stays_on_the_selected_display_regardless_of_cursor() {
         let prefs = Preferences {
             shortcut_window: WindowKind::Fixed,
@@ -798,7 +949,7 @@ mod tests {
         let size = iced::Size::new(32., 32.);
         assert_eq!(
             windows_position(work, cursor, size, 1.5, None),
-            iced::Point::new(-48., 752.)
+            iced::Point::new(-62., 732.)
         );
         assert_eq!(
             windows_position(

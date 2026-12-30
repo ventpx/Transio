@@ -108,11 +108,18 @@ pub fn screens() -> Result<Vec<Screen>, String> {
         } else {
             m.scale_factor().unwrap_or(1.).max(0.5)
         };
+        let pixels = Arc::new(capture(&m)?);
+        // Windows captures physical pixels. Reading these dimensions from
+        // xcap again would query the display mode twice per monitor.
+        #[cfg(windows)]
+        let (width, height) = pixels.dimensions();
+        #[cfg(not(windows))]
+        let (width, height) = (m.width().map_err(err)?, m.height().map_err(err)?);
         let raw = Rectangle {
             x: m.x().map_err(err)? as f32,
             y: m.y().map_err(err)? as f32,
-            width: m.width().map_err(err)? as f32,
-            height: m.height().map_err(err)? as f32,
+            width: width as f32,
+            height: height as f32,
         };
         let windows = windows
             .iter()
@@ -130,7 +137,6 @@ pub fn screens() -> Result<Vec<Screen>, String> {
             width: raw.width / scale,
             height: raw.height / scale,
         };
-        let pixels = Arc::new(capture(&m)?);
         result.push(Screen {
             bounds,
             pixels,
@@ -219,7 +225,36 @@ end tell"#,
         .then_some(path)
 }
 
+// Stream IDAT chunks into the final buffer, avoiding another full compressed
+// frame in memory. Incompressible pixels can be smaller with stored blocks.
+fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let mut bytes = Vec::new();
+    for compression in [png::Compression::Fast, png::Compression::NoCompression] {
+        bytes.clear();
+        let mut encoder = png::Encoder::new(&mut bytes, img.width(), img.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_compression(compression);
+        if matches!(compression, png::Compression::Fast) {
+            // Paeth avoids testing every filter on each row of the screenshot.
+            encoder.set_filter(png::Filter::Paeth);
+        }
+        let mut writer = encoder.write_header().map_err(err)?;
+        let mut stream = writer.stream_writer_with_size(65536).map_err(err)?;
+        stream.write_all(img.as_raw()).map_err(err)?;
+        stream.finish().map_err(err)?;
+        writer.finish().map_err(err)?;
+        if bytes.len() <= img.as_raw().len() + img.height() as usize + 1024 {
+            break;
+        }
+    }
+    Ok(bytes)
+}
+
 pub fn encode(img: &RgbaImage, format: image::ImageFormat) -> Result<Vec<u8>, String> {
+    if format == image::ImageFormat::Png {
+        return encode_png(img);
+    }
     let mut bytes = Cursor::new(Vec::new());
     img.write_to(&mut bytes, format).map_err(err)?;
     Ok(bytes.into_inner())
@@ -409,6 +444,39 @@ pub fn place(id: Id, screen: &Screen) -> Task<Action> {
     .discard()
 }
 
+#[cfg(windows)]
+pub(super) fn release_idle_heap() -> Task<Action> {
+    use windows_sys::Win32::System::{
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+        SystemServices::{
+            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+        },
+    };
+
+    Task::future(async {
+        // Let the compositor finish closing and skip cleanup between rapid shots.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let _ = tokio::task::spawn_blocking(|| {
+            let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+                Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+                Flags: 0,
+            };
+            // SAFETY: a null heap requests reclamation of free blocks across
+            // process heaps. The versioned input is valid throughout the call.
+            unsafe {
+                HeapSetInformation(
+                    std::ptr::null_mut(),
+                    HeapOptimizeResources,
+                    std::ptr::from_ref(&info).cast(),
+                    std::mem::size_of_val(&info),
+                );
+            }
+        })
+        .await;
+    })
+    .discard()
+}
+
 #[cfg(target_os = "windows")]
 fn capture(monitor: &xcap::Monitor) -> Result<RgbaImage, String> {
     monitor.capture_image().map_err(err)
@@ -492,6 +560,20 @@ mod tests {
         let (p, size) = (panel.position(), panel.size());
         assert!(p.x < 0. && p.x + size.width <= 0. && p.x >= -400.);
     }
+    #[test]
+    fn streamed_png_handles_multiple_chunks_and_incompressible_rgba() {
+        let mut state = 41u32;
+        let raw = RgbaImage::from_fn(512, 300, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            image::Rgba(state.to_le_bytes())
+        });
+        let png = encode_png(&raw).unwrap();
+        assert!(png.len() < raw.as_raw().len() + 4096);
+        assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8(), raw);
+    }
+
     #[test]
     fn file_edits_and_encoders_preserve_source() {
         let dir = tempfile::tempdir().unwrap();

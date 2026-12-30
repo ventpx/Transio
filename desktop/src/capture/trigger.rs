@@ -80,6 +80,20 @@ impl Studio {
         if !self.owns(id) {
             return Task::none();
         }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.id == id && s.reader.open)
+        {
+            return match key.as_ref() {
+                Key::Named(Named::Escape) => Task::done(Action::Read(reader::Command::Close)),
+                Key::Character("c") if mods.command() => {
+                    Task::done(Action::Read(reader::Command::Copy))
+                }
+                Key::Character("w") if mods.command() => Task::done(Action::Close(id)),
+                _ => Task::none(),
+            };
+        }
         if key == Key::Named(Named::Escape)
             || matches!(key.as_ref(),Key::Character("w") if mods.command())
         {
@@ -99,6 +113,20 @@ impl Studio {
             Key::Named(Named::Delete | Named::Backspace) => Action::Change(Edit::Delete),
             Key::Named(Named::Enter) if session.typing => Action::Change(Edit::CommitText),
             Key::Named(Named::Enter) => Action::Output(Output::Copy),
+            Key::Character("+" | "=" | "-")
+                if !mods.command()
+                    && !mods.alt()
+                    && !session.typing
+                    && session.panel == Some(Panel::Properties)
+                    && (session.editor.tool != Tool::Select
+                        || session.editor.selected.is_some()) =>
+            {
+                Action::Change(Edit::Width(if key.as_ref() == Key::Character("-") {
+                    -1.
+                } else {
+                    1.
+                }))
+            }
             Key::Character(c) if mods.command() => match c.to_ascii_lowercase().as_str() {
                 "s" => Action::Output(Output::Save),
                 "c" => Action::Output(Output::Copy),
@@ -125,7 +153,7 @@ fn combination(key: &Key, mods: Modifiers) -> Option<String> {
     if mods.shift() {
         parts.push("Shift")
     }
-    if parts.is_empty() {
+    if parts.is_empty() && key != &Key::Named(Named::F1) {
         return None;
     }
     let name = match key.as_ref() {
@@ -211,8 +239,16 @@ impl Tap {
 mod tests {
     use super::*;
     #[test]
-    fn disabled_by_default_and_chords_require_modifiers() {
+    fn capture_accepts_f1_or_modified_keys_and_starts_disabled() {
         assert!(!Config::default().enabled);
+        assert_eq!(
+            combination(&Key::Named(Named::F1), Modifiers::empty()).as_deref(),
+            Some("F1")
+        );
+        assert_eq!(
+            combination(&Key::Named(Named::Enter), Modifiers::empty()),
+            None
+        );
         let key = Key::Character("k".into());
         assert_eq!(combination(&key, Modifiers::empty()), None);
         assert_eq!(

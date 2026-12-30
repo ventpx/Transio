@@ -6,25 +6,44 @@
 
 [简体中文](README.md) · **English**
 
-Transio is a desktop translator, dictionary, and screen capture tool for Windows, macOS, and Linux, written in Rust. Select text to compare translations from several providers alongside local dictionary entries. If you can't select the text, capture part of the screen, review the OCR results, and translate just the passages you need.
+**Translate selected text, read screenshots, and annotate what you see.**
+
+Transio is a desktop translation and screen capture tool for Windows, macOS, and Linux, written in Rust. Select a sentence in a document to compare translations and local dictionary entries. For subtitles, scans, and error dialogs, draw a box around the text to copy it, read a translation in place, or mark up the image.
 
 [Download the latest release](https://github.com/ventpx/Transio/releases/latest) · [User guide (中文)](docs/usage.md) · [Performance and memory](#performance-and-memory) · [HTTP API (中文)](server/README.md) · [Report an issue](https://github.com/ventpx/Transio/issues/new/choose)
 
+![Capture toolbar with text recognition, translation, arrow styles, a color wheel, and a 5 px stroke](docs/images/capture-toolbar.png)
+
+## Select text or capture a region
+
+| Task | How it works |
+| --- | --- |
+| Look up a word on a web page | Select text in a supported app and click the translation icon next to it. Choose the main, mini, or fixed window in Settings. |
+| Copy an error code from a dialog | Capture the dialog, click **Recognize text locally**, and select just the code in the panel. |
+| Translate a single subtitle | Capture the subtitles and click **Translate selection**. For one line, click its highlight in **Original** and choose **Translate**. |
+| Share an annotated screenshot | Press **Esc** to close the text panel, add arrows or numbers, pixelate sensitive areas, and copy the image. OCR highlights and translations stay out of the export. |
+
 ## Download and install
 
-Each [v0.3.0 release package](https://github.com/ventpx/Transio/releases/tag/v0.3.0) includes the desktop app and a standalone HTTP server. Before upgrading, quit Transio from the system tray or menu bar.
+Each [v0.4.0 release package](https://github.com/ventpx/Transio/releases/tag/v0.4.0) includes the desktop app and a standalone HTTP server. Before upgrading, quit Transio from the system tray or menu bar.
 
 | Platform | Download | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE · 10.8 MiB](https://github.com/ventpx/Transio/releases/download/v0.3.0/Transio-v0.3.0-windows-x86_64.exe) | Run the installer and open Transio from the Start menu. |
-| macOS 13+ · Apple Silicon | [DMG · 19.5 MiB](https://github.com/ventpx/Transio/releases/download/v0.3.0/Transio-v0.3.0-macos-arm64.dmg) | Drag Transio to Applications, launch it, and open it from the menu bar. |
-| Ubuntu / Debian amd64 · glibc 2.39+ | [DEB · 17.6 MiB](https://github.com/ventpx/Transio/releases/download/v0.3.0/Transio-v0.3.0-linux-x86_64.deb) | Double-click the package or run `sudo apt install ./Transio-v0.3.0-linux-x86_64.deb` in your downloads directory. |
+| Windows x64 | [EXE](https://github.com/ventpx/Transio/releases/download/v0.4.0/Transio-v0.4.0-windows-x86_64.exe) | Choose an installation folder in the setup wizard, then open Transio from the Start menu. |
+| macOS 13+ · Apple Silicon | [DMG](https://github.com/ventpx/Transio/releases/download/v0.4.0/Transio-v0.4.0-macos-arm64.dmg) | Drag Transio to Applications, launch it, and open it from the menu bar. |
+| Ubuntu / Debian amd64 · glibc 2.39+ | [DEB](https://github.com/ventpx/Transio/releases/download/v0.4.0/Transio-v0.4.0-linux-x86_64.deb) | Double-click the package or run `sudo apt install ./Transio-v0.4.0-linux-x86_64.deb` in your downloads directory. |
 
-The Windows installer is unsigned. The macOS app uses an ad hoc signature and has not been notarized by Apple. See the [verification instructions](docs/releases.md) and [SHA256SUMS](https://github.com/ventpx/Transio/releases/download/v0.3.0/SHA256SUMS).
+The Windows installer is unsigned. The macOS app uses an ad hoc signature and has not been notarized by Apple. See the [verification instructions](docs/releases.md) and [SHA256SUMS](https://github.com/ventpx/Transio/releases/download/v0.4.0/SHA256SUMS).
 
 ## Getting started
 
-Enable a provider in **Settings → Services** or drag a local MDX dictionary into the query window. Type text and press **Enter** to translate. Use **Shift + Enter** for a new line. Some online providers require an API key.
+1. **Choose translation providers.** In **Settings → Services**, select a window, enable the providers you want, and arrange their order. Type a query and press **Enter** to translate. Use **Shift + Enter** for a new line.
+2. **Enable the selection icon.** In **Settings → General**, turn on **Show icon when text is selected** and save. This works on Windows, macOS, and Linux X11. A query starts when you click the icon. You can exclude individual apps.
+3. **Enable screen capture.** In **Settings → Capture**, turn on **Enable capture and annotation** and save. Press **F1** on Windows and Linux or double-tap **⌘** on macOS. Upgrades preserve your existing shortcut. You can reset it here.
+
+> **Google users upgrading to v0.4.0** · Google translation and optional Google language detection now require your own API key. Enable the Cloud Translation API (Basic v2) in your Google Cloud project, enter your key in **Settings → Services → Google**, and save. Charges may apply. Transio skips Google translation requests when the key is missing. [Provider setup (中文)](docs/usage.md#词典与翻译服务)
+
+### Default shortcuts
 
 | Action | Windows / Linux default | macOS default |
 | --- | --- | --- |
@@ -32,7 +51,9 @@ Enable a provider in **Settings → Services** or drag a local MDX dictionary in
 | Translate selected text | Alt + D | ⌥D |
 | Translate a screenshot | Alt + S | ⌥S |
 | Capture text and copy it | Alt + Shift + S | ⌥⇧S |
-| Capture and annotate (opt-in) | Ctrl + Shift + 4 | Double-tap ⌘ |
+| Capture and annotate (opt-in) | F1 | Double-tap ⌘ |
+
+In **Capture & Annotate**, you decide when to run OCR or translation. For immediate screenshot translation, use **Alt + S** or **⌥S**. On Windows, the icon depends on the app exposing selected text. It may be unavailable in password fields and restricted windows.
 
 On macOS, grant Accessibility permission to read selections and Screen Recording permission to take screenshots. On Wayland, the desktop portal manages global shortcuts. See [system integration (中文)](docs/usage.md#系统集成).
 
@@ -48,32 +69,35 @@ On macOS, grant Accessibility permission to read selections and Screen Recording
 
 ## Capture and annotate
 
-In **Settings → Capture**, turn on **Enable capture** and save. Choose **Capture & Annotate** from the system tray or menu bar. This tool works independently of screenshot translation. Selecting a region does not automatically start OCR or translation.
+Choose **Capture & Annotate** from the system tray or menu bar. Click a window or drag to select a region, then choose an action on the toolbar.
 
-![Annotation toolbar in Chinese showing line styles, color presets, the color wheel, and an 8 px stroke](docs/images/capture-toolbar.png)
+- **Recognize text locally.** Click a highlighted line to focus on it. Choose **All text** to return to the full result. Copy everything or select a passage in the panel and press **Ctrl + C** or **⌘C**.
+- **Translate selection.** Transio uses the current target language and the first available translation provider enabled for the main window. Switch between **Original** and **Translate** to copy either version. Press **Esc** to return to annotation.
+
+OCR reads the original image. Text covered by pixelation may still be recognized. Before using an online translation service, review the source text or leave sensitive areas outside the selection.
+
+### Edit and export
 
 - **Regions and scrolling capture.** Click a window or drag to select a region, then resize it using the corners or edge handles. For long pages, start scrolling capture before annotating and scroll inside the selection. Scrolling capture supports Windows, macOS, and Linux X11.
-- **Annotations and colors.** Draw arrows, solid or dashed lines, rectangles, and ellipses. Add text, numbers, highlights, or pixelation. New annotations use an 8 px base stroke. Click the color wheel for a custom color. With the magnifier visible, press C to copy RGB or Shift + C to copy HEX.
+- **Annotations and colors.** Draw arrows, solid or dashed lines, rectangles, and ellipses. Add text, numbers, highlights, or pixelation. New annotations use a 5 px base stroke. Click the thickness value to reset it. Click the color wheel for a custom color. With the magnifier visible, press C to copy RGB or Shift + C to copy HEX.
 - **Style and export.** Adjust corners, padding, shadows, and backgrounds. Copy the result, save a PNG, or pin the image in place. Search and star previous captures. Uploads are off by default. To send an image, configure your own HTTPS endpoint and click Upload.
 
 ## Performance and memory
 
-Transio renders the interface on the CPU with iced and tiny-skia. During resizing, the renderer reuses the full-resolution screenshot and combines overlapping redraw regions. Large images use a preview scaled to fit within 1700 × 3000 pixels. Exports use the original image. Undo stores changes to annotations and selection geometry without copying the entire screenshot at each step.
+Transio draws the interface on the CPU with iced and tiny-skia. The editor scales large previews as needed and exports at the original resolution. Undo tracks changes to annotations and selection geometry. On Windows, hiding the translation window releases drawing buffers while keeping your input and translations.
 
-Scrolling capture stitches up to 100 frames and limits the canvas to 256 MiB. The process uses additional memory for the source image, previews, and other data.
+**Windows measurements.** We tested a local release build on a single 2880 × 1800 display. In one session, we started Transio in the tray, ran 45 selection translations in quick succession, then captured, annotated, and exported 12 regions.
 
-**Windows measurements.** These results come from a local release build using the same source as [v0.3.0](https://github.com/ventpx/Transio/tree/v0.3.0), tested on one Windows 11 PC with an AMD Ryzen AI 7 H 350, 32 GB of RAM, and a 2880 × 1800 display at 200% scaling.
-
-| Scenario | Working set | Private bytes |
+| Stage in the same process | Total working set | Private working set |
 | --- | ---: | ---: |
-| Idle in the tray, windows closed | 31.9 MiB | 20.6 MiB |
-| Full-screen selection overlay open | 138.3 MiB | 105.5 MiB |
-| Editing a 1370 × 470 pixel selection | 147.8 MiB | 112.9 MiB |
-| Starting 3 seconds after canceling capture | 54.9 MiB | 20.2 MiB |
+| Tray startup, before opening the main window | 24.0 MiB | 4.2 MiB |
+| Translation window hidden after 45 queries | 48.3 MiB | 9.3 MiB |
+| About 3 seconds after closing the last capture | 69.7 MiB | 9.9 MiB |
+| About 30 seconds after closing the last capture | 49.9 MiB | 9.9 MiB |
 
-Each value is the median of 20 samples taken 250 ms apart. The working set measures pages resident in physical memory. Private bytes measure committed memory exclusive to the process. The two measures overlap and should not be added. Only the Transio desktop process was measured. External model servers are excluded. Memory use varies with display resolution, monitor count, dictionaries, and image size.
+The total working set includes shared pages. The private working set is the portion exclusive to Transio. The total working set peaked at **144.7 MiB** in this run. The test used a local mock translation service and replaced screen contents with a fixed pattern after native capture. Each 2160 × 1170 region was exported up to the point where the PNG was ready. Measurements cover the desktop process only and exclude clipboard writes, OCR, and external models. Results vary with hardware, region size, and content.
 
-**Drag responsiveness.** We tested selecting, shrinking, and expanding a region with horizontal and diagonal drags. Each drag lasted 2.4 seconds and covered 1050 horizontal pixels. Sampling the blue selection edge showed about 60 position updates per second, with median intervals of 15–16 ms. This measures selection redraws. Translation and OCR times depend on the provider, model, and network.
+Scrolling capture stitches up to 100 frames and limits the canvas to 256 MiB. The source image, previews, and other data use additional memory.
 
 ## Development and integration
 

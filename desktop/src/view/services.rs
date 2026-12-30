@@ -8,23 +8,15 @@ pub(super) fn split<'a>(
     details: Column<'a, Message, Theme>,
 ) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
-    let mut modes = row![].spacing(2);
-    for (kind, en, zh) in [
-        (WindowKind::Main, "Main", "主窗口"),
-        (WindowKind::Fixed, "Fixed", "固定窗口"),
-        (WindowKind::Mini, "Mini", "迷你窗口"),
-    ] {
-        modes = modes.push(
-            button(container(text(l(en, zh)).size(12)).center_x(Fill))
-                .width(Fill)
-                .style(if kind == app.service_kind {
-                    theme::selected
-                } else {
-                    theme::quiet
-                })
-                .on_press(Message::ServiceKind(kind)),
-        );
-    }
+    let modes = segments(
+        [
+            (WindowKind::Main, l("Main", "主窗口")),
+            (WindowKind::Mini, l("Mini", "迷你窗口")),
+            (WindowKind::Fixed, l("Fixed", "固定窗口")),
+        ],
+        app.service_kind,
+        Message::ServiceKind,
+    );
     let mut catalog = App::catalog();
     let order = App::service_keys(p, app.service_kind);
     catalog.sort_by_cached_key(|s| {
@@ -110,7 +102,7 @@ pub(super) fn split<'a>(
             ));
     }
     let left = column![
-        section_card(modes).padding(3),
+        container(modes).center_x(Fill),
         text_input(l("Find a service", "搜索服务"), &app.service_search)
             .id("service-search")
             .on_input(Message::ServiceSearch)
@@ -156,7 +148,7 @@ pub(super) fn split<'a>(
         .spacing(10);
         let mut view = column![header, rule::horizontal(1)].spacing(18);
         let no_config = match s {
-            Service::Google | Service::Youdao => true,
+            Service::Youdao => true,
             #[cfg(target_os = "macos")]
             Service::AppleTranslation => true,
             Service::Named(i) => {

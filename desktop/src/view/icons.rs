@@ -1,5 +1,6 @@
 //! Service artwork and small actions. All platforms use the same control artwork.
 use super::*;
+use std::sync::OnceLock;
 
 macro_rules! asset {
     ($name:ident, $path:literal) => {
@@ -157,34 +158,50 @@ pub(crate) enum Symbol {
     Save,
     Upload,
     CopyImage,
+    ScanText,
+    Translate,
+    Eyedropper,
+    History,
 }
 
 pub(crate) fn symbol_image(symbol: Symbol, dark: bool) -> image::Handle {
-    static ICONS: LazyLock<Vec<[image::Handle; 2]>> = LazyLock::new(|| {
-        let sheet = ::image::load_from_memory(include_bytes!("../../assets/controls/symbols.png"))
+    symbol_tint(symbol, dark, false)
+}
+
+pub(crate) fn symbol_tint(symbol: Symbol, dark: bool, selected: bool) -> image::Handle {
+    const COUNT: usize = Symbol::History as usize + 1;
+    static ICONS: [OnceLock<image::Handle>; COUNT * 4] = [const { OnceLock::new() }; COUNT * 4];
+    // Retain just the alpha mask and materialize tints as controls appear.
+    static MASK: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        ::image::load_from_memory(include_bytes!("../../assets/controls/symbols.png"))
             .expect("bundled control icons")
-            .into_rgba8();
-        (0..=Symbol::CopyImage as u32)
-            .map(|index| {
-                let mut cell =
-                    ::image::imageops::crop_imm(&sheet, index % 6 * 96, index / 6 * 96, 96, 96)
-                        .to_image();
-                [false, true].map(|dark| {
-                    let ink = match (index == Symbol::Copied as u32, dark) {
-                        (true, false) => [7, 95, 199],
-                        (true, true) => [130, 190, 255],
-                        (false, false) => [78; 3],
-                        (false, true) => [222; 3],
-                    };
-                    for pixel in cell.pixels_mut() {
-                        pixel.0[..3].copy_from_slice(&ink);
-                    }
-                    image::Handle::from_rgba(96, 96, cell.as_raw().clone())
-                })
-            })
+            .into_rgba8()
+            .pixels()
+            .map(|p| p[3])
             .collect()
     });
-    ICONS[symbol as usize][usize::from(dark)].clone()
+    let index = symbol as usize;
+    let active = selected || matches!(symbol, Symbol::Copied);
+    let variant = usize::from(dark) + usize::from(active) * 2;
+    ICONS[index * 4 + variant]
+        .get_or_init(|| {
+            let [r, g, b] = match (active, dark) {
+                (true, false) => [7, 95, 199],
+                (true, true) => [130, 190, 255],
+                (false, false) => [78; 3],
+                (false, true) if matches!(symbol, Symbol::CopyImage) => [255; 3],
+                (false, true) => [222; 3],
+            };
+            let mut rgba = Vec::with_capacity(96 * 96 * 4);
+            for row in 0..96 {
+                let start = (index / 6 * 96 + row) * 576 + index % 6 * 96;
+                for &a in &MASK[start..start + 96] {
+                    rgba.extend_from_slice(&[r, g, b, a]);
+                }
+            }
+            image::Handle::from_rgba(96, 96, rgba)
+        })
+        .clone()
 }
 
 pub(super) fn chevron(app: &App, down: bool) -> Ui<'static> {
@@ -209,7 +226,7 @@ pub(super) fn move_button(app: &App, up: bool, message: Option<Message>) -> Ui<'
     .into()
 }
 
-pub(super) fn toolbar_icon(section: Section, dark: bool) -> Ui<'static> {
+pub(super) fn toolbar_icon(section: Section, dark: bool, selected: bool) -> Ui<'static> {
     let icon = match section {
         Section::Studio => Symbol::Studio,
         Section::General => Symbol::General,
@@ -221,7 +238,10 @@ pub(super) fn toolbar_icon(section: Section, dark: bool) -> Ui<'static> {
         Section::Privacy => Symbol::Privacy,
         Section::About => Symbol::About,
     };
-    image(symbol_image(icon, dark)).height(21).width(26).into()
+    image(symbol_tint(icon, dark, selected))
+        .height(21)
+        .width(26)
+        .into()
 }
 
 pub(super) fn pin_button(app: &App, pinned: bool, message: Message) -> Ui<'static> {
@@ -237,12 +257,12 @@ pub(super) fn pin_button(app: &App, pinned: bool, message: Message) -> Ui<'stati
     )
 }
 
-pub(super) fn speak_button(app: &App, value: String, language: String) -> Ui<'static> {
+pub(super) fn speak_button(app: &App, message: Message) -> Ui<'static> {
     symbol(
         app,
         Symbol::Speak,
         app.label("Speak", "朗读"),
-        Some(Message::Speak(value, language)),
+        Some(message),
     )
 }
 
@@ -328,7 +348,7 @@ mod tests {
         let sheet =
             ::image::load_from_memory(include_bytes!("../../assets/controls/symbols.png")).unwrap();
         assert_eq!((sheet.width(), sheet.height()), (576, 768));
-        for index in 0..=Symbol::CopyImage as u32 {
+        for index in 0..=Symbol::History as u32 {
             let cell = sheet
                 .crop_imm(index % 6 * 96, index / 6 * 96, 96, 96)
                 .into_rgba8();

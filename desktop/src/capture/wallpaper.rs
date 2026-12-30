@@ -2,8 +2,36 @@
 //! path is a substitute for the background the user actually sees.
 use super::*;
 
+#[derive(Clone, Debug)]
+pub enum Asset {
+    Image(PathBuf),
+    #[cfg(target_os = "macos")]
+    Aerial(PathBuf),
+}
+
+impl Asset {
+    fn image(path: PathBuf) -> Option<Self> {
+        path.is_file().then_some(Self::Image(path))
+    }
+
+    pub fn load(self) -> Option<RgbaImage> {
+        match self {
+            Self::Image(path) => native::decode(&path).ok(),
+            #[cfg(target_os = "macos")]
+            Self::Aerial(movie) => {
+                // Decode a private copy-on-write snapshot so the decoder never
+                // opens the movie currently being played by the system.
+                let dir = tempfile::tempdir().ok()?;
+                let snapshot = dir.path().join("poster.mov");
+                clone_asset(&movie, &snapshot)?;
+                aerial_frame(&snapshot)
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
-pub fn load() -> Option<RgbaImage> {
+pub fn find() -> Option<Asset> {
     // Never capture or manipulate the live WallpaperAgent/WindowManager
     // surface. Only use an unambiguous, locally available desktop asset.
     let root = std::env::home_dir()?.join("Library/Application Support/com.apple.wallpaper");
@@ -16,17 +44,12 @@ pub fn load() -> Option<RgbaImage> {
             };
             let url =
                 reqwest::Url::parse(file.as_dictionary()?.get("relative")?.as_string()?).ok()?;
-            native::decode(&url.to_file_path().ok()?).ok()
+            Asset::image(url.to_file_path().ok()?)
         }
         "com.apple.wallpaper.choice.aerials" => {
             let id = aerial_id(choice)?;
             let movie = root.join("aerials/videos").join(format!("{id}.mov"));
-            // Decode a private copy-on-write snapshot so the decoder never
-            // opens the movie currently being played by the system.
-            let dir = tempfile::tempdir().ok()?;
-            let snapshot = dir.path().join("poster.mov");
-            clone_asset(&movie, &snapshot)?;
-            aerial_frame(&snapshot)
+            movie.is_file().then_some(Asset::Aerial(movie))
         }
         _ => None,
     }
@@ -155,7 +178,7 @@ fn bitmap(image: core_graphics::image::CGImage) -> Option<RgbaImage> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn load() -> Option<RgbaImage> {
+pub fn find() -> Option<Asset> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SPI_GETDESKWALLPAPER, SystemParametersInfoW,
     };
@@ -177,14 +200,11 @@ pub fn load() -> Option<RgbaImage> {
         return None;
     }
     let end = path.iter().position(|c| *c == 0)?;
-    native::decode(std::path::Path::new(
-        &String::from_utf16(&path[..end]).ok()?,
-    ))
-    .ok()
+    Asset::image(PathBuf::from(String::from_utf16(&path[..end]).ok()?))
 }
 
 #[cfg(target_os = "linux")]
-pub fn load() -> Option<RgbaImage> {
+pub fn find() -> Option<Asset> {
     if !std::env::var("XDG_CURRENT_DESKTOP")
         .ok()?
         .split(':')
@@ -212,14 +232,16 @@ pub fn load() -> Option<RgbaImage> {
         "picture-uri"
     };
     let uri = property("org.gnome.desktop.background", key)?;
-    native::decode(&reqwest::Url::parse(&uri).ok()?.to_file_path().ok()?).ok()
+    Asset::image(reqwest::Url::parse(&uri).ok()?.to_file_path().ok()?)
 }
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 #[ignore = "requires a supported local macOS wallpaper"]
 fn live_desktop_asset() {
-    let image = load().expect("No active wallpaper asset");
+    let image = find()
+        .and_then(Asset::load)
+        .expect("No active wallpaper asset");
     eprintln!("desktop asset {} × {}", image.width(), image.height());
     assert!(image.pixels().any(|p| p != &image[(0, 0)]));
 }

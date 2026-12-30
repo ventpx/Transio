@@ -140,7 +140,8 @@ fn input(t: &Theme, status: text_input::Status) -> text_input::Style {
 
 pub fn selected(t: &Theme, status: button::Status) -> button::Style {
     let mut style = quiet(t, status);
-    style.text_color = link(t);
+    // Keep labels readable on the tinted sidebar and translucent annotation bar.
+    style.text_color = original_color(t, 0x0756b6, 0x82beff);
     if t.high_contrast {
         style.border = style.border.width(1.5).color(link(t));
     }

@@ -122,9 +122,7 @@ impl Library {
             count <= limit
         });
         let dir = self.dir.as_ref().unwrap();
-        let file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-        serde_json::to_writer(&file, &items).map_err(err)?;
-        file.persist(dir.join("index.json")).map_err(err)?;
+        crate::settings::save_json(&dir.join("index.json"), &items, false)?;
         // Only remove cache files whose names we generate. External videos
         // are references, never delete their source files.
         for old in &self.items {

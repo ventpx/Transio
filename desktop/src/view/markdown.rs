@@ -6,7 +6,7 @@ use iced::{
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 // Render text only. Links, inline HTML, and images never initiate network requests.
-pub(super) fn render(value: &str, size: u8) -> Ui<'_> {
+pub(super) fn render(value: &str, size: u8) -> Ui<'static> {
     let mut spans = Vec::new();
     let (mut bold, mut italic, mut heading, mut code) = (false, false, false, false);
     let mut first = true;

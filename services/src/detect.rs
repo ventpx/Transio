@@ -141,11 +141,10 @@ impl Detection {
         let tag = match self {
             Self::Local => return None,
             Self::Baidu => data["lan"].as_str()?,
-            Self::Google => data[8]
-                .as_array()
-                .and_then(|lists| lists.last())
-                .and_then(|last| last[0].as_str())
-                .or_else(|| data[2].as_str())?,
+            Self::Google => match data["data"]["detections"][0][0]["language"].as_str()? {
+                "zh" => "zh-CN",
+                tag => tag,
+            },
         };
         crate::LANGUAGES.iter().find_map(|(code, _)| {
             let expected = if self == Self::Baidu {
@@ -170,7 +169,7 @@ impl Detection {
         text
     }
 
-    pub async fn detect(self, text: &str) -> Option<&'static str> {
+    pub async fn detect(self, text: &str, google_key: &str) -> Option<&'static str> {
         let sample = Self::sample(text.trim());
         if self == Self::Local || sample.is_empty() {
             return None;
@@ -187,7 +186,12 @@ impl Detection {
                 )
                 .await
             }
-            Self::Google => crate::google::GOOGLE.detect(&client, sample).await,
+            Self::Google => {
+                crate::google::account(google_key)
+                    .ok()?
+                    .detect(&client, sample)
+                    .await
+            }
         }
         .ok()?;
         self.parse(&data)
@@ -212,22 +216,17 @@ mod optimization {
     #[test]
     fn detection_normalizes_tags_and_limits_disclosure() {
         assert_eq!(Baidu.parse(&json!({"lan":"jp"})), Some("ja"));
-        assert_eq!(Google.parse(&json!([null, null, "fr"])), Some("fr"));
-        assert_eq!(
-            Google.parse(&json!([
-                null,
-                null,
-                "zh-CN",
-                null,
-                null,
-                null,
-                null,
-                null,
-                [["zh-TW"]]
-            ])),
-            Some("zh-TW")
-        );
-        assert_eq!(Google.parse(&json!([null, null, "unknown"])), None);
+        for (tag, expected) in [
+            ("fr", Some("fr")),
+            ("zh", Some("zh-CN")),
+            ("zh-TW", Some("zh-TW")),
+            ("unknown", None),
+        ] {
+            assert_eq!(
+                Google.parse(&json!({"data":{"detections":[[{"language":tag}]]}})),
+                expected
+            );
+        }
         assert_eq!(Baidu.parse(&json!({"error":1})), None);
         let input = format!("{}🌅text", "字".repeat(72));
         assert_eq!(super::Detection::sample(&input), "字".repeat(72));

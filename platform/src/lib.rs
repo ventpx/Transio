@@ -221,14 +221,13 @@ pub fn selected_text() -> Result<String, String> {
     selected_text_excluding(&[]).map_err(|e| e.to_string())
 }
 
-/// Skip macOS applications on the automatic selection exclusion list. The actual
-/// owner of the focused control is checked before accessing any selected text.
-pub fn selected_text_excluding(blocked_bundle_ids: &[String]) -> Result<String, SelectionError> {
-    #[cfg(target_os = "macos")]
-    let text = backend::selection(blocked_bundle_ids)?;
-    #[cfg(not(target_os = "macos"))]
+/// Check the focused app against macOS bundle IDs or Windows executable names before reading.
+pub fn selected_text_excluding(blocked_apps: &[String]) -> Result<String, SelectionError> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let text = backend::selection(blocked_apps)?;
+    #[cfg(target_os = "linux")]
     let text = {
-        let _ = blocked_bundle_ids;
+        let _ = blocked_apps;
         backend::selection()?
     };
     if text.trim().is_empty() {

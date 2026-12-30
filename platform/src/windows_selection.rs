@@ -57,12 +57,48 @@ pub fn selection_request() -> impl FnOnce() -> Result<String, SelectionError> + 
     move || read(source, true)
 }
 
-pub(crate) fn selection() -> Result<String, SelectionError> {
-    // Background selection polling must not wait for the browser to initialize.
-    read(focus(), false)
+fn process_name(source: Focus) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        },
+    };
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    // SAFETY: query only the foreground process image name and close our handle.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, source.process);
+        if process.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        (ok != 0).then(|| {
+            String::from_utf16_lossy(&path[..len as usize])
+                .rsplit('\\')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
 }
 
-fn read(source: Option<Focus>, retry: bool) -> Result<String, SelectionError> {
+pub(crate) fn selection(blocked: &[String]) -> Result<String, SelectionError> {
+    let source = focus().ok_or(SelectionError::NoSelection)?;
+    if source.process == std::process::id() {
+        return Err(SelectionError::NoSelection);
+    }
+    if !blocked.is_empty() {
+        let name = process_name(source).ok_or(SelectionError::Blocked)?;
+        if blocked.iter().any(|app| app.eq_ignore_ascii_case(&name)) {
+            return Err(SelectionError::Blocked);
+        }
+    }
+    read(Some(source), false)
+}
+
+fn read(source: Option<Focus>, manual: bool) -> Result<String, SelectionError> {
     use SelectionError::{NoSelection, SelectionChanged};
     let source = source.ok_or(NoSelection)?;
     if focus() != Some(source) {
@@ -73,7 +109,7 @@ fn read(source: Option<Focus>, retry: bool) -> Result<String, SelectionError> {
     // SAFETY: GetClassNameW writes at most the supplied number of UTF-16 units.
     let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
     let class = String::from_utf16_lossy(&class[..len as usize]);
-    let terminal = retry && terminal::supports_copy(source, &class);
+    let terminal = manual && terminal::supports_copy(source, &class);
     let result = if class.eq_ignore_ascii_case("Edit") {
         edit_selection(hwnd)
     } else {
@@ -84,7 +120,7 @@ fn read(source: Option<Focus>, retry: bool) -> Result<String, SelectionError> {
             // Chromium may expose only its window until the first accessibility request.
             for delay in [0, 40, 100] {
                 if delay != 0 {
-                    if !retry || terminal {
+                    if terminal || (!manual && !class.starts_with("Chrome_")) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(delay));

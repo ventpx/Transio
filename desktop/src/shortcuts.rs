@@ -106,7 +106,7 @@ fn parse(keys: &[String]) -> Result<Vec<(HotKey, usize)>, String> {
             continue;
         }
         let hot = key.trim().parse::<HotKey>().map_err(|e| e.to_string())?;
-        if hot.mods.is_empty() {
+        if hot.mods.is_empty() && !(index == COUNT && hot.key == global_hotkey::hotkey::Code::F1) {
             return Err(format!("{key} · Modifier required / 需要修饰键"));
         }
         if found.iter().any(|(h, _)| *h == hot) {
@@ -316,7 +316,7 @@ pub fn local(key: iced::keyboard::Key<&str>, mods: iced::keyboard::Modifiers) ->
         ("i", true) => Message::Migrate(true),
         (",", _) => Message::OpenPreferences,
         ("/", false) => Message::Actions,
-        (n, _) if matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => {
+        (n, _) if matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
             Message::Number(usize::from(n.as_bytes()[0] - b'1'))
         }
         _ => return None,
@@ -343,11 +343,21 @@ mod tests {
         let mut prefs = crate::Preferences::default();
         assert_eq!(prefs.active_keys(), defaults());
         prefs.capture.enabled = true;
-        prefs.capture.shortcut = "Ctrl+Shift+4".into();
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(prefs.capture.shortcut, "F1");
+        assert_eq!(prefs.keys[2], "Alt+S");
+        prefs.capture.shortcut = "F1".into();
         let active = prefs.active_keys();
         assert_eq!(parse(&active).unwrap().last().unwrap().1, COUNT);
         assert_eq!(tray_item(COUNT), Some(Item::Studio));
         assert_eq!(tray_item(2), Some(Item::Screenshot));
+        prefs.capture.shortcut = "Ctrl+F1".into();
+        let saved: crate::Preferences =
+            serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
+        assert_eq!(saved.capture.shortcut, "Ctrl+F1");
+        assert!(parse(&saved.active_keys()).is_ok());
+        prefs.capture.shortcut = "A".into();
+        assert!(parse(&prefs.active_keys()).is_err());
         prefs.capture.shortcut = "Alt+S".into();
         assert!(parse(&prefs.active_keys()).is_err());
         prefs.capture.enabled = false;

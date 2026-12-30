@@ -17,11 +17,16 @@ pub(super) async fn lookup(
     source: &str,
     target: &str,
 ) -> Result<Lookup, ServiceError> {
+    // Cache independently so a successful fallback never masks a retryable failure.
+    static DICTIONARY: crate::recent::Recent<Lookup> = crate::recent::Recent::new();
+    static WEB: crate::recent::Recent<String> = crate::recent::Recent::new();
+    let entry = DICTIONARY.slot(text, source, target, false);
+    let web = WEB.slot(text, source, target, false);
     let (dictionary, translation) = tokio::join!(
-        dictionary(client, text, source, target),
-        web::translate(client, text, source, target)
+        entry.get_or_try_init(|| dictionary(client, text, source, target)),
+        web.get_or_try_init(|| web::translate(client, text, source, target))
     );
-    combine(dictionary, translation)
+    combine(dictionary.cloned(), translation.cloned())
 }
 
 fn combine(

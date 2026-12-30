@@ -64,6 +64,29 @@ impl App {
         let Some((p, keys)) = &self.editing else {
             return Task::none();
         };
+        // Existing installations may still have Google enabled from before keys were required.
+        let newly_enabled = [WindowKind::Main, WindowKind::Mini, WindowKind::Fixed]
+            .into_iter()
+            .any(|kind| {
+                Self::service_keys(p, kind).iter().any(|s| s == "Google")
+                    && !Self::service_keys(&self.preferences, kind)
+                        .iter()
+                        .any(|s| s == "Google")
+            });
+        if keys.google.trim().is_empty()
+            && (newly_enabled
+                || (p.detection == transio_services::Detection::Google
+                    && p.detection != self.preferences.detection))
+        {
+            self.current.notice = Some(
+                self.label(
+                    "Enter your Google Cloud Translation API key under Services → Google.",
+                    "请在「服务 → Google 翻译」填写自己的 Google Cloud Translation API 密钥。",
+                )
+                .into(),
+            );
+            return Task::none();
+        }
         if p.http_enabled && !matches!(p.http_port.parse::<u16>(), Ok(1..=65535)) {
             self.current.notice = Some(
                 self.label("Choose a port from 1 to 65535.", "端口应为 1 至 65535。")

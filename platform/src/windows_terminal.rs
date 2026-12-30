@@ -4,12 +4,8 @@ use super::{Focus, focus};
 use crate::SelectionError::{self, NoSelection, SelectionChanged};
 use clipboard_win::{Clipboard, EnumFormats, formats::*, raw};
 use std::{thread::sleep, time::Duration};
-use windows_sys::Win32::{
-    Foundation::CloseHandle,
-    System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    },
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::GetWindowThreadProcessId},
+use windows_sys::Win32::UI::{
+    Input::KeyboardAndMouse::*, WindowsAndMessaging::GetWindowThreadProcessId,
 };
 
 // Windows Terminal exposes UIA TextPattern. Only Winc and its Crow fork
@@ -18,24 +14,9 @@ pub(super) fn supports_copy(source: Focus, class: &str) -> bool {
     if class != "Window Class" || source.control != source.window {
         return false;
     }
-    let mut path = [0u16; 1024];
-    let mut len = path.len() as u32;
-    // SAFETY: query only the foreground process image name and close our handle.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, source.process);
-        if process.is_null() {
-            return false;
-        }
-        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len);
-        CloseHandle(process);
-        ok != 0
-            && String::from_utf16_lossy(&path[..len as usize])
-                .rsplit('\\')
-                .next()
-                .is_some_and(|name| {
-                    name.eq_ignore_ascii_case("winc.exe") || name.eq_ignore_ascii_case("crow.exe")
-                })
-    }
+    super::process_name(source).is_some_and(|name| {
+        name.eq_ignore_ascii_case("winc.exe") || name.eq_ignore_ascii_case("crow.exe")
+    })
 }
 
 fn modifiers_down() -> bool {

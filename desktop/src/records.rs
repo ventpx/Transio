@@ -3,7 +3,7 @@ use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -36,16 +36,22 @@ pub struct Records {
 
 impl Records {
     pub fn load() -> Result<Self, String> {
-        let path = crate::settings::config_path("records.json")?;
+        Self::read(&crate::settings::config_path("records.json")?)
+    }
+
+    fn read(path: &Path) -> Result<Self, String> {
         match File::open(path) {
-            Ok(file) => serde_json::from_reader(file).map_err(|e| e.to_string()),
+            Ok(file) => serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.to_string()),
         }
     }
 
     pub fn update(&mut self, apply: impl FnOnce(&mut Self)) -> Result<(), String> {
-        let path = crate::settings::config_path("records.json")?;
+        self.update_at(&crate::settings::config_path("records.json")?, apply)
+    }
+
+    fn update_at(&mut self, path: &Path, apply: impl FnOnce(&mut Self)) -> Result<(), String> {
         let dir = path.parent().ok_or("No configuration directory.")?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let lock = File::options()
@@ -56,12 +62,9 @@ impl Records {
             .open(dir.join("records.lock"))
             .map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|e| e.to_string())?;
-        let mut current = Self::load()?;
+        let mut current = Self::read(path)?;
         apply(&mut current);
-        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut file, &current).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        file.persist(path).map_err(|e| e.error.to_string())?;
+        crate::settings::save_json(path, &current, false)?;
         *self = current;
         Ok(())
     }
@@ -209,6 +212,35 @@ pub fn import(path: &Path) -> Result<Vec<Record>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn buffered_updates_keep_interleaved_edits_and_leave_invalid_files_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut first = Records::default();
+        let mut second = Records::default();
+        let record = Record {
+            text: "sample".repeat(4096),
+            translation: Some("中文\n".repeat(4096)),
+            source: "en".into(),
+            target: "zh-CN".into(),
+            timestamp: "2026-12-12T08:00:00+08:00".into(),
+        };
+        first
+            .update_at(&path, |r| r.remember(record.clone()))
+            .unwrap();
+        second
+            .update_at(&path, |r| r.favorites.push(record.clone()))
+            .unwrap();
+        first.update_at(&path, |r| r.history.clear()).unwrap();
+        let saved = Records::read(&path).unwrap();
+        assert!(saved.history.is_empty());
+        assert_eq!(saved.favorites[0].translation, record.translation);
+        fs::write(&path, b"{").unwrap();
+        assert!(first.update_at(&path, |r| r.favorites.clear()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        assert_eq!(first.favorites.len(), 1);
+    }
+
     #[test]
     fn localized_csv_roundtrips_multiline_definitions() {
         let temp = tempfile::tempdir().unwrap();

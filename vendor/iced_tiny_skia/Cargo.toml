@@ -89,6 +89,9 @@ optional = true
 [dependencies.rustc-hash]
 version = "2.0"
 
+[target.'cfg(windows)'.dependencies.raw-window-handle]
+version = "0.6"
+
 [dependencies.softbuffer]
 version = "0.4"
 default-features = false

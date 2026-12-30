@@ -133,7 +133,7 @@ fn toolbar_opens_properties_on_first_click_and_preserves_manual_collapse() {
     let at = toolbar_position(
         Size::new(900., 680.),
         f.session().region.unwrap().rect,
-        640.,
+        708.,
     );
     let button = |index: usize| at + iced::Vector::new(22. + 34. * index as f32, 21.);
     for (index, tool) in document::TOOLS.into_iter().enumerate() {
@@ -196,7 +196,7 @@ fn select_tool_keeps_all_eight_handles_and_toolbar_across_relayouts() {
         );
         assert!(f.session().resizing.is_none());
         assert_eq!(f.session().region.unwrap().rect, expected);
-        let at = toolbar_position(Size::new(900., 680.), expected, 640.);
+        let at = toolbar_position(Size::new(900., 680.), expected, 708.);
         let button = at + iced::Vector::new(56., 21.);
         f.drag(button, button);
         assert_eq!(f.session().editor.tool, Tool::Box);
@@ -249,7 +249,7 @@ fn inline_text_grip_moves_the_same_custom_colored_mark() {
 }
 
 #[test]
-fn new_annotations_share_an_eight_pixel_base_width() {
+fn new_annotations_share_a_five_pixel_base_width() {
     let mut f = Fixture::new();
     for tool in
         document::TOOLS
@@ -262,12 +262,42 @@ fn new_annotations_share_an_eight_pixel_base_width() {
         f.edit(Edit::Move(Point::new(155., 120.)));
         let mark = f.session().editor.selected().unwrap();
         assert_eq!(mark.tool, tool);
-        assert_eq!(mark.width, 8., "{tool:?}");
+        assert_eq!(mark.width, 5., "{tool:?}");
         f.edit(Edit::Up);
     }
     f.edit(Edit::Width(-2.));
     f.edit(Edit::Tool(Tool::Arrow));
+    assert_eq!(f.session().editor.width, 3.);
+}
+
+#[test]
+fn clicking_an_empty_selection_does_not_schedule_a_preview_render() {
+    let mut f = Fixture::new();
+    let p = Point::new(340., 215.);
+    f.drag(p, p);
+    assert!(!f.session().painting);
+    assert!(!f.session().dirty);
+    assert!(!f.session().editor.can_undo(false));
+}
+
+#[test]
+fn toggling_tools_and_adjusting_future_strokes_skip_bitmap_repaints() {
+    let mut f = Fixture::new();
+    for edit in [
+        Edit::Tool(Tool::Line),
+        Edit::Width(1.),
+        Edit::Color(0xff4400),
+    ] {
+        let _ = f.studio.update(Action::Change(edit), &f.cfg);
+        assert!(!f.session().painting);
+    }
     assert_eq!(f.session().editor.width, 6.);
+    assert!(!f.session().editor.can_undo(false));
+    f.drag(Point::new(320., 200.), Point::new(540., 200.));
+    assert!(f.session().painting);
+    assert!(f.session().editor.can_undo(false));
+    f.edit(Edit::Undo(false));
+    assert!(f.session().editor.can_undo(true));
 }
 
 #[test]
@@ -361,6 +391,125 @@ fn saved_style_survives_undo_redo_cancel_and_a_fresh_studio() {
     );
     let _ = restored.studio.update(Action::Scroll, &restored.cfg);
     assert!(restored.studio.scroll.is_some());
+}
+
+#[test]
+fn exporting_releases_the_preview_and_cancel_allows_repainting() {
+    let mut f = Fixture::new();
+    f.edit(Edit::Tool(Tool::Pen));
+    f.edit(Edit::Down(Point::new(30., 40.), 0.));
+    f.edit(Edit::Move(Point::new(180., 61.)));
+    f.edit(Edit::Up);
+    let s = f.session();
+    let crop = s.editor.design.selection;
+    let frame =
+        s.preview
+            .clone()
+            .unwrap()
+            .render(&s.base, s.scale, s.editor.design.clone(), None, None);
+    let _ = f.studio.update(Action::Output(Output::Save), &f.cfg);
+    assert!(f.session().preview.is_none());
+    let _ = f
+        .studio
+        .update(Action::Preview(f.id, crop, Ok(frame)), &f.cfg);
+    assert!(f.session().preview.is_none());
+    let _ = f
+        .studio
+        .update(Action::Rendered(f.id, Output::Save, Ok(None)), &f.cfg);
+    assert!(!f.session().busy);
+    assert_eq!(f.session().editor.design.marks.len(), 1);
+    let _ = f.studio.update(Action::Change(Edit::Undo(false)), &f.cfg);
+    assert!(f.session().editor.design.marks.is_empty());
+    assert!(f.session().painting);
+}
+
+#[test]
+fn a_late_preview_does_not_retain_the_full_size_drag_layer() {
+    let mut f = Fixture::new();
+    f.edit(Edit::Tool(Tool::Pen));
+    for y in [40., 75.] {
+        f.edit(Edit::Down(Point::new(30., y), 0.));
+        f.edit(Edit::Move(Point::new(180., y + 21.)));
+        if y == 40. {
+            f.edit(Edit::Up);
+        }
+    }
+    let s = f.studio.session.as_mut().unwrap();
+    assert_eq!(s.scale, 1.);
+    let frame = s.preview.take().unwrap().render(
+        &s.base,
+        s.scale,
+        s.editor.design.clone(),
+        s.editor.dragging(),
+        None,
+    );
+    assert_eq!(frame.1.marks.len(), 1);
+    assert!(!Arc::ptr_eq(&frame.1.pixels, &s.base));
+    let crop = s.editor.design.selection;
+    f.edit(Edit::Up);
+    let _ = f
+        .studio
+        .update(Action::Preview(f.id, crop, Ok(frame)), &f.cfg);
+    let s = f.session();
+    assert!(Arc::ptr_eq(&s.preview.as_ref().unwrap().pixels, &s.base));
+    let Handle::Rgba { pixels, .. } = &s.render else {
+        panic!()
+    };
+    assert_eq!(
+        pixels.as_ref(),
+        s.editor
+            .design
+            .render(&s.base, 1., None)
+            .as_raw()
+            .as_slice()
+    );
+}
+
+#[test]
+fn opening_styles_does_not_decode_wallpaper_and_late_loads_do_not_override_edits() {
+    let mut f = Fixture::new();
+    let _ = f
+        .studio
+        .update(Action::Change(Edit::Toggle(Panel::Style)), &f.cfg);
+    assert!(matches!(
+        f.session().wallpaper_state,
+        WallpaperState::Checking
+    ));
+    let asset = wallpaper::Asset::Image("wallpaper.png".into());
+    let _ = f
+        .studio
+        .update(Action::WallpaperFound(f.id, Some(asset)), &f.cfg);
+    let _ = f
+        .studio
+        .update(Action::Change(Edit::Background(Background::Sunset)), &f.cfg);
+    assert!(matches!(
+        f.session().wallpaper_state,
+        WallpaperState::Available(_)
+    ));
+    assert!(f.session().editor.wallpaper.is_none());
+    let _ = f.studio.update(
+        Action::Change(Edit::Background(Background::Wallpaper)),
+        &f.cfg,
+    );
+    assert!(matches!(
+        f.session().wallpaper_state,
+        WallpaperState::Loading(None)
+    ));
+    let _ = f.studio.update(Action::Change(Edit::Undo(false)), &f.cfg);
+    let _ = f.studio.update(
+        Action::Wallpaper(f.id, Some(Arc::new(RgbaImage::new(1, 1)))),
+        &f.cfg,
+    );
+    assert_eq!(
+        f.session().editor.design.style.background,
+        Background::Sunset
+    );
+    let _ = f.studio.update(Action::Change(Edit::Undo(true)), &f.cfg);
+    assert_eq!(
+        f.session().editor.design.style.background,
+        Background::Wallpaper
+    );
+    assert!(f.session().editor.wallpaper.is_some());
 }
 
 #[test]
@@ -463,4 +612,64 @@ fn scroll_frame_stays_outside_capture_and_closes_as_a_group() {
     let ids = s.windows().collect::<Vec<_>>();
     let _ = f.studio.close(s.preview);
     assert!(ids.iter().all(|&id| !f.studio.owns(id)));
+}
+
+#[test]
+fn ocr_tools_and_highlights_are_clickable_without_drawing_and_recrop_invalidates_text() {
+    use reader::Command;
+    let mut f = Fixture::new();
+    let area = f.session().region.unwrap().rect;
+    let at = toolbar_position(Size::new(900., 680.), area, 708.);
+    let click = |f: &mut Fixture, p| {
+        f.messages(
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: p }),
+            p,
+        );
+        f.messages(
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            p,
+        );
+        f.messages(
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            p,
+        )
+    };
+    let scan = at + iced::Vector::new(516., 21.);
+    assert!(matches!(
+        click(&mut f, scan).as_slice(),
+        [Action::Read(Command::Original)]
+    ));
+    assert!(matches!(
+        click(&mut f, scan + iced::Vector::new(34., 0.)).as_slice(),
+        [Action::Read(Command::Translate)]
+    ));
+    let r = &mut f.studio.session.as_mut().unwrap().reader;
+    r.open = true;
+    r.page = Some(Arc::new(transio_platform::OcrPage {
+        engine: "test",
+        text: "one".into(),
+        reflowed: false,
+        bands: vec![vec![vec![transio_platform::OcrLine {
+            text: "one".into(),
+            x: 0.1,
+            y: 0.7,
+            width: 0.2,
+            height: 0.2,
+        }]]],
+    }));
+    let line = Point::new(area.x + area.width * 0.2, area.y + area.height * 0.2);
+    assert!(matches!(
+        click(&mut f, line).as_slice(),
+        [Action::Read(Command::Line(Some(0)))]
+    ));
+    assert!(f.session().editor.design.marks.is_empty());
+    f.edit(Edit::Resize(
+        Rectangle {
+            width: area.width - 10.,
+            ..area
+        },
+        true,
+    ));
+    assert!(f.session().reader.page.is_none());
+    assert!(!f.session().reader.open);
 }

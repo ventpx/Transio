@@ -188,7 +188,7 @@ pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
         return preview::view(app);
     }
     if app.settings_id == Some(id) && app.editing.is_some() {
-        return preferences(app);
+        return iced::widget::responsive(move |size| preferences(app, size.width >= 840.)).into();
     }
     if let Some(pane) = app.pane(id) {
         return query(app, pane).map(move |msg| Message::In(id, Box::new(msg)));
@@ -197,7 +197,7 @@ pub(super) fn view(app: &App, id: iced::window::Id) -> Ui<'_> {
         use crate::selection::{ICON_PADDING, ICON_SIZE};
         return button(image(APP_ICON.clone()).width(ICON_SIZE).height(ICON_SIZE))
             .padding(ICON_PADDING)
-            .style(|_, _| button::Style::default())
+            .style(theme::quiet)
             .on_press(Message::QuerySelection(id))
             .into();
     }
@@ -299,9 +299,10 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         return screenshot_progress(app, pane, progress.thumbnail.as_ref());
     }
     let l = |en, zh| app.label(en, zh);
-    let input = pane.editor.text();
-    let typed = !input.trim().is_empty();
-    let current = pane.request.as_ref().filter(|q| q.text == input.trim());
+    let input = pane.view_input();
+    let trimmed = input.trim();
+    let typed = !trimmed.is_empty();
+    let current = pane.request.as_ref().filter(|q| q.text == trimmed);
     let resolve = |code: &str| {
         app.languages
             .iter()
@@ -390,11 +391,7 @@ fn query<'a>(app: &'a App, pane: &'a Pane) -> Ui<'a> {
         let mut actions = row![].spacing(3).align_y(Alignment::Center);
         if typed {
             actions = actions
-                .push(speak_button(
-                    app,
-                    input.clone(),
-                    current.map_or_else(|| pane.source.clone(), |q| q.source.clone()),
-                ))
+                .push(speak_button(app, Message::SpeakInput))
                 .push(copy_button(app, pane, None));
         } else {
             actions = actions.push(
@@ -626,19 +623,17 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
                         && card.model.is_some()
                         && O::Markdown.enabled(&app.preferences)
                     {
-                        markdown::render(s, app.preferences.font_size)
+                        iced::widget::lazy(
+                            (card.token, app.preferences.font_size),
+                            move |(_, size)| markdown::render(s, *size),
+                        )
+                        .into()
                     } else {
                         definition(s, card.dictionary.as_ref(), app.preferences.font_size)
                     }
                 }),
                 row![
-                    speak_button(
-                        app,
-                        s.clone(),
-                        pane.request
-                            .as_ref()
-                            .map_or_else(String::new, |q| q.target.clone())
-                    ),
+                    speak_button(app, Message::SpeakResult(i)),
                     copy_button(app, pane, Some(i)),
                     if let Some(q) = &pane.request
                         && app.records.favorites.iter().any(|r| r.text == q.text)
@@ -837,7 +832,7 @@ impl Mode {
         app.label(en, zh)
     }
 }
-fn preferences(app: &App) -> Ui<'_> {
+fn preferences(app: &App, wide: bool) -> Ui<'_> {
     let (p, keys) = app
         .editing
         .as_ref()
@@ -902,6 +897,14 @@ fn preferences(app: &App) -> Ui<'_> {
         }
         if matches(&Service::OpenAi) {
             contents = contents.push(key_buttons(app, Slot::OpenAi, !keys.openai.is_empty()));
+        }
+        if matches(&Service::Google) {
+            contents = contents
+                .push(text(l("Google Cloud Translation API key (required)", "Google Cloud Translation API 密钥（必填）")).size(12))
+                .push(text_input("API Key", &keys.google).secure(true)
+                    .on_input(|v| Message::GoogleKey(Secret(v))))
+                .push(text(l("Enable Cloud Translation API (Basic v2) in your project. Translation and optional language detection use this key and may incur charges.", "请在项目中启用 Cloud Translation API（Basic v2）。翻译和可选的 Google 语种识别共用此密钥，可能产生费用。")).size(12).style(theme::caption))
+                .push(key_buttons(app, Slot::Google, !keys.google.is_empty()));
         }
         if matches(&Service::DeepL) {
             contents = contents
@@ -1263,7 +1266,7 @@ fn preferences(app: &App) -> Ui<'_> {
         }
     }
 
-    frame(app, contents)
+    frame(app, contents, wide)
 }
 
 #[cfg(test)]

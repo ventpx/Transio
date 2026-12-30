@@ -18,6 +18,7 @@ impl fmt::Debug for Secret {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     OpenAi,
+    Google,
     DeepL,
     Profile(usize),
 }
@@ -43,6 +44,7 @@ impl Slot {
     pub fn id(self, p: &Preferences) -> Result<String, String> {
         match self {
             Self::OpenAi => credentials::custom_id(self.endpoint(p)).map_err(|e| e.to_string()),
+            Self::Google => Ok("GoogleCloudTranslation".into()),
             Self::DeepL => Ok("DeepL".into()),
             Self::Profile(i) if PROFILES[i].custom_endpoint() => {
                 let url = transio_services::custom_chat_url(self.endpoint(p))
@@ -57,6 +59,7 @@ impl Slot {
     pub fn current(self, keys: &Credentials) -> &str {
         match self {
             Self::OpenAi => &keys.openai,
+            Self::Google => &keys.google,
             Self::DeepL => &keys.deepl,
             Self::Profile(i) => keys.profiles.get(PROFILES[i].id).map_or("", String::as_str),
         }
@@ -64,6 +67,7 @@ impl Slot {
     pub fn set(self, keys: &mut Credentials, value: String) {
         match self {
             Self::OpenAi => keys.openai = value,
+            Self::Google => keys.google = value,
             Self::DeepL => keys.deepl = value,
             Self::Profile(i) => {
                 keys.profiles.insert(PROFILES[i].id.into(), value);
@@ -74,11 +78,11 @@ impl Slot {
 
 #[cfg(windows)]
 fn slots() -> impl Iterator<Item = Slot> {
-    [Slot::OpenAi, Slot::DeepL]
-        .into_iter()
-        .chain(PROFILES.iter().enumerate().filter_map(|(i, profile)| {
+    [Slot::OpenAi, Slot::Google, Slot::DeepL].into_iter().chain(
+        PROFILES.iter().enumerate().filter_map(|(i, profile)| {
             (profile.needs_key || profile.custom_endpoint()).then_some(Slot::Profile(i))
-        }))
+        }),
+    )
 }
 
 #[cfg(windows)]
@@ -155,6 +159,24 @@ pub fn run(slot: Slot, id: String, action: Action, value: String) -> Task<Messag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn google_requires_a_separate_key_and_keeps_it_out_of_settings() {
+        use crate::{App, Service};
+        let p = Preferences::default();
+        let empty = Credentials::default();
+        assert!(App::configured_provider(&p, &empty, &Service::Google).is_none());
+        let (keys, _) = restore(&p, |id| {
+            Ok((id == "GoogleCloudTranslation").then(|| "sample-key".into()))
+        });
+        assert!(App::configured_provider(&p, &keys, &Service::Google).is_some());
+        let updates = changes(&p, &empty, &p, &keys).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, "GoogleCloudTranslation");
+        assert!(!format!("{updates:?}").contains("sample-key"));
+        assert!(!serde_json::to_string(&p).unwrap().contains("sample-key"));
+    }
 
     #[cfg(windows)]
     #[test]

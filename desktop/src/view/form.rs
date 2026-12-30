@@ -8,42 +8,102 @@ use transio_services::Detection;
 type Rows<'a> = Column<'a, Message, Theme>;
 
 pub(super) fn line<'a>(name: impl Into<String>, widget: Ui<'a>) -> Ui<'a> {
-    use iced::widget::rule;
-    container(column![
-        container(
-            row![
+    form_row(
+        row![
+            container(
                 text(name.into())
-                    .size(13)
-                    .width(Fill)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-                widget
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-        )
-        .padding([6, 0]),
-        rule::horizontal(1)
+                    .size(14)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+            )
+            .width(Fill)
+            .padding([8, 0]),
+            widget
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into(),
+    )
+}
+
+fn form_row(content: Ui<'_>) -> Ui<'_> {
+    container(column![
+        container(content).width(Fill).padding([5, 0]),
+        iced::widget::rule::horizontal(1)
     ])
     .width(Fill)
-    .padding([0, 10])
+    .padding([0, 14])
     .into()
 }
 
 pub(super) fn group<'a>(name: &'static str, rows: Rows<'a>) -> Ui<'a> {
     column![
-        container(text(name).size(13).font(Font {
-            weight: iced::font::Weight::Semibold,
-            ..Font::DEFAULT
-        }))
-        .padding([0, 10]),
-        section_card(rows).padding([3, 0])
+        container(text(name).size(14).font(STRONG)).padding([0, 4]),
+        section_card(rows).padding([2, 0])
     ]
-    .spacing(9)
+    .spacing(8)
     .into()
 }
+
 fn switch<'a>(name: &'static str, on: bool, change: impl Fn(bool) -> Message + 'a) -> Ui<'a> {
-    line(name, toggler(on).size(20).on_toggle(change).into())
+    let action = change(!on);
+    form_row(
+        button(
+            row![
+                text(name)
+                    .size(14)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                toggler(on).size(22).on_toggle(change)
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Fill)
+        .padding([6, 0])
+        .on_press(action)
+        .style(theme::quiet)
+        .into(),
+    )
 }
+
+pub(super) fn segments<'a, T: Copy + PartialEq>(
+    items: [(T, &'static str); 3],
+    current: T,
+    message: impl Fn(T) -> Message,
+) -> Ui<'a> {
+    let mut controls = row![].spacing(2);
+    for (value, label) in items {
+        let selected = value == current;
+        controls = controls.push(
+            button(container(text(label).size(13)).center_y(28))
+                .padding([0, 12])
+                .on_press(message(value))
+                .style(move |t, status| {
+                    if selected {
+                        button::Style {
+                            shadow: iced::Shadow {
+                                color: Color::BLACK.scale_alpha(0.13),
+                                offset: iced::Vector::new(0., 1.),
+                                blur_radius: 3.,
+                            },
+                            ..theme::quiet(t, status).with_background(theme::paper(t))
+                        }
+                    } else {
+                        theme::quiet(t, status)
+                    }
+                }),
+        );
+    }
+    container(controls)
+        .padding(3)
+        .style(|t| container::Style {
+            background: Some(original_color(t, 0xececf0, 0x414247).into()),
+            border: Border::default().rounded(10),
+            ..Default::default()
+        })
+        .into()
+}
+
 /// The list retains its full hit area and keyboard handling. Draw the
 /// current value at the trailing edge, like a macOS Form picker.
 fn picker<'a, T: Clone + PartialEq + ToString + 'a>(
@@ -281,9 +341,38 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             Message::SetOption(key, v)
         })
     };
+    let modes = [
+        (WindowKind::Main, l("Main", "主窗口")),
+        (WindowKind::Mini, l("Mini", "迷你窗口")),
+        (WindowKind::Fixed, l("Fixed", "固定窗口")),
+    ];
     let mut out = column![].spacing(22);
     match app.section {
         Section::General => {
+            let mut selection = column![switch(
+                l("Show icon when text is selected", "选中文字时显示翻译图标"),
+                p.selection_icon,
+                Message::SelectionIcon
+            )];
+            if p.selection_icon {
+                selection = selection.push(line(
+                    l("Open on click", "点击图标打开"),
+                    segments(modes, p.selection_window, |v| {
+                        Message::SelectionWindow(true, v)
+                    }),
+                ));
+            }
+            let hint = l(
+                "Select text in another app, then click the icon to open Transio. Selection alone never sends a query.",
+                "在其他应用中选中文字，点击图标打开翻译窗口。仅选中文字不会发起查询。",
+            );
+            selection = selection
+                .push(opt(
+                    O::QuerySelection,
+                    "Translate when opening selected text",
+                    "打开选中文字后自动查询",
+                ))
+                .push(container(text(hint).size(13).style(theme::caption)).padding([10, 14]));
             let first = app.languages.iter().find(|v| v.code == p.primary).copied();
             let second = app
                 .languages
@@ -323,7 +412,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                         ),
                         (
                             Detection::Google,
-                            l("Optimize with Google", "使用谷歌优化语种识别")
+                            l("Google (API key required)", "Google 优化识别（需密钥）")
                         )
                     ],
                     p.detection,
@@ -331,7 +420,6 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 )
             ];
             let auto = column![
-                opt(O::QuerySelection, "Query after selection", "划词后自动查询"),
                 opt(O::QueryOcr, "Query after OCR", "图片 OCR 后自动查询"),
                 opt(O::QueryPaste, "Query after paste", "粘贴后自动查询"),
                 opt(O::QueryTyping, "Query while typing", "输入时自动查询"),
@@ -367,6 +455,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 )]
             };
             out = out
+                .push(group(l("Selection translation", "划词翻译"), selection))
                 .push(group(l("Query languages", "查询语言"), language))
                 .push(group(
                     l("Input", "输入框"),
@@ -422,15 +511,17 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                             p.chinese,
                             Message::Chinese
                         ),
-                        choose(
+                        line(
                             l("Appearance", "外观"),
-                            [
-                                (None, l("System", "跟随系统")),
-                                (Some(false), l("Light", "浅色")),
-                                (Some(true), l("Dark", "深色"))
-                            ],
-                            p.dark_mode,
-                            Message::Appearance
+                            segments(
+                                [
+                                    (None, l("System", "跟随系统")),
+                                    (Some(false), l("Light", "浅色")),
+                                    (Some(true), l("Dark", "深色")),
+                                ],
+                                p.dark_mode,
+                                Message::Appearance
+                            )
                         ),
                         line(
                             l("Result font size", "翻译结果字号"),
@@ -465,116 +556,110 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 Message::CaptureConfig(next)
             };
             let mut settings = column![switch(
-                l("Enable capture", "启用截图"),
+                l("Enable capture and annotation", "启用截图与标注"),
                 c.enabled,
                 move |v| change(|c, v| c.enabled = v, v)
             )];
+            let title = if app.studio.recording {
+                l("Press F1 or a shortcut…", "按 F1 或组合键…")
+            } else if c.shortcut.is_empty() {
+                l("Record shortcut", "录制快捷键")
+            } else {
+                c.shortcut.as_str()
+            };
+            settings = settings.push(line(
+                l("Global shortcut", "全局快捷键"),
+                row![
+                    button(container(text(title).font(STRONG).size(14)).center_y(30))
+                        .padding([0, 14])
+                        .style(if app.studio.recording {
+                            theme::selected
+                        } else {
+                            theme::secondary
+                        })
+                        .on_press(Message::Studio(Action::Record)),
+                    subtle(l("Reset", "重置"), Some(Message::Studio(Action::Reset)))
+                ]
+                .spacing(5)
+                .into(),
+            ));
+            #[cfg(target_os = "macos")]
             if c.enabled {
-                let title = if app.studio.recording {
-                    l("Press keys…", "请按下组合键…")
-                } else if c.shortcut.is_empty() {
-                    l("Record shortcut", "录制快捷键")
-                } else {
-                    c.shortcut.as_str()
-                };
-                settings = settings.push(line(
-                    l("Global shortcut", "全局快捷键"),
-                    row![
-                        button(text(title).size(13))
-                            .style(theme::secondary)
-                            .on_press(Message::Studio(Action::Record)),
-                        subtle(l("Reset", "重置"), Some(Message::Studio(Action::Reset)))
-                    ]
-                    .spacing(5)
-                    .into(),
-                ));
-                #[cfg(target_os = "macos")]
-                {
-                    settings = settings
-                        .push(switch(
-                            l("Double-tap ⌘", "双击 ⌘"),
-                            c.double,
-                            move |v| change(|c, v| c.double = v, v),
-                        ))
-                        .push(switch(
-                            l(
-                                "Edit one selected Finder image",
-                                "编辑 Finder 选中的单张图片",
-                            ),
-                            c.finder,
-                            move |v| change(|c, v| c.finder = v, v),
-                        ));
-                }
                 settings = settings
-                    .push(line(
-                        l("Recent items (excluding stars)", "最近记录数量（不含星标）"),
-                        pick_list(
-                            vec![0usize, 10, 25, 50, 100, 200],
-                            Some(c.limit),
-                            move |v| {
-                                Message::CaptureConfig(crate::capture::Config {
-                                    limit: v,
-                                    ..c.clone()
-                                })
-                            },
-                        )
-                        .text_size(13)
-                        .into(),
+                    .push(switch(
+                        l("Double-tap ⌘", "双击 ⌘"),
+                        c.double,
+                        move |v| change(|c, v| c.double = v, v),
                     ))
-                    .push(line(
-                        l("Image upload URL", "图片上传地址"),
-                        text_input("https://…", &c.endpoint)
-                            .width(240)
-                            .size(13)
-                            .on_input(move |v| {
-                                Message::CaptureConfig(crate::capture::Config {
-                                    endpoint: v,
-                                    ..c.clone()
-                                })
-                            })
-                            .into(),
+                    .push(switch(
+                        l(
+                            "Edit one selected Finder image",
+                            "编辑 Finder 选中的单张图片",
+                        ),
+                        c.finder,
+                        move |v| change(|c, v| c.finder = v, v),
                     ));
             }
-            out = out.push(group(l("Capture & annotate", "截图与标注"), settings));
-            if app.preferences.capture.enabled && c.enabled {
-                out = out.push(group(
-                    l("Tools", "工具"),
-                    column![
-                        line(
-                            l("Capture an area or window", "区域或窗口截图"),
-                            subtle(
-                                l("Capture", "开始截图"),
-                                Some(Message::Studio(Action::Start))
-                            )
-                        ),
-                        line(
-                            l("Annotate a copy", "编辑图片副本"),
-                            subtle(
-                                l("Open image…", "打开图片…"),
-                                Some(Message::Studio(Action::Open))
-                            )
-                        ),
-                        line(
-                            l("Screen color", "屏幕颜色"),
-                            subtle(
-                                l("Pick color", "取色"),
-                                Some(Message::Studio(Action::Color))
-                            )
-                        ),
-                        line(
-                            l(
-                                "Images, recordings, colors and text",
-                                "图片、录屏、颜色和文本"
-                            ),
-                            subtle(
-                                l("Show history", "查看历史"),
-                                Some(Message::Studio(Action::Library))
-                            )
-                        )
-                    ],
-                ));
+            out = out.push(group(l("Capture shortcut", "启动方式"), settings));
+            if c.enabled && !c.shortcut.is_empty() {
+                for error in &app.shortcuts.unavailable {
+                    if error
+                        .to_ascii_lowercase()
+                        .starts_with(&c.shortcut.to_ascii_lowercase())
+                    {
+                        out = out.push(text(error).size(13).style(theme::warning));
+                    }
+                }
             }
-            out=out.push(text(l("Save to apply. Use the tray to capture. Esc cancels without copying. Upload sends a PNG only when requested and copies the returned HTTPS link.","保存后生效。通过菜单栏开始截图，按 Esc 取消。只有点击上传时才会发送 PNG，并复制返回的 HTTPS 链接。")).size(12).style(theme::caption));
+            if !c.enabled || !app.preferences.capture.enabled {
+                out = out.push(text(l(
+                    "Enable and save to capture an area or window, then annotate, pin or copy it. Screenshot translation has its own shortcut.",
+                    "开启并保存后，可框选区域或单击窗口，再标注、钉图或复制。也可在工具栏提取文字或翻译选区。"
+                )).size(13).style(theme::caption));
+            }
+            if app.preferences.capture.enabled && c.enabled {
+                let mut tools = row![].spacing(6);
+                for (icon, label, action) in [
+                    (Symbol::Studio, l("Capture", "开始截图"), Action::Start),
+                    (Symbol::Pencil, l("Open image…", "打开图片…"), Action::Open),
+                    (
+                        Symbol::Eyedropper,
+                        l("Pick color", "屏幕取色"),
+                        Action::Color,
+                    ),
+                    (Symbol::History, l("History", "截图历史"), Action::Library),
+                ] {
+                    let content = column![
+                        image(symbol_image(icon, app.is_dark()))
+                            .width(22)
+                            .height(22),
+                        text(label).size(13)
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center);
+                    tools = tools.push(
+                        button(container(content).center_x(Fill).center_y(62))
+                            .width(Fill)
+                            .padding(0)
+                            .on_press(Message::Studio(action))
+                            .style(theme::quiet),
+                    );
+                }
+                out = out.push(group(l("Tools", "工具"), column![tools.padding(4)]));
+            }
+            if c.enabled {
+                out = out.push(group(l("History and sharing", "历史与分享"), column![
+                    line(l("Recent items (excluding stars)", "保留最近记录（不含星标）"),
+                        picker(vec![0usize, 10, 25, 50, 100, 200], Some(c.limit), move |limit| {
+                            Message::CaptureConfig(crate::capture::Config { limit, ..c.clone() })
+                        })),
+                    line(l("Image upload URL", "图片上传地址"),
+                        text_input("https://…", &c.endpoint).width(240).size(13)
+                            .on_input(move |endpoint| Message::CaptureConfig(crate::capture::Config { endpoint, ..c.clone() })).into()),
+                    container(text(l("Only Upload sends a PNG to this address and copies the returned link.",
+                        "只有点击上传时才会发送 PNG 到该地址，并复制返回的链接。")).size(13).style(theme::caption)).padding([10, 14])
+                ]));
+            }
         }
         Section::Shortcut => {
             let mut keys = column![].spacing(2);
@@ -637,7 +722,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 out = out.push(group(l("Send selection to", "将选中文本发送给"), fields));
             }
             for e in &app.shortcuts.unavailable {
-                out = out.push(text(e).size(12))
+                out = out.push(text(e).size(13).style(theme::warning))
             }
             let mut local = column![];
             for (en, zh, key) in [
@@ -651,6 +736,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                     "1 / 2 / 3",
                 ),
                 ("Preferences", "设置", ","),
+                ("Settings sections", "切换设置分类", "1 – 9"),
             ] {
                 let key = if key.contains("Enter") {
                     key.to_owned()
@@ -669,7 +755,39 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             out = out.push(group(l("In-app shortcuts", "应用内快捷键"), local));
         }
         Section::Disabled => {
+            let (example, add, hint) = if cfg!(target_os = "windows") {
+                (
+                    "notepad.exe",
+                    l("Add app", "添加应用"),
+                    l(
+                        "Enter the executable name, including .exe. Manual lookups are still available.",
+                        "输入应用的可执行文件名，包含 .exe。仍可用快捷键手动查询。",
+                    ),
+                )
+            } else {
+                (
+                    "com.apple.keychainaccess",
+                    l("Add bundle ID", "添加应用 ID"),
+                    l(
+                        "Bundle ID filtering applies to macOS automatic selection.",
+                        "按应用标识过滤 macOS 自动划词。",
+                    ),
+                )
+            };
             let mut entries = column![].spacing(6);
+            if p.blocked_apps.is_empty() {
+                entries = entries.push(
+                    container(
+                        text(l(
+                            "No exclusions. Add an app to turn off its selection icon.",
+                            "暂无排除的应用。添加后，该应用中将不再显示划词图标。",
+                        ))
+                        .size(13)
+                        .style(theme::caption),
+                    )
+                    .padding(14),
+                );
+            }
             for id in &p.blocked_apps {
                 entries = entries.push(line(
                     id,
@@ -680,38 +798,20 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 ));
             }
             out = out
-                .push(group(
-                    l(
-                        "Ignore selections in these applications",
-                        "在以下应用中不读取自动划词内容",
-                    ),
-                    entries,
-                ))
+                .push(group(l("Excluded apps", "排除的应用"), entries))
                 .push(
                     row![
-                        text_input("com.apple.keychainaccess", &app.blocked_input)
+                        text_input(example, &app.blocked_input)
                             .on_input(Message::BlockedInput)
                             .on_submit(Message::AddBlocked)
                             .size(13),
-                        button(text(l("Add bundle ID", "添加应用 ID")).size(13))
-                            .on_press(Message::AddBlocked)
+                        button(text(add).size(13)).on_press(Message::AddBlocked)
                     ]
                     .spacing(8),
                 )
-                .push(
-                    text(l(
-                        "Bundle ID filtering applies to macOS automatic selection.",
-                        "按应用标识过滤 macOS 自动划词。",
-                    ))
-                    .size(12),
-                );
+                .push(text(hint).size(13).style(theme::caption));
         }
         Section::Advanced => {
-            let modes = [
-                (WindowKind::Main, l("Main", "主窗口")),
-                (WindowKind::Mini, l("Mini", "迷你窗口")),
-                (WindowKind::Fixed, l("Fixed", "固定窗口")),
-            ];
             let positions = [
                 (Position::Right, l("Right", "屏幕右侧")),
                 (Position::Mouse, l("Mouse", "跟随鼠标")),
@@ -735,11 +835,6 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 .push(group(
                     l("Text selection", "划词"),
                     column![
-                        switch(
-                            l("Show lookup icon", "自动显示划词图标"),
-                            p.selection_icon,
-                            Message::SelectionIcon
-                        ),
                         line(
                             l("Minimum selection length", "最少字符数"),
                             picker(
@@ -770,12 +865,6 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                 .push(group(
                     l("Windows", "窗口"),
                     column![
-                        choose(
-                            l("On icon click", "点击划词图标"),
-                            modes,
-                            p.selection_window,
-                            |v| Message::SelectionWindow(true, v)
-                        ),
                         choose(
                             l("Selection & screenshot shortcuts", "快捷键划词与截图翻译"),
                             modes,
@@ -975,46 +1064,34 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
     out
 }
 
-pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
+pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>, wide: bool) -> Ui<'a> {
     let l = |en, zh| app.label(en, zh);
-    let mut tabs = row![].spacing(0);
-    for section in App::TABS {
-        let title = if section == Section::Disabled {
-            l("Excluded", "禁止名单")
+    let section = if app.section == Section::Anki {
+        Section::Advanced
+    } else {
+        app.section
+    };
+    let heading: Ui = if wide {
+        text(app.section.name(app)).size(21).font(STRONG).into()
+    } else {
+        let titles = App::TABS.map(|s| s.name(app));
+        pick_list(titles.to_vec(), Some(section.name(app)), move |name| {
+            let index = titles.iter().position(|s| *s == name).unwrap();
+            Message::Section(App::TABS[index])
+        })
+        .text_size(15)
+        .padding([7, 12])
+        .style(language_menu)
+        .into()
+    };
+    let header = iced::widget::mouse_area(container(heading).width(Fill).center_y(56).padding(
+        iced::Padding::new(0.).left(if wide {
+            24.
         } else {
-            section.name(app)
-        };
-        let active = section == app.section
-            || (app.section == Section::Anki && section == Section::Advanced);
-        let symbol = toolbar_icon(section, app.is_dark());
-        let label = column![
-            container(symbol).center_x(Fill).center_y(24),
-            text(title).size(12)
-        ]
-        .align_x(Alignment::Center)
-        .spacing(1);
-        let item = button(container(label).center_x(Fill).center_y(48))
-            .width(Fill)
-            .padding(0)
-            .on_press(Message::Section(section))
-            .style(if active {
-                theme::selected
-            } else {
-                theme::quiet
-            });
-        tabs = tabs.push(item)
-    }
-    let top = column![
-        container(text(app.section.name(app)).size(13).font(STRONG))
-            .center_x(Fill)
-            .center_y(app.title_bar.row_height),
-        container(container(tabs).max_width(680).width(Fill))
-            .center_x(Fill)
-            .padding([0, 8])
-    ]
-    .spacing(1);
-    let header =
-        iced::widget::mouse_area(container(top).height(88)).on_press(Message::DragPreferences);
+            app.title_bar.leading.max(14.)
+        }),
+    ))
+    .on_press(Message::DragPreferences);
     let page: Ui = if app.section == Section::Services
         && let Some((p, _)) = &app.editing
     {
@@ -1022,7 +1099,7 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
     } else {
         scrollable(
             container(container(contents).width(Fill).max_width(704))
-                .padding([20, 22])
+                .padding([12, 24])
                 .center_x(Fill),
         )
         .id("prefs-scroll")
@@ -1046,12 +1123,54 @@ pub(super) fn frame<'a>(app: &'a App, contents: Rows<'a>) -> Ui<'a> {
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    column![
+    let detail = column![
         header,
-        iced::widget::rule::horizontal(1),
         page,
         iced::widget::rule::horizontal(1),
-        container(footer).padding([10, 18])
+        container(footer).padding([12, 20])
     ]
-    .into()
+    .width(Fill);
+    if !wide {
+        return detail.into();
+    }
+    let mut items = column![].spacing(3);
+    for tab in App::TABS {
+        let active = tab == section;
+        let label = text(tab.name(app))
+            .size(14)
+            .font(if active { STRONG } else { Font::DEFAULT });
+        let item = button(
+            row![toolbar_icon(tab, app.is_dark(), active), label]
+                .align_y(Alignment::Center)
+                .spacing(9),
+        )
+        .padding([8, 10])
+        .width(Fill)
+        .style(if active {
+            theme::selected
+        } else {
+            theme::quiet
+        })
+        .on_press(Message::Section(tab));
+        items = items.push(item);
+    }
+    let sidebar = container(column![
+        iced::widget::mouse_area(
+            container(text(l("Settings", "设置")).size(16).font(STRONG))
+                .padding(
+                    iced::Padding::new(0.)
+                        .left(12.)
+                        .top(if cfg!(target_os = "macos") { 30. } else { 0. })
+                )
+                .width(Fill)
+                .center_y(if cfg!(target_os = "macos") { 72. } else { 56. })
+        )
+        .on_press(Message::DragPreferences),
+        scrollable(items).height(Fill)
+    ])
+    .padding([0, 10])
+    .width(188)
+    .height(Fill)
+    .style(|t| container::background(original_color(t, 0xeff0f3, 0x242529)));
+    row![sidebar, iced::widget::rule::vertical(1), detail].into()
 }

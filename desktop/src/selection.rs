@@ -12,9 +12,14 @@ pub(crate) fn events(blocked: Vec<String>) -> Subscription<super::Message> {
     Subscription::run_with(blocked, |blocked| {
         let blocked = std::sync::Arc::new(blocked.clone());
         iced::stream::channel(2, async move |mut out| {
-            let mut previous: Option<Option<String>> = None;
+            let mut previous: Option<Option<String>> =
+                if cfg!(windows) { Some(None) } else { None };
             let mut pointer = Pointer::new();
             loop {
+                #[cfg(windows)]
+                let dragged = pointer.wait_for_input().await;
+                #[cfg(not(windows))]
+                let dragged = false;
                 let (pressed, position) = pointer.read();
                 if !pressed {
                     let skip = blocked.clone();
@@ -25,7 +30,10 @@ pub(crate) fn events(blocked: Vec<String>) -> Subscription<super::Message> {
                     })
                     .await
                     .unwrap_or_default();
-                    if previous.as_ref().is_some_and(|old| old != &current) {
+                    // A fresh drag can select the same word again after the icon timed out.
+                    if previous.as_ref().is_some_and(|old| old != &current)
+                        || (dragged && current.is_some())
+                    {
                         let candidate = current.as_ref().map(|text| Candidate {
                             text: text.clone(),
                             position,
@@ -40,6 +48,7 @@ pub(crate) fn events(blocked: Vec<String>) -> Subscription<super::Message> {
                     }
                     previous = Some(current);
                 }
+                #[cfg(not(windows))]
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         })
@@ -74,11 +83,56 @@ impl Pointer {
 }
 
 #[cfg(target_os = "windows")]
-struct Pointer;
+struct Pointer {
+    last_input: Option<u32>,
+    foreground: isize,
+}
 #[cfg(target_os = "windows")]
 impl Pointer {
     fn new() -> Self {
-        Self
+        Self {
+            last_input: None,
+            foreground: 0,
+        }
+    }
+
+    // Poll only the last input timestamp and button state. UI Automation can
+    // involve cross-process calls, so read once on release or after input settles.
+    async fn wait_for_input(&mut self) -> bool {
+        use windows_sys::Win32::UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            WindowsAndMessaging::GetForegroundWindow,
+        };
+        let mut pending = false;
+        let mut start = None;
+        loop {
+            let mut info = LASTINPUTINFO {
+                cbSize: size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            // SAFETY: the timestamp output is a live stack value. HWND is only compared.
+            let (valid, foreground) = unsafe {
+                (
+                    GetLastInputInfo(&mut info) != 0,
+                    GetForegroundWindow() as isize,
+                )
+            };
+            let (pressed, position) = self.read();
+            let changed = self.last_input != Some(info.dwTime) || self.foreground != foreground;
+            self.last_input = Some(info.dwTime);
+            self.foreground = foreground;
+            if !pressed && (start.is_some() || (pending && !changed) || !valid) {
+                tokio::time::sleep(Duration::from_millis(if valid { 35 } else { 500 })).await;
+                return start
+                    .zip(position)
+                    .is_some_and(|(a, b): (Point, Point)| a.distance(b) > 4.);
+            }
+            pending |= changed;
+            if pressed && start.is_none() {
+                start = position;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
     fn read(&mut self) -> (bool, Option<Point>) {
         use windows_sys::Win32::{
@@ -183,12 +237,19 @@ fn show_popup(view: &objc2_app_kit::NSView) {
 pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Message>) {
     use iced::{Size, window};
     let (id, open) = window::open(window::Settings {
+        icon: crate::window_icon(),
         size: Size::new(POPUP_SIZE, POPUP_SIZE),
         transparent: cfg!(target_os = "macos"),
         #[cfg(not(target_os = "windows"))]
         position: window::Position::Specific(position + iced::Vector::new(8., 12.)),
         decorations: false,
         visible: cfg!(target_os = "linux"),
+        #[cfg(windows)]
+        platform_specific: window::settings::PlatformSpecific {
+            skip_taskbar: true,
+            drag_and_drop: false,
+            ..Default::default()
+        },
         resizable: false,
         level: window::Level::AlwaysOnTop,
         #[cfg(target_os = "linux")]
@@ -212,11 +273,30 @@ pub(crate) fn popup(position: Point) -> (iced::window::Id, iced::Task<super::Mes
             }
             #[cfg(target_os = "windows")]
             if let RawWindowHandle::Win32(raw) = handle.as_raw() {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+                use windows_sys::Win32::{
+                    Foundation::RECT,
+                    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
+                    UI::WindowsAndMessaging::*,
+                };
                 super::windows::place_window(raw.hwnd, position, None);
-                // SAFETY: iced owns the HWND for the duration of the callback.
+                let hwnd = raw.hwnd.get() as _;
+                // SAFETY: iced owns the HWND. A successful SetWindowRgn owns the region.
                 unsafe {
-                    ShowWindow(raw.hwnd.get() as _, SW_SHOWNOACTIVATE);
+                    let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    SetWindowLongW(
+                        hwnd,
+                        GWL_EXSTYLE,
+                        ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32,
+                    );
+                    let mut r = RECT::default();
+                    if GetClientRect(hwnd, &mut r) != 0 {
+                        let d = r.right * 2 / 3;
+                        let region = CreateRoundRectRgn(0, 0, r.right + 1, r.bottom + 1, d, d);
+                        if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
+                            DeleteObject(region);
+                        }
+                    }
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
             }
         })

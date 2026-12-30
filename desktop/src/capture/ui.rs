@@ -3,10 +3,11 @@ mod color;
 mod interaction_tests;
 mod loupe;
 mod pinned;
+mod reading;
 mod resize;
 use super::*;
 use crate::theme::{self, Theme};
-use crate::view::icons::{Symbol, symbol_image};
+use crate::view::icons::{Symbol, symbol_image, symbol_tint};
 use iced::{
     Alignment, Color, Element, Fill, mouse,
     widget::{
@@ -62,9 +63,9 @@ fn material(t: &Theme) -> container::Style {
                 .scale_alpha(if t.high_contrast { 1. } else { 0.94 })
                 .into(),
         ),
-        border: iced::Border::default().rounded(12).width(1).color(edge),
+        border: iced::Border::default().rounded(18).width(1).color(edge),
         shadow: iced::Shadow {
-            color: Color::BLACK.scale_alpha(0.24),
+            color: Color::BLACK.scale_alpha(0.18),
             offset: iced::Vector::new(0., 3.),
             blur_radius: 12.,
         },
@@ -83,6 +84,11 @@ fn divider<'a>() -> Ui<'a> {
 
 // Keep normal selections at their original screen coordinates. Only fit a
 // new viewport for files, zoom, or a selection too tall to leave a toolbar.
+pub(super) fn fits_in_place(size: Size, rect: Rectangle) -> bool {
+    let reserve = BAR_HEIGHT + GAP * 2.;
+    rect.y >= reserve || rect.y + rect.height + reserve <= size.height
+}
+
 pub(super) fn viewport(
     size: Size,
     selection: Option<Rectangle>,
@@ -94,8 +100,7 @@ pub(super) fn viewport(
         (size.width - GAP * 2.).max(1.),
         (size.height - reserve - GAP).max(1.),
     );
-    let original = selection
-        .filter(|r| zoom == 1. && (r.y >= reserve || r.y + r.height + reserve <= size.height));
+    let original = selection.filter(|r| zoom == 1. && fits_in_place(size, *r));
     if let Some(r) = original {
         return (r, (r.width / pixels.width).min(r.height / pixels.height));
     }
@@ -134,26 +139,39 @@ impl Session {
         let l = |en, zh| lang.l(en, zh);
         let ed = &self.editor;
         let scroll = self.region.is_some();
-        let count = document::TOOLS.len() + 8 + usize::from(upload) + usize::from(scroll);
+        let count = document::TOOLS.len() + 10 + usize::from(upload) + usize::from(scroll);
         // Two 9 pt dividers plus the outer padding.
         let trim = 2. * 9. + 2. * 5.;
-        let slot = ((width - trim) / count as f32).floor().clamp(24., 34.);
+        let slot = ((width - trim) / count as f32).floor().clamp(28., 34.);
         let length = slot * count as f32 + trim;
-        let item = |icon, label: &'static str, action, selected| {
+        let item = |icon, label: &'static str, action: Option<Action>, selected| {
+            let copy = matches!(icon, Symbol::CopyImage);
+            let enabled = action.is_some();
             let b = button(
-                container(image(symbol_image(icon, dark)).width(21).height(20))
-                    .center_x(slot)
-                    .center_y(32),
+                container(
+                    image(symbol_tint(icon, copy || dark, selected))
+                        .width(19)
+                        .height(19)
+                        .opacity(if enabled { 1. } else { 0.35_f32 }),
+                )
+                .center_x(slot)
+                .center_y(32),
             )
             .padding(0)
-            .style(if selected {
-                theme::selected
-            } else {
-                theme::quiet
+            .style(move |t, status| {
+                let mut style = if copy {
+                    theme::primary(t, status)
+                } else if selected {
+                    theme::selected(t, status)
+                } else {
+                    theme::quiet(t, status)
+                };
+                style.border = style.border.rounded(if copy { 16. } else { 10. });
+                style
             })
             .on_press_maybe(action);
             tooltip(b, text(label).size(12), tooltip::Position::Top)
-                .delay(std::time::Duration::from_millis(450))
+                .delay(std::time::Duration::from_millis(280))
                 .gap(9)
                 .snap_within_viewport(true)
                 .style(theme::card)
@@ -178,9 +196,10 @@ impl Session {
             (Symbol::Text, l("Text", "文字")),
         ];
         for (t, (icon, label)) in document::TOOLS.into_iter().zip(icons) {
-            let active = ed.tool == t
-                || (t == Tool::Arrow && ed.tool.is_line())
-                || (t == Tool::Mosaic && ed.tool.is_mosaic());
+            let active = !self.reader.open
+                && (ed.tool == t
+                    || (t == Tool::Arrow && ed.tool.is_line())
+                    || (t == Tool::Mosaic && ed.tool.is_mosaic()));
             let edit = if active {
                 Edit::Toggle(Panel::Properties)
             } else {
@@ -205,13 +224,13 @@ impl Session {
             .push(item(
                 Symbol::Undo,
                 l("Undo", "撤销"),
-                Some(Change(Edit::Undo(false))),
+                ed.can_undo(false).then_some(Change(Edit::Undo(false))),
                 false,
             ))
             .push(item(
                 Symbol::Redo,
                 l("Redo", "重做"),
-                Some(Change(Edit::Undo(true))),
+                ed.can_undo(true).then_some(Change(Edit::Undo(true))),
                 false,
             ))
             .push(divider());
@@ -224,9 +243,22 @@ impl Session {
                 false,
             ));
         }
+        tools = tools
+            .push(item(
+                Symbol::ScanText,
+                l("Recognize text locally", "提取文字 · 本机识别"),
+                (!self.busy).then_some(Action::Read(reader::Command::Original)),
+                self.reader.open && !self.reader.translated,
+            ))
+            .push(item(
+                Symbol::Translate,
+                l("Translate selection", "翻译选区"),
+                (!self.busy).then_some(Action::Read(reader::Command::Translate)),
+                self.reader.open && self.reader.translated,
+            ));
         tools = tools.push(item(
             Symbol::Cancel,
-            l("Cancel", "取消"),
+            l("Cancel · Esc", "取消 · Esc"),
             Some(Action::Close(self.id)),
             false,
         ));
@@ -254,7 +286,7 @@ impl Session {
         }
         tools = tools.push(item(
             Symbol::CopyImage,
-            l("Copy", "复制"),
+            l("Copy · Enter", "复制 · Enter"),
             send(Output::Copy),
             false,
         ));
@@ -330,10 +362,31 @@ impl Session {
             } else {
                 ed.width
             };
+            let step = |label: &'static str, delta, enabled: bool| {
+                button(container(text(label).size(16)).center(28))
+                    .padding(0)
+                    .style(theme::secondary)
+                    .on_press_maybe(enabled.then_some(Action::Change(Edit::Width(delta))))
+            };
             props = props
-                .push(edit("−", Edit::Width(-1.)))
-                .push(text(format!("{width:.0} px")).size(12))
-                .push(edit("+", Edit::Width(1.)));
+                .push(divider())
+                .push(step("−", -1., ed.width > 1.))
+                .push(
+                    tooltip(
+                        button(
+                            container(text(format!("{width:.0} px")).size(13))
+                                .center_x(50)
+                                .center_y(28),
+                        )
+                        .padding(0)
+                        .style(theme::quiet)
+                        .on_press(Action::Change(Edit::Width(DEFAULT_WIDTH - ed.width))),
+                        text(l("Reset thickness", "恢复默认粗细")).size(12),
+                        tooltip::Position::Top,
+                    )
+                    .style(theme::card),
+                )
+                .push(step("+", 1., ed.width < 64.));
         }
         if let Some(m) = ed.selected() {
             props = props
@@ -379,20 +432,27 @@ impl Session {
 
     fn style_options(&self, lang: Language) -> Bar<'_> {
         let l = |en, zh| lang.l(en, zh);
-        let d = self
-            .editor
-            .design
-            .style
-            .available(self.editor.wallpaper.is_some());
+        let loading = matches!(self.wallpaper_state, WallpaperState::Loading(_));
+        let has_wallpaper = self.editor.wallpaper.is_some()
+            || loading
+            || matches!(self.wallpaper_state, WallpaperState::Available(_));
+        let d = self.editor.design.style.available(has_wallpaper);
         let mut style = bar();
         for (bg, name) in [
             (Background::None, l("None", "无")),
             (Background::Twilight, l("Twilight", "暮蓝")),
             (Background::Sunset, l("Sunset", "落日")),
             (Background::Blur, l("Blur", "模糊")),
-            (Background::Wallpaper, l("Wallpaper", "桌面壁纸")),
+            (
+                Background::Wallpaper,
+                if loading {
+                    l("Loading…", "载入中…")
+                } else {
+                    l("Wallpaper", "桌面壁纸")
+                },
+            ),
         ] {
-            if bg == Background::Wallpaper && self.editor.wallpaper.is_none() {
+            if bg == Background::Wallpaper && !has_wallpaper {
                 continue;
             }
             style = style.push(control(
@@ -466,7 +526,7 @@ impl Studio {
             .into();
         }
         if self.history == Some(id) {
-            return self.recent(lang);
+            return self.recent(lang, dark);
         }
         if let Some(s) = &self.scroll
             && s.owns(id)
@@ -630,6 +690,9 @@ impl Studio {
             if let Some((_, input)) = writing {
                 art = art.push(input);
             }
+            if s.reader.open && !s.reader.translated {
+                art = art.push(reading::lines(&s.reader, s.base.dimensions(), scale, pad));
+            }
             let content = container(art)
                 .center_x((pixels.width * scale).max(area.width))
                 .center_y((pixels.height * scale).max(area.height));
@@ -696,6 +759,11 @@ impl Studio {
             if s.resizing.is_some() {
                 return layers.into();
             }
+            if s.reader.open {
+                return layers
+                    .push(reading::panel(&s.reader, lang, size, area, at))
+                    .into();
+            }
             let extra: Option<Ui> = if let Some(message) = &self.notice {
                 Some(text(message.as_str()).size(13).style(theme::warning).into())
             } else if s.busy {
@@ -756,7 +824,7 @@ impl Studio {
         .into()
     }
 
-    fn recent(&self, lang: Language) -> Ui<'_> {
+    fn recent(&self, lang: Language, dark: bool) -> Ui<'_> {
         let l = |en, zh| lang.l(en, zh);
         let lib = &self.library;
         let mut filters = bar();
@@ -841,9 +909,21 @@ impl Studio {
         if count == 0 {
             page = page.push(
                 container(
-                    text(l("No matching items", "暂无符合条件的记录"))
-                        .size(14)
+                    column![
+                        image(symbol_image(Symbol::History, dark))
+                            .width(38)
+                            .height(38)
+                            .opacity(0.6_f32),
+                        text(if lib.items.is_empty() {
+                            l("No captures yet", "暂无截图记录")
+                        } else {
+                            l("No matching items", "暂无符合条件的记录")
+                        })
+                        .size(15)
                         .style(theme::caption),
+                    ]
+                    .spacing(12)
+                    .align_x(Alignment::Center),
                 )
                 .center(Fill),
             )

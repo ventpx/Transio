@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tiny_skia as sk;
 
+mod cover;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tool {
     #[default]
@@ -53,7 +55,8 @@ pub const COLORS: [u32; 7] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     pub tool: Tool,
-    pub points: Vec<Point>,
+    // History and in-flight renders share completed strokes. Only the edited stroke forks.
+    pub points: Arc<Vec<Point>>,
     pub color: u32,
     pub width: f32,
     pub angle: f32,
@@ -83,7 +86,7 @@ impl Mark {
         }
         let mut min = a;
         let mut max = a;
-        for p in &self.points {
+        for p in self.points.iter() {
             min.x = min.x.min(p.x);
             min.y = min.y.min(p.y);
             max.x = max.x.max(p.x);
@@ -103,6 +106,9 @@ impl Mark {
         a + (b - a) * 0.5 + Vector::new(a.y - b.y, b.x - a.x) * self.bend
     }
     fn transform(&self, scale: f32) -> sk::Transform {
+        if self.angle == 0. {
+            return sk::Transform::from_scale(scale, scale);
+        }
         let c = self.bounds().center();
         sk::Transform::from_rotate_at(self.angle, c.x, c.y).post_scale(scale, scale)
     }
@@ -172,11 +178,11 @@ impl Mark {
         };
         let a = self.points[0];
         let end = self.points[1];
-        let bounds = self.bounds();
         let mut path = sk::PathBuilder::new();
         match self.tool {
             Tool::Select => return,
             Tool::Box | Tool::Oval | Tool::MosaicBox => {
+                let bounds = self.bounds();
                 let Some(area) =
                     sk::Rect::from_xywh(bounds.x, bounds.y, bounds.width, bounds.height)
                 else {
@@ -217,6 +223,7 @@ impl Mark {
         }
         if self.tool == Tool::Mosaic {
             let radius = brush_radius(self.width);
+            let bounds = self.bounds();
             let outline = if bounds.width == 0. && bounds.height == 0. {
                 sk::PathBuilder::from_circle(a.x, a.y, radius)
             } else {
@@ -316,9 +323,8 @@ fn mosaic(map: &mut sk::Pixmap, outline: sk::Path, t: sk::Transform, width: f32)
 }
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
-thread_local! {
-    static FONTS:std::cell::RefCell<(FontSystem,SwashCache)>=std::cell::RefCell::new((FontSystem::new(),SwashCache::new()));
-}
+use iced::advanced::graphics::text::font_system;
+use std::sync::{LazyLock, Mutex};
 fn layout(fonts: &mut FontSystem, text: &str, size: f32) -> (Buffer, f32) {
     let mut buf = Buffer::new(fonts, Metrics::new(size, size * 1.35));
     buf.set_text(fonts, text, &Attrs::new(), Shaping::Advanced, None);
@@ -327,29 +333,35 @@ fn layout(fonts: &mut FontSystem, text: &str, size: f32) -> (Buffer, f32) {
     (buf, width)
 }
 fn text_size(text: &str, size: f32) -> f32 {
-    FONTS.with_borrow_mut(|(fonts, _)| layout(fonts, text, size).1)
+    layout(font_system().write().unwrap().raw(), text, size).1
 }
 fn label(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<sk::Pixmap> {
-    FONTS.with_borrow_mut(|(fonts, cache)| {
-        let (buf, width) = layout(fonts, text, size);
-        let mut map = sk::Pixmap::new(
-            (width.ceil() as u32 + 2).min(16384),
-            (size * 1.35).ceil() as u32,
-        )?;
-        let stride = map.width() as usize;
-        buf.draw(
-            fonts,
-            cache,
-            cosmic_text::Color::rgb(r, g, b),
-            |x, y, _, _, c| {
-                if x >= 0 && y >= 0 && x < map.width() as i32 && y < map.height() as i32 {
-                    map.pixels_mut()[y as usize * stride + x as usize] =
-                        sk::ColorU8::from_rgba(c.r(), c.g(), c.b(), c.a()).premultiply()
-                }
-            },
-        );
-        Some(map)
-    })
+    // Render workers share the app's font database and a single glyph cache.
+    static GLYPHS: LazyLock<Mutex<SwashCache>> = LazyLock::new(|| Mutex::new(SwashCache::new()));
+    let mut fonts = font_system().write().unwrap();
+    let fonts = fonts.raw();
+    let mut cache = GLYPHS.lock().unwrap();
+    let (buf, width) = layout(fonts, text, size);
+    let mut map = sk::Pixmap::new(
+        (width.ceil() as u32 + 2).min(16384),
+        (size * 1.35).ceil() as u32,
+    )?;
+    let stride = map.width() as usize;
+    buf.draw(
+        fonts,
+        &mut cache,
+        cosmic_text::Color::rgb(r, g, b),
+        |x, y, _, _, c| {
+            if x >= 0 && y >= 0 && x < map.width() as i32 && y < map.height() as i32 {
+                map.pixels_mut()[y as usize * stride + x as usize] =
+                    sk::ColorU8::from_rgba(c.r(), c.g(), c.b(), c.a()).premultiply()
+            }
+        },
+    );
+    if cache.image_cache.len() > 512 {
+        cache.image_cache.clear();
+    }
+    Some(map)
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,24 +402,74 @@ fn round_corners(image: &mut RgbaImage, radius: f32) {
     }
 }
 
-fn fill(source: &RgbaImage, w: u32, h: u32) -> RgbaImage {
-    image::DynamicImage::ImageRgba8(source.clone())
-        .resize_to_fill(w, h, imageops::FilterType::Triangle)
-        .into_rgba8()
+pub(super) fn paint_premultiplied(image: RgbaImage, marks: &[Mark], scale: f32) -> RgbaImage {
+    let (w, h) = image.dimensions();
+    let size = sk::IntSize::from_wh(w, h).expect("valid image dimensions");
+    let mut map = sk::Pixmap::from_vec(image.into_raw(), size).expect("matching pixmap size");
+    for mark in marks {
+        mark.draw(&mut map, scale);
+    }
+    RgbaImage::from_raw(w, h, map.take()).expect("matching image size")
 }
 
-fn blurred(source: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+pub(super) fn is_opaque(image: &RgbaImage) -> bool {
+    // Check 16 alpha bytes per block without branching on each pixel.
+    const ALPHA: u128 = 0xff00_0000_ff00_0000_ff00_0000_ff00_0000;
+    let (blocks, tail) = image.as_raw().as_chunks::<64>();
+    blocks.iter().all(|block| {
+        block
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .fold(ALPHA, |bits, word| bits & u128::from_le_bytes(*word))
+            == ALPHA
+    }) && tail.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+}
+
+const SHADOW_ALPHA: u8 = 70;
+
+fn shade(pixel: &mut Rgba<u8>, alpha: u8) {
+    if alpha == 0 {
+        return;
+    }
+    if pixel[3] != 255 {
+        pixel.blend(&Rgba([0, 0, 0, alpha]));
+        return;
+    }
+    // A black shadow acts independently on each opaque channel. Keep the
+    // exact rounding of image::blend, including its output alpha.
+    static SHADES: std::sync::LazyLock<Vec<[[u8; 2]; 256]>> = std::sync::LazyLock::new(|| {
+        (0..=SHADOW_ALPHA)
+            .map(|a| {
+                std::array::from_fn(|c| {
+                    let mut p = Rgba([c as u8, 0, 0, 255]);
+                    p.blend(&Rgba([0, 0, 0, a]));
+                    [p[0], p[3]]
+                })
+            })
+            .collect()
+    });
+    let lut = &SHADES[alpha as usize];
+    let [r, g, b, _] = pixel.0;
+    *pixel = Rgba([
+        lut[r as usize][0],
+        lut[g as usize][0],
+        lut[b as usize][0],
+        lut[0][1],
+    ]);
+}
+
+fn blurred(source: &RgbaImage) -> RgbaImage {
     // Downsample before filtering so the blur looks consistent at preview
     // and export scale. Use the edited pixels, including any redactions.
     let ratio = (256. / source.width().max(source.height()) as f32).min(1.);
-    let small = imageops::resize(
+    let small = cover::thumbnail(
         source,
         (source.width() as f32 * ratio).round().max(1.) as u32,
         (source.height() as f32 * ratio).round().max(1.) as u32,
-        imageops::FilterType::Triangle,
     );
     let sigma = (small.width().min(small.height()) as f32 * 0.11).clamp(1., 20.);
-    fill(&imageops::fast_blur(&small, sigma), w, h)
+    imageops::fast_blur(&small, sigma)
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -467,63 +529,141 @@ impl Beautify {
 }
 
 impl Design {
-    pub fn render(&self, base: &RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
+    pub fn unchanged(&self, has_wallpaper: bool) -> bool {
+        let style = self.style.available(has_wallpaper);
+        self.marks.is_empty() && style.background == Background::None && style.radius() == 0
+    }
+
+    fn annotated(&self, base: &RgbaImage, scale: f32, opaque: bool, capacity: usize) -> RgbaImage {
         let (w, h) = base.dimensions();
-        let mut image = base.clone();
-        if !self.marks.is_empty() {
-            let mut map = sk::Pixmap::new(w, h).expect("valid image dimensions");
-            for (dst, src) in map.pixels_mut().iter_mut().zip(base.pixels()) {
-                let [r, g, b, a] = src.0;
-                *dst = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
-            }
-            for m in &self.marks {
-                m.draw(&mut map, scale)
-            }
-            for (dst, src) in image.pixels_mut().zip(map.pixels()) {
-                let c = src.demultiply();
-                *dst = Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+        let mut data = Vec::with_capacity(capacity);
+        data.extend_from_slice(base.as_raw());
+        // Screen pixels are normally opaque. Source-over marks and mosaic preserve
+        // that property, so the pixmap's storage is already valid straight RGBA.
+        if self.marks.is_empty() {
+            return RgbaImage::from_raw(w, h, data).expect("matching image size");
+        }
+        if !opaque {
+            for p in data
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .filter(|p| p[3] != 255)
+            {
+                let [r, g, b, a] = *p;
+                let c = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
+                *p = [c.red(), c.green(), c.blue(), c.alpha()];
             }
         }
+        let image = RgbaImage::from_raw(w, h, data).expect("matching image size");
+        let mut image = paint_premultiplied(image, &self.marks, scale);
+        if !opaque {
+            for p in image
+                .as_mut()
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .filter(|p| p[3] != 255)
+            {
+                let c = sk::PremultipliedColorU8::from_rgba(p[0], p[1], p[2], p[3])
+                    .expect("premultiplied pixmap")
+                    .demultiply();
+                p.copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+            }
+        }
+        image
+    }
+
+    pub fn render(&self, base: &RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
+        let (w, h) = base.dimensions();
         let style = self.style.available(wall.is_some());
+        let opaque =
+            (!self.marks.is_empty() || style.background != Background::None) && is_opaque(base);
+        let pad = if style.background == Background::None {
+            0
+        } else {
+            (style.padding as f32 * scale).round() as u32
+        };
+        let (ow, oh) = (w + 2 * pad, h + 2 * pad);
+        let len = ow as usize * oh as usize * 4;
+        let mut image = self.annotated(base, scale, opaque, len);
         if style.background == Background::None {
             round_corners(&mut image, style.radius() as f32 * scale);
             return image;
         }
-        let pad = (style.padding as f32 * scale).round() as u32;
-        let (ow, oh) = (w + 2 * pad, h + 2 * pad);
-        let mut out = match style.background {
-            Background::Blur => blurred(&image, ow, oh),
-            Background::Wallpaper => fill(wall.expect("available wallpaper"), ow, oh),
-            Background::None => unreachable!(),
-            Background::Twilight | Background::Sunset => {
-                let (a, b) = if style.background == Background::Sunset {
-                    ([255., 194., 140.], [205., 80., 143.])
-                } else {
-                    ([96., 183., 254.], [105., 67., 192.])
-                };
-                RgbaImage::from_fn(ow, oh, |x, y| {
-                    let t = (x as f32 / ow as f32 + y as f32 / oh as f32) * 0.5;
-                    let c = |i: usize| (a[i] * (1. - t) + b[i] * t) as u8;
-                    Rgba([c(0), c(1), c(2), 255])
-                })
-            }
+        let gradient = match style.background {
+            Background::Sunset => Some(([255., 194., 140.], [205., 80., 143.])),
+            Background::Twilight => Some(([96., 183., 254.], [105., 67., 192.])),
+            _ => None,
         };
+        let blur = (style.background == Background::Blur).then(|| blurred(&image));
+        let photo = match style.background {
+            Background::Wallpaper => wall,
+            _ => blur.as_ref(),
+        }
+        .map(|src| cover::Cover::new(src, ow, oh));
+        // Expand in place, moving rows from the bottom so they never overwrite
+        // unread source pixels. Even with annotations only one full image is live.
+        let mut pixels = image.into_raw();
+        if pad != 0 {
+            pixels.resize(len, 0);
+            for y in (0..h).rev() {
+                let src = y as usize * w as usize * 4;
+                let dst = ((y + pad) as usize * ow as usize + pad as usize) * 4;
+                pixels.copy_within(src..src + w as usize * 4, dst);
+            }
+        }
+        let mut out = RgbaImage::from_raw(ow, oh, pixels).expect("matching padded size");
         let radius = (style.radius() as f32 * scale).min(w.min(h) as f32 / 2.);
         let distance = |x: f32, y: f32| {
             let dx = (x - w as f32 / 2.).abs() - w as f32 / 2. + radius;
             let dy = (y - h as f32 / 2.).abs() - h as f32 / 2. + radius;
             (dx.max(0.).powi(2) + dy.max(0.).powi(2)).sqrt() + dx.max(dy).min(0.) - radius
         };
-        for (x, y, px) in out.enumerate_pixels_mut() {
-            let (u, v) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
-            if style.shadow {
-                let d = distance(u, v - 8. * scale).max(0.) / (18. * scale);
-                px.blend(&Rgba([0, 0, 0, (70. * (-d * d).exp()) as u8]));
-            }
-            if u >= 0. && v >= 0. && u < w as f32 && v < h as f32 {
-                let mut fg = *image.get_pixel(u as u32, v as u32);
-                fg[3] = (fg[3] as f32 * (0.5 - distance(u, v)).clamp(0., 1.)) as u8;
-                px.blend(&fg);
+        for (y, row) in out.as_mut().chunks_exact_mut(ow as usize * 4).enumerate() {
+            let y = y as u32;
+            let in_row = (pad..pad + h).contains(&y);
+            // Skip the solid interior. Only margins, corners and translucent
+            // content need a background or shadow.
+            let (left, right) = if opaque && in_row {
+                let dy = y - pad;
+                let inset = if dy.min(h - 1 - dy) < radius.ceil() as u32 {
+                    (radius.ceil() as u32).min(w / 2)
+                } else {
+                    0
+                };
+                (pad + inset, pad + w - inset)
+            } else {
+                (0, 0)
+            };
+            for x in (0..left).chain(right..ow) {
+                let px = Rgba::from_slice_mut(&mut row[x as usize * 4..][..4]);
+                let (u, v) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
+                let inside = in_row && (pad..pad + w).contains(&x);
+                let mut fg = *px;
+                if !opaque
+                    && inside
+                    && fg[3] == 255
+                    && ((u >= radius && u <= w as f32 - radius)
+                        || (v >= radius && v <= h as f32 - radius))
+                {
+                    continue;
+                }
+                if let Some(photo) = &photo {
+                    *px = photo.pixel(x, y);
+                } else if let Some((a, b)) = gradient {
+                    let t = (x as f32 / ow as f32 + y as f32 / oh as f32) * 0.5;
+                    let c = |i: usize| (a[i] * (1. - t) + b[i] * t) as u8;
+                    *px = Rgba([c(0), c(1), c(2), 255]);
+                }
+                if style.shadow {
+                    let d = distance(u, v - 8. * scale).max(0.) / (18. * scale);
+                    shade(px, (SHADOW_ALPHA as f32 * (-d * d).exp()) as u8);
+                }
+                if inside {
+                    fg[3] = (fg[3] as f32 * (0.5 - distance(u, v)).clamp(0., 1.)) as u8;
+                    px.blend(&fg);
+                }
             }
         }
         round_corners(&mut out, style.outer_radius as f32 * scale);
@@ -552,6 +692,9 @@ impl Editor {
             ..Default::default()
         }
     }
+    pub fn dragging(&self) -> Option<usize> {
+        self.drag.and(self.selected)
+    }
     pub fn selected(&self) -> Option<&Mark> {
         self.design.marks.get(self.selected?)
     }
@@ -563,6 +706,13 @@ impl Editor {
             self.undo.push(self.design.clone());
         }
         self.redo.clear();
+    }
+    pub fn can_undo(&self, redo: bool) -> bool {
+        if redo {
+            !self.redo.is_empty()
+        } else {
+            !self.undo.is_empty()
+        }
     }
     pub fn history(&mut self, redo: bool) {
         let (from, to) = if redo {
@@ -619,7 +769,7 @@ impl Editor {
             self.selected = Some(self.design.marks.len());
             self.design.marks.push(Mark {
                 tool: self.tool,
-                points: vec![p, p],
+                points: Arc::new(vec![p, p]),
                 color: self.color,
                 width: self.width,
                 angle: 0.,
@@ -646,14 +796,15 @@ impl Editor {
             self.moved = true;
         }
         let m = &mut self.design.marks[i];
+        let points = Arc::make_mut(&mut m.points);
         if moving || m.tool == Tool::Text {
-            for q in &mut m.points {
+            for q in points {
                 *q += p - prev
             }
         } else if matches!(m.tool, Tool::Pen | Tool::Highlight | Tool::Mosaic) {
-            m.points.push(p)
+            points.push(p)
         } else {
-            m.points[1] = p
+            points[1] = p
         }
         self.drag = Some((p, moving));
     }
@@ -686,6 +837,37 @@ mod tests {
         e.finish();
         e
     }
+    #[test]
+    fn snapshots_share_finished_strokes_and_keep_their_geometry_after_a_move() {
+        let mut e = draw(Tool::Pen);
+        let old = e.design.clone();
+        assert!(Arc::ptr_eq(&old.marks[0].points, &e.design.marks[0].points));
+        e.tool = Tool::Select;
+        e.start(Point::new(30., 30.), 2.);
+        e.motion(Point::new(40., 45.));
+        e.finish();
+        assert_eq!(old.marks[0].points[0], Point::new(30., 30.));
+        assert_eq!(e.design.marks[0].points[0], Point::new(40., 45.));
+        e.history(false);
+        assert_eq!(e.design, old);
+        assert!(Arc::ptr_eq(&old.marks[0].points, &e.design.marks[0].points));
+    }
+
+    #[test]
+    fn annotated_translucent_pixels_return_to_straight_alpha() {
+        let base = RgbaImage::from_pixel(160, 100, Rgba([255, 0, 0, 80]));
+        let mut design = draw(Tool::Line).design;
+        design.marks[0].color = 0x00ff00;
+        let out = design.render(&base, 1., None);
+        assert_eq!(out[(0, 0)], base[(0, 0)]);
+        assert_eq!(out[(80, 60)], Rgba([0, 255, 0, 255]));
+        design.style.background = Background::Sunset;
+        let styled = design.render(&base, 1., None);
+        assert_eq!(styled[(80 + 48, 60 + 48)], out[(80, 60)]);
+        assert_eq!(styled[(58, 58)][3], 255);
+        assert_ne!(styled[(58, 58)], base[(10, 10)]);
+    }
+
     #[test]
     fn all_tools_render_without_touching_input() {
         let input = RgbaImage::from_fn(180, 125, |x, y| Rgba([x as u8, y as u8, 75, 255]));
@@ -836,6 +1018,55 @@ mod tests {
             .count();
         assert!((30..130).contains(&gaps));
     }
+    #[test]
+    fn padding_preserves_rows_and_blends_translucent_pixels_in_place() {
+        let wall = RgbaImage::from_pixel(1, 1, Rgba([33, 45, 10, 129]));
+        let mut design = Design::default();
+        design.style.background = Background::Wallpaper;
+        design.style.shadow = false;
+        design.style.radius = Some(0);
+        design.style.outer_radius = 0;
+        for padding in [0, 1, 37] {
+            design.style.padding = padding;
+            for alpha in [255, 111] {
+                let input = RgbaImage::from_fn(51, 69, |x, y| Rgba([x as u8, y as u8, 251, alpha]));
+                let output = design.render(&input, 1., Some(&wall));
+                for (x, y, p) in output.enumerate_pixels() {
+                    let mut expected = wall[(0, 0)];
+                    if (padding..padding + 51).contains(&x) && (padding..padding + 69).contains(&y)
+                    {
+                        expected.blend(&input[(x - padding, y - padding)]);
+                    }
+                    assert_eq!(*p, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opacity_checks_every_channel_position_and_the_partial_block() {
+        let mut image = RgbaImage::from_pixel(13, 3, Rgba([0, 1, 2, 255]));
+        assert!(is_opaque(&image));
+        for i in 0..39 {
+            image[(i % 13, i / 13)][3] = 254;
+            assert!(!is_opaque(&image));
+            image[(i % 13, i / 13)][3] = 255;
+        }
+    }
+
+    #[test]
+    fn shadow_matches_source_over_for_all_opacities() {
+        for a in 0..=SHADOW_ALPHA {
+            for value in 0..=255 {
+                let mut p = Rgba([value, 255 - value, 230, 255]);
+                let mut expected = p;
+                expected.blend(&Rgba([0, 0, 0, a]));
+                shade(&mut p, a);
+                assert_eq!(p, expected);
+            }
+        }
+    }
+
     #[test]
     fn style_is_composited_at_export_size() {
         let input = RgbaImage::from_pixel(40, 30, Rgba([255; 4]));

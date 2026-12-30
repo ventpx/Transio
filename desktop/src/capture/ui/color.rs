@@ -53,7 +53,7 @@ pub(super) fn swatch(value: Option<u32>, current: u32) -> Ui<'static> {
             ..Default::default()
         });
     button(ring)
-        .padding(2)
+        .padding(3)
         .style(|t, status| button::Style {
             border: iced::Border::default().rounded(13),
             ..theme::quiet(t, status)

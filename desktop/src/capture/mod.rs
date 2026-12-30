@@ -8,6 +8,7 @@ mod history;
 #[cfg(target_os = "linux")]
 mod linux;
 mod native;
+pub(crate) mod reader;
 mod scroll;
 mod trigger;
 mod ui;
@@ -15,6 +16,7 @@ mod wallpaper;
 
 use document::{Background, COLORS, Editor, Tool};
 use history::{Kind, Library};
+use iced::advanced::graphics::core::Bytes;
 use iced::{Point, Rectangle, Size, Subscription, Task, widget::image::Handle, window};
 use image::RgbaImage;
 use native::{Region, Screen};
@@ -36,6 +38,8 @@ pub struct Config {
     pub endpoint: String,
     pub beautify: document::Beautify,
 }
+const DEFAULT_WIDTH: f32 = 5.;
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -45,7 +49,7 @@ impl Default for Config {
             shortcut: if cfg!(target_os = "macos") {
                 String::new()
             } else {
-                "Ctrl+Shift+4".into()
+                "F1".into()
             },
             limit: 50,
             endpoint: String::new(),
@@ -63,7 +67,7 @@ fn handle(img: &Arc<RgbaImage>) -> Handle {
             self.0.as_raw()
         }
     }
-    let bytes = iced::advanced::graphics::core::Bytes::from_owner(Pixels(Arc::clone(img)));
+    let bytes = Bytes::from_owner(Pixels(Arc::clone(img)));
     Handle::from_rgba(img.width(), img.height(), bytes)
 }
 fn clipboard(
@@ -140,10 +144,16 @@ pub enum Action {
     Close(Id),
     Drag(Id),
     Change(Edit),
+    Read(reader::Command),
     Pan(Id, iced::Vector),
     #[cfg(not(target_os = "macos"))]
     ResizeSurface(Id, Size),
-    Preview(Id, Option<Rectangle>, Result<Handle, String>),
+    Preview(
+        Id,
+        Option<Rectangle>,
+        Result<(Handle, PreviewLayer), String>,
+    ),
+    WallpaperFound(Id, Option<wallpaper::Asset>),
     Wallpaper(Id, Option<Arc<RgbaImage>>),
     Output(Output),
     Rendered(Id, Output, Result<Option<Arc<Rendered>>, String>),
@@ -168,8 +178,8 @@ pub enum Action {
 #[derive(Debug)]
 pub struct Rendered {
     img: Arc<RgbaImage>,
-    png: Vec<u8>,
-    thumbnail: Vec<u8>,
+    png: Bytes,
+    thumbnail: Option<Vec<u8>>,
     link: Option<String>,
 }
 struct Overlay {
@@ -178,13 +188,82 @@ struct Overlay {
 }
 enum WallpaperState {
     Idle,
+    Checking,
+    Available(wallpaper::Asset),
     Loading(Option<Output>),
     Finished,
 }
+// The downscaled preview can include the unchanged marks below a drag.
+// Only a 1:1 render of the complete current design can be exported as-is.
+#[derive(Clone, Debug)]
+pub struct PreviewLayer {
+    pixels: Arc<RgbaImage>,
+    marks: Vec<document::Mark>,
+    full_render: Option<Arc<(document::Design, Arc<RgbaImage>)>>,
+}
+
+impl PreviewLayer {
+    fn plain(pixels: Arc<RgbaImage>) -> Self {
+        Self {
+            pixels,
+            marks: Vec::new(),
+            full_render: None,
+        }
+    }
+
+    fn matching_render(&self, design: &document::Design) -> Option<Arc<RgbaImage>> {
+        let (rendered, pixels) = self.full_render.as_deref()?;
+        (rendered == design).then(|| pixels.clone())
+    }
+
+    fn render(
+        mut self,
+        base: &Arc<RgbaImage>,
+        scale: f32,
+        mut design: document::Design,
+        dragging: Option<usize>,
+        wall: Option<&RgbaImage>,
+    ) -> (Handle, Self) {
+        self.full_render = None;
+        if !design.marks.starts_with(&self.marks) {
+            self = Session::build_preview(base, scale);
+        }
+        if let Some(index) = dragging
+            && index > self.marks.len()
+            && document::is_opaque(&self.pixels)
+        {
+            // Re-compositing a translucent base could change rounding, so it
+            // always uses the full render. Never bake in a background or crop.
+            let additional = &design.marks[self.marks.len()..index];
+            let image = Arc::unwrap_or_clone(self.pixels);
+            self.pixels = Arc::new(document::paint_premultiplied(image, additional, scale));
+            self.marks.extend_from_slice(additional);
+        }
+        design.marks.drain(..self.marks.len());
+        let handle = if design.unchanged(wall.is_some()) {
+            handle(&self.pixels)
+        } else {
+            let image = design.render(&self.pixels, scale, wall);
+            // A wallpaper can finish loading without changing the design.
+            if scale == 1.
+                && self.marks.is_empty()
+                && design.style.background != Background::Wallpaper
+            {
+                let pixels = Arc::new(image);
+                self.full_render = Some(Arc::new((design, pixels.clone())));
+                handle(&pixels)
+            } else {
+                Handle::from_rgba(image.width(), image.height(), image.into_raw())
+            }
+        };
+        (handle, self)
+    }
+}
+
 struct Session {
     id: Id,
     base: Arc<RgbaImage>,
-    preview: Arc<RgbaImage>,
+    preview: Option<PreviewLayer>,
     painting: bool,
     dirty: bool,
     scale: f32,
@@ -200,39 +279,97 @@ struct Session {
     hex: String,
     wallpaper_state: WallpaperState,
     panel: Option<Panel>,
+    reader: reader::Reader,
     busy: bool,
 }
 impl Session {
     fn load_wallpaper(&mut self) -> Task<Action> {
-        if !matches!(self.wallpaper_state, WallpaperState::Idle) {
-            return Task::none();
-        }
-        self.wallpaper_state = WallpaperState::Loading(None);
         let id = self.id;
+        // Opening the style panel only discovers the asset. Keep the decoded
+        // bitmap out of memory until Wallpaper is selected or restored.
+        let asset = match &self.wallpaper_state {
+            WallpaperState::Idle
+                if self.editor.design.style.background != Background::Wallpaper =>
+            {
+                self.wallpaper_state = WallpaperState::Checking;
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(wallpaper::find)
+                            .await
+                            .ok()
+                            .flatten()
+                    },
+                    move |asset| Action::WallpaperFound(id, asset),
+                );
+            }
+            WallpaperState::Idle => None,
+            WallpaperState::Available(asset)
+                if self.editor.design.style.background == Background::Wallpaper =>
+            {
+                Some(asset.clone())
+            }
+            _ => return Task::none(),
+        };
+        self.wallpaper_state = WallpaperState::Loading(None);
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(|| wallpaper::load().map(Arc::new))
-                    .await
-                    .ok()
-                    .flatten()
+                tokio::task::spawn_blocking(move || {
+                    asset.or_else(wallpaper::find)?.load().map(Arc::new)
+                })
+                .await
+                .ok()
+                .flatten()
             },
             move |wall| Action::Wallpaper(id, wall),
         )
     }
-    fn preview(base: &Arc<RgbaImage>) -> (Arc<RgbaImage>, f32) {
+    fn preview(base: &Arc<RgbaImage>, region: Option<Region>) -> (PreviewLayer, f32) {
         let (w, h) = base.dimensions();
-        let scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
+        let mut scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
+        // At native size the compositor can read the original pixels directly.
+        // Bound both the extra work per stroke and the size of a single layer.
+        if (0.75..1.).contains(&scale)
+            && u64::from(w) * u64::from(h) <= 1700 * 1700
+            && let Some(r) = region
+            && ui::fits_in_place(r.bounds.size(), r.rect)
+            && r.rect.width * h as f32 == r.rect.height * w as f32
+        {
+            scale = 1.;
+        }
+        (Self::build_preview(base, scale), scale)
+    }
+
+    fn build_preview(base: &Arc<RgbaImage>, scale: f32) -> PreviewLayer {
+        let (w, h) = base.dimensions();
         let preview = if scale < 1. {
-            Arc::new(image::imageops::resize(
-                base.as_ref(),
+            use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+            let mut pixels = RgbaImage::new(
                 (w as f32 * scale).round().max(1.) as u32,
                 (h as f32 * scale).round().max(1.) as u32,
-                image::imageops::FilterType::Triangle,
-            ))
+            );
+            // Filter the four channels directly, as in the original Triangle preview.
+            let options = ResizeOptions::new()
+                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                .use_alpha(false);
+            Resizer::new()
+                .resize(base.as_ref(), &mut pixels, &options)
+                .expect("valid nonempty RGBA preview");
+            Arc::new(pixels)
         } else {
             base.clone()
         };
-        (preview, scale)
+        PreviewLayer::plain(preview)
+    }
+
+    fn release_drag_layer(&mut self) {
+        // A 1:1 preview normally shares the original. Drop the extra layer
+        // when a drag ends, including when its last frame arrives late.
+        if self.scale == 1.
+            && self.preview.as_ref().is_some_and(|p| !p.marks.is_empty())
+            && self.editor.dragging().is_none()
+        {
+            self.preview = Some(PreviewLayer::plain(self.base.clone()));
+        }
     }
 
     // Undo stores geometry, never another screen bitmap. Moving the top
@@ -251,16 +388,19 @@ impl Session {
             self.editor.checkpoint();
             let delta = iced::Vector::new(old.x as f32 - new.x as f32, old.y as f32 - new.y as f32);
             for m in &mut self.editor.design.marks {
-                for p in &mut m.points {
+                for p in Arc::make_mut(&mut m.points) {
                     *p += delta;
                 }
             }
             self.editor.design.selection = Some(rect);
         }
         self.region = Some(new);
-        (self.preview, self.scale) = Self::preview(&base);
-        self.render = handle(&self.preview);
+        let (preview, scale) = Self::preview(&base, Some(new));
+        self.render = handle(&preview.pixels);
+        self.preview = Some(preview);
+        self.scale = scale;
         self.base = base;
+        self.reader = Default::default();
         self.zoom = 1.;
         Ok(())
     }
@@ -278,11 +418,26 @@ impl Session {
             self.dirty = true;
             return Task::none();
         }
-        self.painting = true;
         self.dirty = false;
+        if let Some(preview) = &mut self.preview
+            && preview.marks.is_empty()
+            && self
+                .editor
+                .design
+                .unchanged(self.editor.wallpaper.is_some())
+        {
+            preview.full_render = None;
+            self.render = handle(&preview.pixels);
+            return Task::none();
+        }
+        self.painting = true;
+        // Move the preview into the worker so a unique scaled layer can be
+        // updated in place. The displayed handle remains valid until swap.
+        let preview = self.preview.take();
+        let dragging = self.editor.dragging();
         let (id, base, scale, mut design, wall) = (
             self.id,
-            self.preview.clone(),
+            self.base.clone(),
             self.scale,
             self.editor.design.clone(),
             self.editor.wallpaper.clone(),
@@ -298,8 +453,9 @@ impl Session {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let image = design.render(&base, scale, wall.as_deref());
-                    Handle::from_rgba(image.width(), image.height(), image.into_raw())
+                    preview
+                        .unwrap_or_else(|| Self::build_preview(&base, scale))
+                        .render(&base, scale, design, dragging, wall.as_deref())
                 })
                 .await
                 .map_err(err)
@@ -308,6 +464,7 @@ impl Session {
         )
     }
     fn edit(&mut self, e: Edit) -> Result<(), String> {
+        self.reader.close();
         let ed = &mut self.editor;
         match e {
             Edit::Resize(rect, finish) => {
@@ -375,6 +532,7 @@ impl Session {
             Edit::Move(p) => ed.motion(p),
             Edit::Up => {
                 ed.finish();
+                self.release_drag_layer();
                 return Ok(());
             }
             Edit::Undo(redo) => {
@@ -389,7 +547,13 @@ impl Session {
                 return Ok(());
             }
             Edit::Background(bg) => {
-                if bg == Background::Wallpaper && ed.wallpaper.is_none() {
+                if bg == Background::Wallpaper
+                    && ed.wallpaper.is_none()
+                    && !matches!(
+                        self.wallpaper_state,
+                        WallpaperState::Available(_) | WallpaperState::Loading(_)
+                    )
+                {
                     return Ok(());
                 }
                 ed.checkpoint();
@@ -423,7 +587,11 @@ impl Session {
                     ed.color = i
                 }
                 if let Edit::Width(v) = e {
-                    ed.width = (ed.width + v).clamp(1., 64.)
+                    let width = (ed.width + v).clamp(1., 64.);
+                    if ed.width == width {
+                        return Ok(());
+                    }
+                    ed.width = width;
                 }
                 let Some(i) = ed.selected else { return Ok(()) };
                 ed.finish();
@@ -450,7 +618,7 @@ impl Session {
                     Edit::Bend(v) => m.bend = (m.bend + v).clamp(-2., 2.),
                     Edit::Scale(f) => {
                         let c = m.bounds().center();
-                        for p in &mut m.points {
+                        for p in Arc::make_mut(&mut m.points) {
                             *p = c + (*p - c) * f;
                         }
                         if matches!(
@@ -506,17 +674,17 @@ pub struct Studio {
     pin_radii: std::collections::HashMap<Id, f32>,
     history: Option<Id>,
     library: Library,
+    #[cfg(windows)]
+    idle_cleanup: Option<iced::task::Handle>,
     notice: Option<String>,
 }
 
 impl Studio {
+    pub(super) fn capturing(&self) -> bool {
+        self.loading || self.session.is_some() || !self.screens.is_empty() || self.scroll.is_some()
+    }
     fn active(&self) -> bool {
-        self.loading
-            || self.session.is_some()
-            || !self.screens.is_empty()
-            || self.scroll.is_some()
-            || self.history.is_some()
-            || !self.pins.is_empty()
+        self.capturing() || self.history.is_some() || !self.pins.is_empty()
     }
     pub fn owns(&self, id: Id) -> bool {
         self.history == Some(id)
@@ -564,6 +732,7 @@ impl Studio {
             self.notice = Some(e)
         }
         let (id, open) = window::open(window::Settings {
+            icon: crate::window_icon(),
             size: Size::new(700., 540.),
             min_size: Some(Size::new(590., 300.)),
             position: window::Position::Centered,
@@ -587,6 +756,7 @@ impl Studio {
             let (id, open) = window::open(window::Settings {
                 transparent: cfg!(target_os = "macos"),
                 visible: !cfg!(target_os = "macos"),
+                icon: crate::window_icon(),
                 size: Size::new(960., 680.),
                 min_size: Some(Size::new(720., 390.)),
                 position: window::Position::Centered,
@@ -596,15 +766,15 @@ impl Studio {
             });
             (id, None, None, open)
         };
-        let (preview, scale) = Session::preview(&base);
-        let mut editor = Editor::new(8.);
+        let (preview, scale) = Session::preview(&base, region);
+        let mut editor = Editor::new(DEFAULT_WIDTH);
         editor.design.selection = region.map(|r| r.rect);
         editor.design.style = style.bounded();
         let mut session = Session {
             id,
             base,
-            render: handle(&preview),
-            preview,
+            render: handle(&preview.pixels),
+            preview: Some(preview),
             resizing: None,
             typing: false,
             hex: String::new(),
@@ -619,6 +789,7 @@ impl Studio {
             region,
             backdrop,
             panel: None,
+            reader: Default::default(),
             busy: false,
         };
         let initial = match style.background {
@@ -638,7 +809,22 @@ impl Studio {
     pub fn update_preferences(&mut self, action: Action, cfg: &mut Config) -> (Task<Action>, bool) {
         let style = |studio: &Self| studio.session.as_ref().map(|s| s.editor.design.style);
         let previous = style(self);
+        #[cfg(windows)]
+        let was_capturing = self.capturing();
         let task = self.update(action, cfg);
+        #[cfg(windows)]
+        let task = match (was_capturing, self.capturing()) {
+            (false, true) => {
+                self.idle_cleanup = None;
+                task
+            }
+            (true, false) => {
+                let (cleanup, handle) = native::release_idle_heap().abortable();
+                self.idle_cleanup = Some(handle.abort_on_drop());
+                Task::batch([task, cleanup])
+            }
+            _ => task,
+        };
         if let (Some(before), Some(after)) = (previous, style(self))
             && before != after
             && after != cfg.beautify
@@ -675,7 +861,7 @@ impl Studio {
         use Action as A;
         let none = Task::none();
         match a {
-            A::Record | A::Reset => {}
+            A::Record | A::Reset | A::Read(_) => {}
             A::Keys(id, key, mods) => return Ok(self.key(id, key, mods)),
             A::Close(id) => return Ok(self.close(id)),
             A::Drag(id) => return Ok(window::drag(id)),
@@ -851,13 +1037,26 @@ impl Studio {
                 {
                     self.notice = None;
                     let down = matches!(edit, Edit::Down(..));
-                    let repaint = !matches!(
-                        edit,
-                        Edit::Toggle(_) | Edit::Zoom(_) | Edit::Resize(_, false) | Edit::Text(_)
-                    );
+                    let marks = s.editor.design.marks.len();
+                    let repaint = match edit {
+                        Edit::Toggle(_)
+                        | Edit::Zoom(_)
+                        | Edit::Resize(_, false)
+                        | Edit::Text(_) => false,
+                        Edit::Tool(_) | Edit::GrabText(_) => s.typing,
+                        Edit::Down(..) if s.editor.tool == Tool::Select => s.typing,
+                        Edit::Up => false,
+                        Edit::Move(_) => s.editor.selected.is_some(),
+                        Edit::Width(_) | Edit::Color(_) | Edit::Hex(_) | Edit::Line(_) => {
+                            s.editor.selected.is_some()
+                        }
+                        _ => true,
+                    };
                     s.edit(edit)?;
                     let focus = down && s.typing;
-                    let wallpaper = if s.panel == Some(Panel::Style) {
+                    let wallpaper = if s.panel == Some(Panel::Style)
+                        || s.editor.design.style.background == Background::Wallpaper
+                    {
                         s.load_wallpaper()
                     } else {
                         Task::none()
@@ -869,8 +1068,21 @@ impl Studio {
                         } else {
                             Task::none()
                         },
-                        if repaint { s.repaint() } else { Task::none() },
+                        if repaint || focus || marks != s.editor.design.marks.len() {
+                            s.repaint()
+                        } else {
+                            Task::none()
+                        },
                     ]));
+                }
+            }
+            A::WallpaperFound(id, asset) => {
+                if let Some(s) = &mut self.session
+                    && s.id == id
+                    && matches!(s.wallpaper_state, WallpaperState::Checking)
+                {
+                    s.wallpaper_state =
+                        asset.map_or(WallpaperState::Finished, WallpaperState::Available);
                 }
             }
             A::Wallpaper(id, wall) => {
@@ -901,7 +1113,12 @@ impl Studio {
                 {
                     s.painting = false;
                     if crop == s.editor.design.selection {
-                        s.render = frame?;
+                        let (handle, layer) = frame?;
+                        s.render = handle;
+                        if !s.busy {
+                            s.preview = Some(layer);
+                            s.release_drag_layer();
+                        }
                     }
                     if s.dirty {
                         return Ok(s.repaint());
@@ -915,6 +1132,7 @@ impl Studio {
                 if s.busy {
                     return Ok(none);
                 }
+                s.reader.close();
                 s.busy = true;
                 self.notice = None;
                 let id = s.id;
@@ -925,13 +1143,24 @@ impl Studio {
                     *waiting = Some(output);
                     return Ok(none);
                 }
+                // The visible handle is independent of the editable drag
+                // layer. Repaint rebuilds that layer if export is cancelled.
+                let completed = s
+                    .preview
+                    .take()
+                    .and_then(|p| p.matching_render(&s.editor.design));
+                let (base, design) = match completed {
+                    Some(image) => (image, document::Design::default()),
+                    None => (s.base.clone(), s.editor.design.clone()),
+                };
                 let job = Export {
                     output,
-                    base: s.base.clone(),
+                    base,
                     source: s.path.clone(),
-                    design: s.editor.design.clone(),
+                    design,
                     wall: s.editor.wallpaper.clone(),
                     endpoint: cfg.endpoint.clone(),
+                    history: cfg.limit > 0,
                 };
                 let export = Task::perform(job.run(), move |r| A::Rendered(id, output, r));
                 // The native save dialog must not open behind a topmost overlay.
@@ -975,9 +1204,10 @@ impl Studio {
                     img.width(),
                     img.height()
                 );
-                if let Err(error) =
-                    self.library
-                        .add(Kind::Image, title, Some((png, thumbnail)), cfg.limit)
+                if let Some(thumbnail) = thumbnail
+                    && let Err(error) =
+                        self.library
+                            .add(Kind::Image, title, Some((png, thumbnail)), cfg.limit)
                 {
                     if s.region.is_some() && out == Output::Save {
                         self.notice = Some(error);
@@ -1095,7 +1325,12 @@ impl Studio {
                     edges,
                     region,
                     stitcher: Arc::new(Mutex::new(scroll::Stitcher::new(s.base.as_ref().clone()))),
-                    thumbnail: handle(&s.preview),
+                    thumbnail: handle(
+                        s.preview
+                            .as_ref()
+                            .filter(|p| p.marks.is_empty())
+                            .map_or(&s.base, |p| &p.pixels),
+                    ),
                     height: s.base.height(),
                     status: scroll::Outcome::Still,
                     busy: false,
@@ -1245,6 +1480,7 @@ impl Studio {
 
 fn floating(p: Point, size: Size) -> window::Settings {
     window::Settings {
+        icon: crate::window_icon(),
         size,
         position: window::Position::Specific(p),
         resizable: false,
@@ -1260,6 +1496,133 @@ mod tests {
     use super::*;
 
     #[test]
+    fn large_preview_preserves_dimensions_and_color_while_small_ones_borrow_pixels() {
+        let base = Arc::new(RgbaImage::from_pixel(
+            320,
+            180,
+            image::Rgba([35, 71, 93, 255]),
+        ));
+        let (small, scale) = Session::preview(&base, None);
+        assert!(Arc::ptr_eq(&base, &small.pixels));
+        assert_eq!(scale, 1.);
+        for (w, h, expected) in [(3400, 64, (1700, 32)), (1, 6000, (1, 3000))] {
+            let color = image::Rgba([11, 70, 160, 120]);
+            let large = Arc::new(RgbaImage::from_pixel(w, h, color));
+            let (preview, scale) = Session::preview(&large, None);
+            assert_eq!(scale, 0.5);
+            assert_eq!(preview.pixels.dimensions(), expected);
+            assert!(preview.pixels.pixels().all(|&p| p == color));
+            assert_eq!(large.dimensions(), (w, h));
+        }
+    }
+
+    #[test]
+    fn native_preview_is_shared_only_for_bounded_in_place_selections() {
+        let base = Arc::new(RgbaImage::new(2160, 1170));
+        let mut region = Region {
+            monitor: 1,
+            bounds: Rectangle::with_size(Size::new(1440., 900.)),
+            rect: Rectangle::new(Point::new(80., 100.), Size::new(1080., 585.)),
+            x: 160,
+            y: 200,
+            w: 2160,
+            h: 1170,
+        };
+        let (layer, scale) = Session::preview(&base, Some(region));
+        assert_eq!(scale, 1.);
+        assert!(Arc::ptr_eq(&layer.pixels, &base));
+        assert!(Session::preview(&base, None).1 < 1.);
+        region.rect.y = 0.;
+        region.bounds.height = region.rect.height;
+        assert!(Session::preview(&base, Some(region)).1 < 1.);
+    }
+
+    #[test]
+    fn export_reuses_exact_pixels_and_rejects_stale_or_scaled_frames() {
+        let base = Arc::new(RgbaImage::from_pixel(180, 96, image::Rgba([3, 4, 5, 255])));
+        let mut ed = Editor::new(5.);
+        ed.tool = Tool::Arrow;
+        ed.start(Point::new(25., 20.), 0.);
+        ed.motion(Point::new(105., 70.));
+        ed.finish();
+        let render = |design: &document::Design, scale| {
+            Session::build_preview(&base, scale).render(&base, scale, design.clone(), None, None)
+        };
+        let (frame, layer) = render(&ed.design, 1.);
+        let ready = layer.matching_render(&ed.design).unwrap();
+        let Handle::Rgba { pixels, .. } = frame else {
+            panic!()
+        };
+        assert_eq!(ready.as_raw().as_ptr(), pixels.as_ptr());
+        assert_eq!(*ready, ed.design.render(&base, 1., None));
+        assert!(
+            render(&ed.design, 0.5)
+                .1
+                .matching_render(&ed.design)
+                .is_none()
+        );
+        ed.design.marks[0].color ^= 0xffffff;
+        assert!(layer.matching_render(&ed.design).is_none());
+        ed.history(false);
+        assert!(ed.design.marks.is_empty());
+        assert!(layer.matching_render(&ed.design).is_none());
+        ed.history(true);
+        ed.design.style.background = Background::Wallpaper;
+        assert!(
+            render(&ed.design, 1.)
+                .1
+                .matching_render(&ed.design)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn preview_reuses_only_unchanged_opaque_marks_and_matches_full_render() {
+        for alpha in [255, 135] {
+            let base = Arc::new(RgbaImage::from_fn(1850, 80, |x, y| {
+                image::Rgba([x as u8, y as u8, 9, alpha])
+            }));
+            let (original, scale) = Session::preview(&base, None);
+            let (mut layer, _) = Session::preview(&base, None);
+            let allocation = layer.pixels.as_raw().as_ptr();
+            let check = |layer: PreviewLayer, ed: &Editor| {
+                let (frame, next) =
+                    layer.render(&base, scale, ed.design.clone(), ed.dragging(), None);
+                let Handle::Rgba { pixels, .. } = frame else {
+                    panic!()
+                };
+                let expected = ed.design.render(&original.pixels, scale, None);
+                assert_eq!(pixels.as_ref(), expected.as_raw().as_slice());
+                next
+            };
+            let mut ed = Editor::new(5.);
+            for (i, tool) in [Tool::Highlight, Tool::Mosaic, Tool::Pen]
+                .into_iter()
+                .enumerate()
+            {
+                ed.tool = tool;
+                ed.start(Point::new(30., 20.), 0.);
+                ed.motion(Point::new(90., 50.));
+                layer = check(layer, &ed);
+                assert_eq!(layer.marks.len(), if alpha == 255 { i } else { 0 });
+                assert_eq!(layer.pixels.as_raw().as_ptr(), allocation);
+                ed.motion(Point::new(320., 60.));
+                layer = check(layer, &ed);
+                ed.finish();
+            }
+            ed.design.style.background = Background::Blur;
+            layer = check(layer, &ed);
+            ed.design.marks[0].color ^= 0xffffff;
+            layer = check(layer, &ed);
+            assert!(layer.marks.is_empty());
+            ed.history(false);
+            layer = check(layer, &ed);
+            ed.history(true);
+            check(layer, &ed);
+        }
+    }
+
+    #[test]
     fn screenshot_handle_shares_pixels_and_outlives_the_screen() {
         let img = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([3, 4, 5, 255])));
         let Handle::Rgba { pixels, .. } = handle(&img) else {
@@ -1268,6 +1631,33 @@ mod tests {
         assert_eq!(pixels.as_ptr(), img.as_raw().as_ptr());
         drop(img);
         assert_eq!(&pixels[..4], &[3, 4, 5, 255]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restarting_capture_cancels_pending_heap_cleanup() {
+        let mut studio = Studio::default();
+        let mut config = Config {
+            enabled: true,
+            ..Default::default()
+        };
+        let screen = Screen {
+            monitor: 0,
+            bounds: Rectangle::with_size(Size::new(80., 50.)),
+            windows: vec![],
+            pixels: Arc::new(RgbaImage::new(160, 100)),
+        };
+        let _ = studio.update_preferences(
+            Action::Loaded(Ok(Some(Source::Screens(vec![screen])))),
+            &mut config,
+        );
+        let id = *studio.screens.keys().next().unwrap();
+        let (_close, _) = studio.update_preferences(Action::Close(id), &mut config);
+        // Cloning an abort-on-drop handle would itself keep the timer alive.
+        assert!(studio.idle_cleanup.is_some());
+        let _ = studio.update_preferences(Action::Start, &mut config);
+        assert!(studio.capturing());
+        assert!(studio.idle_cleanup.is_none());
     }
 
     #[test]

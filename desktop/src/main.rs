@@ -37,7 +37,7 @@ enum Mode {
     Explain,
 }
 
-use std::{fmt, path::PathBuf};
+use std::{fmt, path::PathBuf, sync::Arc};
 
 use iced::{
     Subscription, Task, keyboard, task,
@@ -94,14 +94,20 @@ fn main() -> iced::Result {
 
 const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/Transio-128.png");
 
+fn window_icon() -> Option<window::Icon> {
+    static ICON: std::sync::LazyLock<Option<window::Icon>> = std::sync::LazyLock::new(|| {
+        image::load_from_memory(APP_ICON_BYTES)
+            .ok()
+            .and_then(|image| {
+                let pixels = image.into_rgba8();
+                let (width, height) = pixels.dimensions();
+                window::icon::from_rgba(pixels.into_raw(), width, height).ok()
+            })
+    });
+    ICON.clone()
+}
+
 fn main_settings() -> window::Settings {
-    let icon = image::load_from_memory(APP_ICON_BYTES)
-        .ok()
-        .and_then(|image| {
-            let pixels = image.into_rgba8();
-            let (width, height) = pixels.dimensions();
-            window::icon::from_rgba(pixels.into_raw(), width, height).ok()
-        });
     window::Settings {
         size: iced::Size::new(360.0, 302.0),
         min_size: Some(iced::Size::new(340.0, 240.0)),
@@ -118,7 +124,7 @@ fn main_settings() -> window::Settings {
             ..Default::default()
         },
         exit_on_close_request: false,
-        icon,
+        icon: window_icon(),
         ..Default::default()
     }
 }
@@ -212,6 +218,38 @@ fn provider_result(
     }
 }
 
+// A burst of tokens needs only one pending wake-up. The first chunk is
+// immediate, subsequent frames drain accumulated UTF-8 in order.
+fn streaming_text() -> (
+    impl Fn(&str) + Send + 'static,
+    impl iced::futures::Stream<Item = String> + Send + 'static,
+) {
+    let (tx, rx) = async_channel::bounded(1);
+    let buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let writer = buffer.clone();
+    let push = move |chunk: &str| {
+        let mut text = writer.lock().unwrap();
+        if text.is_empty() && !chunk.is_empty() {
+            let _ = tx.try_send(());
+        }
+        text.push_str(chunk);
+    };
+    let stream =
+        iced::futures::stream::unfold((rx, tokio::time::Instant::now()), move |(rx, next)| {
+            let buffer = buffer.clone();
+            async move {
+                rx.recv().await.ok()?;
+                if next > tokio::time::Instant::now() {
+                    tokio::time::sleep_until(next).await;
+                }
+                let text = std::mem::take(&mut *buffer.lock().unwrap());
+                let next = tokio::time::Instant::now() + std::time::Duration::from_millis(32);
+                Some((text, (rx, next)))
+            }
+        });
+    (push, stream)
+}
+
 struct Card {
     service: Service,
     model: Option<String>,
@@ -223,7 +261,6 @@ struct Card {
     expanded: bool,
     handle: Option<task::Handle>,
 }
-#[derive(Clone)]
 struct Query {
     text: String,
     source: String,
@@ -339,6 +376,7 @@ enum Message {
     FocusInput,
     CopyInput,
     SpeakInput,
+    SpeakResult(usize),
     ClearInput,
     FontStep(i8),
     AnkiFirst,
@@ -487,6 +525,7 @@ enum Message {
         Result<Option<keychain::Secret>, String>,
     ),
     OpenAiKey(keychain::Secret),
+    GoogleKey(keychain::Secret),
     DeepLKey(keychain::Secret),
     DictionaryTitles(window::Id, Vec<(PathBuf, String)>),
     PickDictionary,
@@ -716,6 +755,15 @@ impl App {
         if self.preferences.chinese { zh } else { en }
     }
 
+    fn watch_selection(&self) -> bool {
+        self.preferences.selection_icon
+            && self.focused.is_none()
+            && (cfg!(windows) || self.editing.is_none())
+            && !self.ocr_running
+            && !self.studio.capturing()
+            && (!cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none())
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             iced::system::theme_changes().map(Message::Theme),
@@ -727,12 +775,7 @@ impl App {
                 window::Event::Unfocused => Some(Message::Focus(id, false)),
                 _ => None,
             }),
-            if self.preferences.selection_icon
-                && self.focused.is_none()
-                && self.editing.is_none()
-                && !self.ocr_running
-                && std::env::var_os("WAYLAND_DISPLAY").is_none()
-            {
+            if self.watch_selection() {
                 selection::events(self.preferences.blocked_apps.clone())
             } else {
                 Subscription::none()
@@ -802,11 +845,12 @@ impl App {
         let Some(order) = p.window_services.get(&kind) else {
             return Self::enabled(p);
         };
+        let catalog = Self::catalog();
         let mut result = Vec::new();
         for key in order {
             if key == "MDict" {
                 result.extend(p.active_dictionaries().cloned().map(Service::Dictionary));
-            } else if let Some(service) = Self::catalog().into_iter().find(|s| s.key() == *key) {
+            } else if let Some(service) = catalog.iter().find(|s| s.key() == *key).cloned() {
                 result.push(service)
             }
         }
@@ -905,7 +949,9 @@ impl App {
         service: &Service,
     ) -> Option<Provider> {
         match service {
-            Service::Google => Some(Provider::Google),
+            Service::Google => (!keys.google.trim().is_empty()).then(|| Provider::Google {
+                api_key: keys.google.clone(),
+            }),
             Service::Youdao => Some(Provider::Youdao),
             Service::Ollama => Some(Provider::Ollama {
                 base_url: p.ollama_url.clone(),
@@ -1023,6 +1069,7 @@ impl App {
         for card in &mut self.current.cards {
             if let Some(handle) = card.handle.take() {
                 handle.abort();
+                card.partial = String::new();
                 card.outcome = Outcome::Stopped;
             }
         }
@@ -1033,7 +1080,10 @@ impl App {
         if self.current.active_screenshot().is_some() {
             return Task::none();
         }
-        let input = self.current.editor.text().trim().to_owned();
+        let mut input = self.current.editor.text();
+        if input.trim().len() != input.len() {
+            input = input.trim().to_owned();
+        }
         if input.is_empty() {
             return Task::none();
         }
@@ -1060,10 +1110,14 @@ impl App {
             let version = self.current.editor_version;
             self.current.cards.clear();
             self.current.request = None;
+            let google_key = self.credentials.google.clone();
             self.current.notice = Some(self.label("Detecting language…", "正在识别语种…").into());
             let (task, handle) = Task::perform(
                 async move {
-                    let resolved = detection.detect(&input).await.map_or(source, str::to_owned);
+                    let resolved = detection
+                        .detect(&input, &google_key)
+                        .await
+                        .map_or(source, str::to_owned);
                     (input, resolved)
                 },
                 move |(text, source)| Message::Detected(token, version, text, source),
@@ -1079,11 +1133,12 @@ impl App {
         let target = self.target_for(&source);
         self.current.auto_copy = OptionKey::CopyResult.enabled(&self.preferences);
         self.current.growth = Default::default();
-        self.current.request = Some(Query {
+        self.current.request_version = self.current.editor_version;
+        self.current.request = Some(Arc::new(Query {
             text: input,
             source,
             target,
-        });
+        }));
         if self.preferences.history_enabled
             && let Some(query) = &self.current.request
         {
@@ -1119,7 +1174,7 @@ impl App {
         let speak = if OptionKey::PlayAudio.enabled(&self.preferences)
             && let Some(q) = &self.current.request
             && q.source == "en"
-            && q.text.split_whitespace().count() == 1
+            && q.text.split_whitespace().nth(1).is_none()
         {
             Task::done(Message::Speak(
                 q.text.clone(),
@@ -1178,7 +1233,7 @@ impl App {
         let mode = self.current.mode;
         let answer = self.preferences.primary.clone();
         let chinese = self.preferences.chinese;
-        let (tx, rx) = async_channel::unbounded();
+        let (push, chunks) = streaming_text();
         let pending = Task::perform(
             async move {
                 if let Some(provider) = provider {
@@ -1199,13 +1254,18 @@ impl App {
                                 Mode::Explain => Q::Explain,
                             }
                         },
-                        |chunk| {
-                            let _ =
-                                tx.try_send(Message::Delta(generation, index, chunk.to_owned()));
-                        },
+                        push,
                     )
                     .await;
                     return provider_result(result, chinese);
+                }
+                if service == Service::Google {
+                    return Err(if chinese {
+                        "请在「设置 → 服务 → Google 翻译」中填写 Google Cloud Translation API 密钥。"
+                    } else {
+                        "Add a Google Cloud Translation API key in service settings."
+                    }
+                    .into());
                 }
                 tokio::task::spawn_blocking(move || match service {
                     #[cfg(target_os = "macos")]
@@ -1242,8 +1302,11 @@ impl App {
             },
             move |result| Message::Complete(generation, index, result),
         );
-        let (task, handle) =
-            Task::batch([pending, Task::run(rx, std::convert::identity)]).abortable();
+        let (task, handle) = Task::batch([
+            pending,
+            Task::run(chunks, move |text| Message::Delta(generation, index, text)),
+        ])
+        .abortable();
         card.handle = Some(handle);
         task
     }
@@ -1315,10 +1378,7 @@ impl App {
                     position: Some(position),
                     text,
                 }) = candidate
-                    && self.focused.is_none()
-                    && self.preferences.selection_icon
-                    && self.editing.is_none()
-                    && !self.ocr_running
+                    && self.watch_selection()
                 {
                     let p = &self.preferences;
                     if text.chars().count() < p.selection_min
@@ -1389,18 +1449,24 @@ impl App {
                         || OptionKey::QueryTyping.enabled(&self.preferences)
                     {
                         let version = self.current.editor_version;
-                        return Task::perform(
+                        let (task, handle) = Task::perform(
                             tokio::time::sleep(std::time::Duration::from_millis(if paste {
                                 40
                             } else {
                                 450
                             })),
                             move |_| Message::Debounced(version),
-                        );
+                        )
+                        .abortable();
+                        self.current.debounce = Some(handle.abort_on_drop());
+                        return task;
                     }
                 }
             }
-            Message::Debounced(version) if self.current.editor_version == version => {
+            Message::Debounced(version)
+                if self.current.editor_version == version
+                    && self.current.debounce.take().is_some() =>
+            {
                 return self.query();
             }
             Message::FocusInput => {
@@ -1443,10 +1509,28 @@ impl App {
                 return self.open_preferences();
             }
             Message::SpeakInput => {
-                return self.update(Message::Speak(
-                    self.current.editor.text(),
-                    self.current.source.clone(),
-                ));
+                let input = self.current.editor.text();
+                let source = self
+                    .current
+                    .request
+                    .as_ref()
+                    .filter(|q| q.text == input.trim())
+                    .map_or(&self.current.source, |q| &q.source);
+                return self.update(Message::Speak(input, source.clone()));
+            }
+            Message::SpeakResult(i) => {
+                if let Some(Card {
+                    outcome: Outcome::Text(value),
+                    ..
+                }) = self.current.cards.get(i)
+                {
+                    let language = self
+                        .current
+                        .request
+                        .as_ref()
+                        .map_or_else(String::new, |q| q.target.clone());
+                    return self.update(Message::Speak(value.clone(), language));
+                }
             }
             Message::HidePane => return self.update(Message::CloseWindow(self.current.id)),
             Message::AnkiFirst if self.preferences.anki.enabled => {
@@ -1565,8 +1649,7 @@ impl App {
                 }
             }
             Message::EntryLink(word) => {
-                self.current.editor = text_editor::Content::with_text(&word);
-                self.current.editor_version = self.current.editor_version.wrapping_add(1);
+                self.current.replace_input(word);
                 return self.query();
             }
             Message::Local(token, i, result) => {
@@ -1602,6 +1685,7 @@ impl App {
                     {
                         self.current.notice = Some(e);
                     }
+                    card.partial = String::new();
                     card.outcome = match result {
                         Ok(Some(s)) => {
                             if self.preferences.history_enabled
@@ -1637,6 +1721,7 @@ impl App {
                     && let Some(handle) = card.handle.take()
                 {
                     handle.abort();
+                    card.partial = String::new();
                     card.outcome = Outcome::Stopped;
                     return self.copy_ready();
                 }
@@ -1727,8 +1812,7 @@ impl App {
             Message::ListenerStatus(s) => self.listener_status = s,
             Message::Url(url) => match transio_platform::query_from_url(&url) {
                 Ok(value) => {
-                    self.current.editor = text_editor::Content::with_text(&value);
-                    self.current.editor_version = self.current.editor_version.wrapping_add(1);
+                    self.current.replace_input(value);
                     let show = self.present(None);
                     return Task::batch([show, self.query()]);
                 }
@@ -1791,8 +1875,7 @@ impl App {
                 }
             }
             Message::OpenRecord(record) => {
-                self.current.editor = text_editor::Content::with_text(&record.text);
-                self.current.editor_version = self.current.editor_version.wrapping_add(1);
+                self.current.replace_input(record.text);
                 self.current.source = record.source;
                 self.current.target = record.target;
                 return self.present(None).chain(self.query());
@@ -2077,7 +2160,7 @@ impl App {
             Message::Quit => return iced::exit(),
             Message::CloseWindow(id) if id == self.current.id => {
                 return if self.tray_active || id != self.main_window {
-                    window::set_mode(id, window::Mode::Hidden)
+                    windows::hide_pane(id)
                 } else {
                     iced::exit()
                 };
@@ -2209,15 +2292,14 @@ impl App {
                     Ok(value)
                         if self.current.editor_version == version && !value.trim().is_empty() =>
                     {
-                        self.current.editor = text_editor::Content::with_text(&value);
-                        self.current.editor_version += 1;
-                        self.current.show_input = true;
-                        self.current.selection_error = None;
                         let copy = if OptionKey::CopyOcr.enabled(&self.preferences) {
-                            iced::clipboard::write(value)
+                            iced::clipboard::write(value.clone())
                         } else {
                             Task::none()
                         };
+                        self.current.replace_input(value);
+                        self.current.show_input = true;
+                        self.current.selection_error = None;
                         if OptionKey::QueryOcr.enabled(&self.preferences) {
                             return copy.chain(self.query());
                         }
@@ -2279,6 +2361,7 @@ impl App {
                         }
                         Message::OpenAiModel(s) => p.openai_model = s,
                         Message::OpenAiKey(s) => keys.openai = s.0,
+                        Message::GoogleKey(s) => keys.google = s.0.trim().to_owned(),
                         Message::DeepLKey(s) => keys.deepl = s.0,
                         Message::Chinese(v) => p.chinese = v,
                         Message::HistoryEnabled(v) => p.history_enabled = v,
@@ -2401,6 +2484,21 @@ fn sort_services(p: &Preferences, services: &mut [Service]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streaming_bursts_preserve_text_with_a_single_pending_update() {
+        use iced::futures::StreamExt;
+        let (push, stream) = streaming_text();
+        iced::futures::pin_mut!(stream);
+        push("first");
+        assert_eq!(stream.next().await.as_deref(), Some("first"));
+        for _ in 0..1_000 {
+            push("中🙂");
+        }
+        drop(push);
+        assert_eq!(stream.next().await.unwrap(), "中🙂".repeat(1_000));
+        assert!(stream.next().await.is_none());
+    }
 
     #[test]
     fn dictionary_misses_are_empty_but_rate_limits_remain_retryable() {

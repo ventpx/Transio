@@ -6,6 +6,7 @@ pub(super) struct Export {
     pub design: document::Design,
     pub wall: Option<Arc<RgbaImage>>,
     pub endpoint: String,
+    pub history: bool,
 }
 impl Export {
     pub(super) async fn run(self) -> Result<Option<Arc<Rendered>>, String> {
@@ -48,8 +49,20 @@ impl Export {
             None
         };
         let (img, png, thumbnail) = tokio::task::spawn_blocking(move || {
-            let img = self.design.render(&self.base, 1., self.wall.as_deref());
-            let png = native::encode(&img, image::ImageFormat::Png)?;
+            let img = if self.design.unchanged(self.wall.is_some()) {
+                self.base
+            } else {
+                Arc::new(self.design.render(&self.base, 1., self.wall.as_deref()))
+            };
+            // Windows and Linux consume raw RGBA for clipboard and pin.
+            let png = if self.history
+                || cfg!(target_os = "macos")
+                || matches!(self.output, Output::Save | Output::Upload)
+            {
+                Bytes::from(native::encode(&img, image::ImageFormat::Png)?)
+            } else {
+                Bytes::new()
+            };
             if let Some(path) = path {
                 let mut file =
                     tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid destination")?)
@@ -57,16 +70,19 @@ impl Export {
                 std::io::Write::write_all(&mut file, &png).map_err(err)?;
                 file.persist(path).map_err(err)?;
             }
+            if !self.history {
+                return Ok((img, png, None));
+            }
             let ratio = (160. / img.width() as f32)
                 .min(100. / img.height() as f32)
                 .min(1.);
             let small = image::imageops::thumbnail(
-                &img,
+                img.as_ref(),
                 (img.width() as f32 * ratio).max(1.) as u32,
                 (img.height() as f32 * ratio).max(1.) as u32,
             );
             let thumbnail = native::encode(&small, image::ImageFormat::Png)?;
-            Ok::<_, String>((img, png, thumbnail))
+            Ok::<_, String>((img, png, Some(thumbnail)))
         })
         .await
         .map_err(err)??;
@@ -97,7 +113,7 @@ impl Export {
             None
         };
         Ok(Some(Arc::new(Rendered {
-            img: Arc::new(img),
+            img,
             png,
             thumbnail,
             link,
@@ -122,6 +138,29 @@ fn upload_link(body: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn plain_clipboard_export_reuses_pixels_and_only_encodes_needed_formats() {
+        let base = Arc::new(RgbaImage::from_pixel(128, 96, image::Rgba([8, 9, 10, 255])));
+        for history in [false, true] {
+            let result = Export {
+                output: Output::Copy,
+                base: base.clone(),
+                source: None,
+                design: Default::default(),
+                wall: None,
+                endpoint: String::new(),
+                history,
+            }
+            .run()
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(Arc::ptr_eq(&base, &result.img));
+            assert_eq!(result.thumbnail.is_some(), history);
+            assert_eq!(!result.png.is_empty(), history || cfg!(target_os = "macos"));
+        }
+    }
+
     #[test]
     fn accepts_only_https_links() {
         assert!(https("http://example.test").is_err());

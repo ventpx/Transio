@@ -6,6 +6,7 @@ use transio_services::Provider;
 
 const HELP: &str = "Usage: transio-server [--port PORT] [--dictionary FILE.mdx]...\n\
     Optional OpenAI-compatible stream: --openai-url URL --model NAME [--key-env VARIABLE]\n\
+    Optional Google Cloud Translation: set TRANSIO_GOOGLE_API_KEY\n\
     Optional Ollama: --ollama-url BASE_URL --model NAME\n\
     macOS only: --apple-dictionary and/or --apple-translation\n\
     Listens on 127.0.0.1 only. The default port is 8080. Press Ctrl-C to stop.";
@@ -13,7 +14,14 @@ const HELP: &str = "Usage: transio-server [--port PORT] [--dictionary FILE.mdx].
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = ServerConfig::default();
-    config.providers.insert("Google".into(), Provider::Google);
+    if let Some(api_key) = env::var("TRANSIO_GOOGLE_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+    {
+        config
+            .providers
+            .insert("Google".into(), Provider::Google { api_key });
+    }
     config.providers.insert("Youdao".into(), Provider::Youdao);
     let mut port = 8080;
     let (mut endpoint, mut model, mut key_var) = (None, None, None);
