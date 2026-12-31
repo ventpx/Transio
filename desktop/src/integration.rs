@@ -3,12 +3,31 @@ use super::*;
 use settings::OptionKey as O;
 
 impl App {
+    pub(super) fn select_section(&mut self, section: Section) -> Task<Message> {
+        self.section = section;
+        self.current.notice = None;
+        if section != Section::Records {
+            self.records.close();
+            return Task::none();
+        }
+        let Some(id) = self.records.begin_open() else {
+            return Task::none();
+        };
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(records::Records::load)
+                    .await
+                    .map_err(|e| e.to_string())?
+            },
+            move |page| Message::RecordsLoaded(id, page),
+        )
+    }
+
     pub fn open_preferences(&mut self) -> Task<Message> {
         if let Some(id) = self.settings_id {
             return window::gain_focus(id);
         }
         self.editing = Some((self.preferences.clone(), self.credentials.clone()));
-        self.current.notice = None;
         let mut settings = main_settings();
         settings.size = iced::Size::new(900., 680.);
         settings.min_size = Some(iced::Size::new(570., 280.));
@@ -16,6 +35,7 @@ impl App {
         self.settings_id = Some(id);
         self.dictionary_titles.clear();
         Task::batch([
+            self.select_section(self.section),
             dictionaries::titles(id, self.preferences.dictionaries.clone()),
             self.dismiss_icon(),
             task.discard().chain(window::gain_focus(id)),
@@ -41,6 +61,7 @@ impl App {
     }
 
     pub fn close_preferences(&mut self) -> Task<Message> {
+        self.records.close();
         self.studio.recording = false;
         self.editing = None;
         self.ocr_test = None;

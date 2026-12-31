@@ -96,11 +96,8 @@ impl Fixture {
     }
 }
 
-#[test]
-fn loupe_shows_original_pixels_over_the_toolbar() {
+fn screenshot(f: &mut Fixture, p: Point) -> Vec<u8> {
     use iced::advanced::{Renderer as _, renderer::Headless};
-    let mut f = Fixture::new();
-    let p = Point::new(428., 400.);
     let mut view = f.studio.view(f.id, &f.cfg, true, true);
     let bounds = Rectangle::with_size(Size::new(900., 680.));
     f.tree.diff(view.as_widget());
@@ -119,7 +116,13 @@ fn loupe_shows_original_pixels_over_the_toolbar() {
         mouse::Cursor::Available(p),
         &bounds,
     );
-    let rgba = f.renderer.screenshot(Size::new(900, 680), 1., Color::BLACK);
+    f.renderer.screenshot(Size::new(900, 680), 1., Color::BLACK)
+}
+
+#[test]
+fn loupe_shows_original_pixels_over_the_toolbar() {
+    let mut f = Fixture::new();
+    let rgba = screenshot(&mut f, Point::new(428., 400.));
     // The first cell of the row below the crosshair overlaps the toolbar.
     let i = (480 * 900 + 467) * 4;
     let expected = f.session().base.get_pixel(476 - 9, 630 + 1);
@@ -242,6 +245,14 @@ fn select_tool_keeps_all_eight_handles_and_toolbar_across_relayouts() {
     assert_eq!(f.session().editor.tool, Tool::Select);
     // Padding changes the preview aspect ratio but not the selected screen pixels.
     f.edit(Edit::Background(Background::Blur));
+    let visible = |rect: Rectangle| {
+        let width = (rect.width + 48.) * rect.height / (rect.height + 48.);
+        Rectangle {
+            x: rect.center_x() - width * 0.5,
+            width,
+            ..rect
+        }
+    };
     for (dx, dy) in [
         (-1, 0),
         (1, 0),
@@ -253,9 +264,10 @@ fn select_tool_keeps_all_eight_handles_and_toolbar_across_relayouts() {
         (0, 1),
     ] {
         let old = f.session().region.unwrap().rect;
+        let frame = visible(old);
         let start = Point::new(
-            old.center_x() + old.width * dx as f32 / 2.,
-            old.center_y() + old.height * dy as f32 / 2.,
+            frame.center_x() + frame.width * dx as f32 / 2.,
+            frame.center_y() + frame.height * dy as f32 / 2.,
         );
         let step = iced::Vector::new(-6. * dx as f32, -4. * dy as f32);
         f.mouse(mouse::Event::CursorMoved { position: start }, start);
@@ -276,11 +288,60 @@ fn select_tool_keeps_all_eight_handles_and_toolbar_across_relayouts() {
         );
         assert!(f.session().resizing.is_none());
         assert_eq!(f.session().region.unwrap().rect, expected);
-        let at = toolbar_position(Size::new(900., 680.), expected, 708.);
+        let at = toolbar_position(Size::new(900., 680.), visible(expected), 708.);
         let button = at + iced::Vector::new(56., 21.);
         f.drag(button, button);
         assert_eq!(f.session().editor.tool, Tool::Box);
         f.edit(Edit::Tool(Tool::Select));
+    }
+}
+
+#[test]
+fn handles_hug_the_wallpaper_during_and_after_resize() {
+    let mut f = Fixture::new();
+    let wallpaper = [12, 220, 192, 255];
+    let s = f.studio.session.as_mut().unwrap();
+    s.editor.wallpaper = Some(Arc::new(RgbaImage::from_pixel(
+        1,
+        1,
+        ::image::Rgba(wallpaper),
+    )));
+    s.editor.design.style.background = Background::Wallpaper;
+    s.editor.design.style.shadow = false;
+    // At 2×, 48 px of padding on each side reduces the long axis from 400
+    // to 336 logical pixels. Both handles should move 32 pixels inwards.
+    for (size, edges) in [
+        (Size::new(400., 144.), [(262, 162, 1, 0), (598, 162, -1, 0)]),
+        (Size::new(144., 400.), [(302, 122, 0, 1), (302, 458, 0, -1)]),
+    ] {
+        let rect = Rectangle::new(Point::new(230., 90.), size);
+        let s = f.session();
+        let screen = &s.backdrop.as_ref().unwrap().screen;
+        let crop = screen.crop(rect).selection(&screen.pixels).unwrap();
+        let image = s
+            .editor
+            .design
+            .render(&crop, 1., s.editor.wallpaper.as_deref());
+        f.studio.session.as_mut().unwrap().render = handle(&Arc::new(image));
+        for done in [false, true] {
+            f.edit(Edit::Resize(rect, done));
+            let rgba = screenshot(&mut f, Point::ORIGIN);
+            let matches_color = |x: i32, y: i32, color: [u8; 4]| {
+                let index = ((y * 900 + x) * 4) as usize;
+                rgba[index..index + 4]
+                    .iter()
+                    .zip(color)
+                    .all(|(a, b)| a.abs_diff(b) <= 1)
+            };
+            for (x, y, dx, dy) in edges {
+                assert!(matches_color(x, y, [0, 122, 255, 255]));
+                // Check either side of the stroke away from the circular grip.
+                let (x, y) = (x + 20 * dy, y + 20 * dx);
+                assert!(matches_color(x + 2 * dx, y + 2 * dy, wallpaper));
+                assert!(!matches_color(x - 2 * dx, y - 2 * dy, wallpaper));
+            }
+        }
+        assert_eq!(f.session().region.unwrap().rect, rect);
     }
 }
 
@@ -302,6 +363,90 @@ fn resize_rebuilds_retina_crop_and_offsets_annotations_once() {
     assert_eq!(f.session().base.dimensions(), (1348, 760));
     f.edit(Edit::Undo(true));
     assert_eq!(f.session().base.dimensions(), (1508, 810));
+}
+
+#[test]
+fn live_blur_matches_the_committed_crop_without_moving_marks_twice() {
+    let mut f = Fixture::new();
+    f.edit(Edit::Background(Background::Blur));
+    f.edit(Edit::Tool(Tool::Box));
+    f.edit(Edit::Down(Point::new(180., 150.), 1.));
+    f.edit(Edit::Move(Point::new(380., 250.)));
+    f.edit(Edit::Up);
+    let original = f.session().editor.design.clone();
+    let old = f.session().region.unwrap();
+    let rect = Rectangle::new(Point::new(160., 100.), Size::new(400., 250.));
+    let change = Action::Change(Edit::Resize(rect, false));
+    let _ = f.studio.update(change.clone(), &f.cfg);
+    let _ = f.studio.update(change, &f.cfg);
+    let s = f.session();
+    assert!(s.painting && !s.dirty);
+    let screen = &s.backdrop.as_ref().unwrap().screen;
+    let frame = Session::resize_preview(
+        &screen.pixels,
+        old,
+        screen.crop(rect),
+        original.clone(),
+        None,
+    )
+    .unwrap();
+    let _ = f.studio.update(
+        Action::ResizePreview(f.id, old.rect, Ok(frame.clone())),
+        &f.cfg,
+    );
+    assert_eq!(f.session().editor.design, original);
+    assert_eq!(f.session().region.unwrap().rect, old.rect);
+    let rgba = screenshot(&mut f, Point::new(160., 100.));
+
+    let _ = f
+        .studio
+        .update(Action::Change(Edit::Resize(rect, true)), &f.cfg);
+    let s = f.session();
+    assert_eq!(s.render.id(), frame.id());
+    assert!(s.painting && s.preview.is_none());
+    assert_eq!(s.base.dimensions(), (800, 500));
+    assert_eq!(s.editor.design.marks[0].points[0], Point::new(240., 120.));
+    let Handle::Rgba { pixels, .. } = frame else {
+        panic!()
+    };
+    let full = s.editor.design.render(&s.base, 1., None);
+    // The 896 × 596 image fits the selection at 250 / 596. Sample the left margin.
+    let offset = (225 * 900 + 180) * 4;
+    assert_eq!(rgba[offset..offset + 4], full[(20, 299)].0);
+    assert!(pixels.as_ref() == full.as_raw().as_slice());
+    f.edit(Edit::Undo(false));
+    assert_eq!(f.session().editor.design, original);
+}
+
+#[test]
+fn resize_coalesces_motion_and_ignores_a_draft_after_release() {
+    let mut f = Fixture::new();
+    let old = f.session().region.unwrap();
+    let first = Rectangle { x: 80., ..old.rect };
+    let last = Rectangle { x: 50., ..old.rect };
+    let _ = f
+        .studio
+        .update(Action::Change(Edit::Resize(first, false)), &f.cfg);
+    assert!(!f.session().painting);
+    f.edit(Edit::Resize(old.rect, true));
+    f.edit(Edit::Background(Background::Twilight));
+    let change = |r, done| Action::Change(Edit::Resize(r, done));
+    assert!(f.studio.update(change(first, false), &f.cfg).units() > 0);
+    assert_eq!(f.studio.update(change(last, false), &f.cfg).units(), 0);
+    assert!(f.session().dirty);
+    assert_eq!(f.session().resizing, Some(last));
+    let previous = f.session().render.id();
+    let _ = f.studio.update(change(last, true), &f.cfg);
+    let late = Handle::from_rgba(1, 1, vec![0; 4]);
+    let task = f
+        .studio
+        .update(Action::ResizePreview(f.id, old.rect, Ok(late)), &f.cfg);
+    assert!(task.units() > 0);
+    let s = f.session();
+    assert!(s.painting && !s.dirty && s.preview.is_none());
+    assert_eq!(s.render.id(), previous);
+    assert_eq!(s.region.unwrap().rect, last);
+    assert_eq!(s.base[(0, 0)].0, [100, 170, 0, 255]);
 }
 
 #[test]
@@ -491,7 +636,7 @@ fn exporting_releases_the_preview_and_cancel_allows_repainting() {
     assert!(f.session().preview.is_none());
     let _ = f
         .studio
-        .update(Action::Preview(f.id, crop, Ok(frame)), &f.cfg);
+        .update(Action::Preview(f.id, crop, Ok(Box::new(frame))), &f.cfg);
     assert!(f.session().preview.is_none());
     let _ = f
         .studio
@@ -529,7 +674,7 @@ fn a_late_preview_does_not_retain_the_full_size_drag_layer() {
     f.edit(Edit::Up);
     let _ = f
         .studio
-        .update(Action::Preview(f.id, crop, Ok(frame)), &f.cfg);
+        .update(Action::Preview(f.id, crop, Ok(Box::new(frame))), &f.cfg);
     let s = f.session();
     assert!(Arc::ptr_eq(&s.preview.as_ref().unwrap().pixels, &s.base));
     let Handle::Rgba { pixels, .. } = &s.render else {

@@ -310,7 +310,7 @@ struct App {
     dictionary_titles: std::collections::HashMap<PathBuf, String>,
     listener: listener::Listener,
     listener_status: String,
-    records: records::Records,
+    records: records::Store,
     section: Section,
     history_tab: bool,
     shortcuts: shortcuts::Shortcuts,
@@ -506,7 +506,8 @@ enum Message {
     DisableNotebook,
     Favorite(usize),
     DeleteRecord(bool, String),
-    OpenRecord(records::Record),
+    OpenRecord(String, String, String),
+    RecordsLoaded(window::Id, Result<Arc<records::Records>, String>),
     ProfileModel(usize, String),
     ProfileAccount(usize, String),
     ProfileKey(usize, keychain::Secret),
@@ -585,9 +586,9 @@ impl App {
         };
         #[cfg(not(windows))]
         let credentials = Credentials::default();
-        let (records, notice) = match records::Records::load() {
+        let (records, notice) = match records::Store::load() {
             Ok(records) => (records, notice),
-            Err(e) => (records::Records::default(), Some(e)),
+            Err(e) => (records::Store::default(), Some(e)),
         };
         if notice.is_some() {
             emit(
@@ -1516,8 +1517,10 @@ impl App {
                 self.service_kind = self.current.kind;
                 self.service_search.clear();
                 self.service_detail = None;
-                self.section = Section::Services;
-                return self.open_preferences();
+                return Task::batch([
+                    self.select_section(Section::Services),
+                    self.open_preferences(),
+                ]);
             }
             Message::SpeakInput => {
                 let input = self.current.editor.text();
@@ -1701,11 +1704,7 @@ impl App {
                         Ok(Some(s)) => {
                             if self.preferences.history_enabled
                                 && let Some(q) = &self.current.request
-                                && self
-                                    .records
-                                    .history
-                                    .iter()
-                                    .any(|r| r.text == q.text && r.translation.is_none())
+                                && self.records.pending(&q.text)
                             {
                                 let _ = self.records.update(|records| {
                                     if let Some(r) = records
@@ -1885,20 +1884,22 @@ impl App {
                     self.current.notice = Some(e);
                 }
             }
-            Message::OpenRecord(record) => {
-                self.current.replace_input(record.text);
-                self.current.source = record.source;
-                self.current.target = record.target;
+            Message::RecordsLoaded(id, page) => {
+                if let Err(e) = self.records.finish_open(id, page) {
+                    self.current.notice = Some(e);
+                }
+            }
+            Message::OpenRecord(text, source, target) => {
+                self.current.replace_input(text);
+                self.current.source = source;
+                self.current.target = target;
                 return self.present(None).chain(self.query());
             }
             Message::ExportCsv => {
                 let history = self.history_tab;
-                let data = if history {
-                    &self.records.history
-                } else {
-                    &self.records.favorites
-                }
-                .clone();
+                let Some(data) = self.records.snapshot() else {
+                    return Task::none();
+                };
                 let label = if history { "History" } else { "Favorites" };
                 let name = format!(
                     "Transio {label} {}.csv",
@@ -1914,7 +1915,7 @@ impl App {
                             .await
                         {
                             tokio::task::spawn_blocking(move || {
-                                records::export(file.path(), &data, chinese)
+                                records::export(file.path(), data.list(history), chinese)
                             })
                             .await
                             .map_err(|e| e.to_string())??;
@@ -2006,12 +2007,13 @@ impl App {
             }
             Message::Section(s) => {
                 self.studio.recording = false;
-                self.section = s;
-                self.current.notice = None;
-                return operation::snap_to(
-                    "prefs-scroll",
-                    iced::widget::scrollable::RelativeOffset::START,
-                );
+                return Task::batch([
+                    self.select_section(s),
+                    operation::snap_to(
+                        "prefs-scroll",
+                        iced::widget::scrollable::RelativeOffset::START,
+                    ),
+                ]);
             }
             Message::ChooseNotebook => {
                 return Task::perform(
@@ -2034,10 +2036,11 @@ impl App {
                     .unwrap_or_default()
                     .to_ascii_lowercase();
                 if matches!(ext.as_str(), "mdx" | "mdd") {
+                    let section = self.select_section(Section::Services);
                     let resize = self.update(Message::OpenPreferences);
-                    self.section = Section::Services;
                     self.service_detail = Some(Service::Dictionary(PathBuf::new()));
                     return Task::batch([
+                        section,
                         resize,
                         self.update(Message::DictionaryPicked(self.settings_id, Some(path))),
                     ]);

@@ -19,6 +19,7 @@ pub(super) async fn translate(
     body: Content,
 ) -> Result<Response, ApiError> {
     let request = body.translation()?;
+    drop(body);
     let service = request.resolve(&config)?;
     let provider = match service {
         Service::Provider(provider) if provider.is_streaming() => provider,
@@ -43,7 +44,7 @@ pub(super) async fn translate(
         .map_err(ApiError::bad)?;
     let mut upstream = stream.ok_or_else(|| request.not_streaming())?;
     let stream = async_stream::stream! {
-        let mut translation = String::new();
+        let mut translation = config.on_translation.as_ref().map(|_| String::new());
         let mut completed = false;
         while let Some(event) = upstream.next().await {
             match event {
@@ -53,7 +54,7 @@ pub(super) async fn translate(
                     finished,
                     ..
                 }) => {
-                    if let Some(content) = content {
+                    if let (Some(translation), Some(content)) = (&mut translation, content) {
                         translation.push_str(&content);
                     }
                     completed |= finished;
@@ -82,8 +83,8 @@ pub(super) async fn translate(
                 }
             }
         }
-        if completed {
-            request.notify(&config, &source, translation);
+        if completed && let Some(translation) = translation {
+            request.notify(&config, &source, || translation);
         }
     };
     let mut response = Sse::new(stream).into_response();

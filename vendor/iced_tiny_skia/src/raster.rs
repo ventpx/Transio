@@ -97,6 +97,44 @@ impl Pipeline {
         // valid premultiplied source, even when the preview needs scaling.
         let x = bounds.x * transform.sx + transform.tx;
         let y = bounds.y * transform.sy + transform.ty;
+        if matches!(filter_method, raster::FilterMethod::Nearest)
+            && opacity == 1.
+            && !transform.has_skew()
+            && let raster::Handle::Rgba {
+                width,
+                height,
+                pixels: bytes,
+                ..
+            } = handle
+            && *width > 0
+            && *height > 0
+            && bounds.width * transform.sx > *width as f32
+            && bounds.height * transform.sy > *height as f32
+            && (*width).max(*height) > 96
+            && u64::from(*width) * u64::from(*height) == bytes.len() as u64 / 4
+            && bytes.len().is_multiple_of(4)
+        {
+            let full = Rectangle {
+                x,
+                y,
+                width: bounds.width * transform.sx,
+                height: bounds.height * transform.sy,
+            };
+            let canvas = Rectangle::with_size(Size::new(
+                pixels.width() as f32,
+                pixels.height() as f32,
+            ));
+            if let Some(area) = clip
+                .as_ref()
+                .map_or(canvas, |(_, r)| *r)
+                .intersection(&canvas)
+                .and_then(|r| r.intersection(&full))
+                .and_then(Rectangle::snap)
+            {
+                enlarge(bytes, Size::new(*width, *height), full, area, pixels);
+            }
+            return;
+        }
         let direct = if opacity == 1. && !transform.has_skew() {
             self.opaque_source(handle)
         } else {
@@ -357,6 +395,58 @@ impl Pipeline {
     }
 }
 
+// A moving capture stretches a fresh, mostly opaque draft on every frame.
+// Reuse each column's nearest sample and only blend at translucent edges.
+fn enlarge(
+    bytes: &[u8],
+    size: Size<u32>,
+    full: Rectangle,
+    area: Rectangle<u32>,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+) {
+    let source = bytes.as_chunks::<4>().0;
+    let stride = pixels.width() as usize;
+    let target = pixels.data_mut().as_chunks_mut::<4>().0;
+    let sample = |p: u32, start: f32, length: f32, count: u32| {
+        (((p as f32 + 0.5 - start) * count as f32 / length) as u32)
+            .min(count - 1) as usize
+    };
+    let cols: Vec<_> = (area.x..area.x + area.width)
+        .map(|x| sample(x, full.x, full.width, size.width))
+        .collect();
+    let mut opaque_row = None;
+    for y in area.y..area.y + area.height {
+        let sy = sample(y, full.y, full.height, size.height);
+        let row = &source[sy * size.width as usize..];
+        let dst = y as usize * stride + area.x as usize;
+        // Only an opaque scanline is independent of the background below it.
+        if opaque_row == Some(sy) {
+            target.copy_within(dst - stride..dst - stride + cols.len(), dst);
+            continue;
+        }
+        opaque_row = Some(sy);
+        for (out, &x) in target[dst..dst + cols.len()].iter_mut().zip(&cols) {
+            let [r, g, b, a] = row[x];
+            if a == 255 {
+                *out = [b, g, r, 255];
+                continue;
+            }
+            opaque_row = None;
+            if a != 0 {
+                let fg =
+                    tiny_skia::ColorU8::from_rgba(b, g, r, a).premultiply();
+                for (c, v) in
+                    out.iter_mut().zip([fg.red(), fg.green(), fg.blue(), a])
+                {
+                    *c = v
+                        + ((u16::from(*c) * u16::from(255 - a) + 127) / 255)
+                            as u8;
+                }
+            }
+        }
+    }
+}
+
 fn swap_rb(pixels: &mut tiny_skia::PixmapMut<'_>, area: Rectangle<u32>) {
     let stride = pixels.width() as usize * 4;
     let data = pixels.data_mut();
@@ -483,6 +573,45 @@ mod tests {
             );
             assert_eq!(pixels.data()[80 * 48 * 4 - 4..], last);
         }
+    }
+
+    #[test]
+    fn enlarged_draft_clips_and_blends_its_rounded_edges() {
+        use crate::core::{Rectangle, Size, image};
+        let mut source = [12, 24, 100, 255].repeat(100 * 8);
+        source[..4].copy_from_slice(&[0; 4]);
+        source[4..8].copy_from_slice(&[0, 0, 255, 128]);
+        let handle = image::Handle::from_rgba(100, 8, source);
+        let mut pipeline = super::Pipeline::new();
+        let mut mask = tiny_skia::Mask::new(250, 32).unwrap();
+        let mut clip = crate::clip::Clip::new(&mut mask);
+        let bounds = Rectangle {
+            x: 2.,
+            y: 3.,
+            width: 120.,
+            height: 10.,
+        };
+        let mut target = tiny_skia::Pixmap::new(250, 32).unwrap();
+        target.fill(tiny_skia::Color::WHITE);
+        pipeline.draw(
+            &handle,
+            image::FilterMethod::Nearest,
+            bounds,
+            1.,
+            &mut target.as_mut(),
+            tiny_skia::Transform::from_scale(2., 2.),
+            Some((&mut clip, Rectangle::with_size(Size::new(11., 7.)))),
+        );
+        let at = |x, y| target.pixel(x, y).unwrap();
+        let white = at(0, 0);
+        assert_eq!(at(4, 6), white);
+        assert_eq!(at(6, 6).red(), 255);
+        assert_eq!(at(6, 6).green(), 127);
+        assert_eq!(at(6, 6).alpha(), 255);
+        assert_eq!(at(10, 6).red(), 100);
+        assert_eq!(at(10, 6).blue(), 12);
+        assert_eq!(at(11, 6), white);
+        assert_eq!(at(10, 7), white);
     }
 
     #[test]

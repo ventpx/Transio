@@ -79,24 +79,26 @@ fn request(
     let client = crate::client()?;
     match transport {
         Transport::Chat(url, key) => {
-            let message = json!({"role":"user","content":[
+            let mut message = json!({"role":"user","content":[
                 {"type":"text","text":prompt},
-                {"type":"image_url","image_url":{"url":image.data_url()}}
+                {"type":"image_url","image_url":{}}
             ]});
+            message["content"][1]["image_url"]["url"] = Value::String(image.data_url());
             crate::chat_request(&client, url, model, key, vec![message], true)
         }
-        Transport::Claude(key) => crate::official::claude_request(
-            &client,
-            key,
-            model,
-            vec![
-                json!({"role":"system","content":prompt}),
-                json!({"role":"user","content":[{"type":"image","source":{
-                    "type":"base64","media_type":image.mime,"data":image.data
-                }}]}),
-            ],
-            true,
-        ),
+        Transport::Claude(key) => {
+            let mut message = json!({"role":"user","content":[{"type":"image","source":{
+                "type":"base64","media_type":image.mime
+            }}]});
+            message["content"][0]["source"]["data"] = Value::String(image.data);
+            crate::official::claude_request(
+                &client,
+                key,
+                model,
+                vec![json!({"role":"system","content":prompt}), message],
+                true,
+            )
+        }
     }
 }
 

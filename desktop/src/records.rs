@@ -2,9 +2,11 @@ use crate::Query;
 use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,30 +30,150 @@ impl Record {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Records {
     pub history: Vec<Record>,
     pub favorites: Vec<Record>,
 }
 
+fn read<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    match File::open(path) {
+        Ok(file) => serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 impl Records {
-    pub fn load() -> Result<Self, String> {
-        Self::read(&crate::settings::config_path("records.json")?)
+    pub fn load() -> Result<Arc<Self>, String> {
+        read(&crate::settings::config_path("records.json")?).map(Arc::new)
     }
 
-    fn read(path: &Path) -> Result<Self, String> {
-        match File::open(path) {
-            Ok(file) => serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.to_string()),
+    pub fn list(&self, history: bool) -> &[Record] {
+        if history {
+            &self.history
+        } else {
+            &self.favorites
         }
     }
 
-    pub fn update(&mut self, apply: impl FnOnce(&mut Self)) -> Result<(), String> {
+    pub fn remember(&mut self, record: Record) {
+        self.history.retain(|r| r.text != record.text);
+        self.history.insert(0, record);
+        self.history.truncate(1_000);
+    }
+}
+
+// Only the records page needs complete translations. Always reload under the
+// file lock before writing, including when only the lookup keys are resident.
+#[derive(Default)]
+pub struct Store {
+    page: Option<Arc<Records>>,
+    loading: Option<iced::window::Id>,
+    favorites: HashSet<String>,
+    pending: HashSet<String>,
+}
+
+impl Store {
+    pub fn load() -> Result<Self, String> {
+        Self::load_at(&crate::settings::config_path("records.json")?)
+    }
+
+    fn load_at(path: &Path) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Key {
+            text: String,
+            translation: Option<serde::de::IgnoredAny>,
+        }
+        #[derive(Default, Deserialize)]
+        struct Index {
+            history: Vec<Key>,
+            favorites: Vec<Key>,
+        }
+        let data: Index = read(path)?;
+        Ok(Self {
+            favorites: data.favorites.into_iter().map(|r| r.text).collect(),
+            pending: data
+                .history
+                .into_iter()
+                .filter(|r| r.translation.is_none())
+                .map(|r| r.text)
+                .collect(),
+            ..Self::default()
+        })
+    }
+
+    fn index(&mut self, data: &Records) {
+        self.favorites = data.favorites.iter().map(|r| r.text.clone()).collect();
+        self.pending = data
+            .history
+            .iter()
+            .filter(|r| r.translation.is_none())
+            .map(|r| r.text.clone())
+            .collect();
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn begin_open(&mut self) -> Option<iced::window::Id> {
+        if self.page.is_some() || self.loading() {
+            return None;
+        }
+        let id = iced::window::Id::unique();
+        self.loading = Some(id);
+        Some(id)
+    }
+
+    pub fn finish_open(
+        &mut self,
+        id: iced::window::Id,
+        result: Result<Arc<Records>, String>,
+    ) -> Result<(), String> {
+        // Closing the page or writing a newer snapshot invalidates an in-flight read.
+        if self.loading == Some(id) {
+            self.loading = None;
+            *self = Self {
+                page: Some(result?),
+                ..Self::default()
+            };
+        }
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        self.loading = None;
+        if let Some(page) = self.page.take() {
+            self.index(&page);
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<Arc<Records>> {
+        self.page.clone()
+    }
+
+    pub fn list(&self, history: bool) -> &[Record] {
+        self.page.as_ref().map_or(&[], |page| page.list(history))
+    }
+
+    pub fn favorite(&self, text: &str) -> bool {
+        self.favorites.contains(text) || self.list(false).iter().any(|r| r.text == text)
+    }
+
+    pub fn pending(&self, text: &str) -> bool {
+        self.pending.contains(text)
+            || self
+                .list(true)
+                .iter()
+                .any(|r| r.text == text && r.translation.is_none())
+    }
+
+    pub fn update(&mut self, apply: impl FnOnce(&mut Records)) -> Result<(), String> {
         self.update_at(&crate::settings::config_path("records.json")?, apply)
     }
 
-    fn update_at(&mut self, path: &Path, apply: impl FnOnce(&mut Self)) -> Result<(), String> {
+    fn update_at(&mut self, path: &Path, apply: impl FnOnce(&mut Records)) -> Result<(), String> {
         let dir = path.parent().ok_or("No configuration directory.")?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let lock = File::options()
@@ -62,17 +184,18 @@ impl Records {
             .open(dir.join("records.lock"))
             .map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|e| e.to_string())?;
-        let mut current = Self::read(path)?;
+        let mut current = read(path)?;
         apply(&mut current);
         crate::settings::save_json(path, &current, false)?;
-        *self = current;
+        if self.page.is_some() || self.loading() {
+            *self = Self {
+                page: Some(Arc::new(current)),
+                ..Self::default()
+            };
+        } else {
+            self.index(&current);
+        }
         Ok(())
-    }
-
-    pub fn remember(&mut self, record: Record) {
-        self.history.retain(|r| r.text != record.text);
-        self.history.insert(0, record);
-        self.history.truncate(1_000);
     }
 }
 
@@ -216,8 +339,8 @@ mod tests {
     fn buffered_updates_keep_interleaved_edits_and_leave_invalid_files_intact() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("records.json");
-        let mut first = Records::default();
-        let mut second = Records::default();
+        let mut first = Store::default();
+        let mut second = Store::default();
         let record = Record {
             text: "sample".repeat(4096),
             translation: Some("中文\n".repeat(4096)),
@@ -232,13 +355,60 @@ mod tests {
             .update_at(&path, |r| r.favorites.push(record.clone()))
             .unwrap();
         first.update_at(&path, |r| r.history.clear()).unwrap();
-        let saved = Records::read(&path).unwrap();
+        let saved: Records = read(&path).unwrap();
         assert!(saved.history.is_empty());
         assert_eq!(saved.favorites[0].translation, record.translation);
         fs::write(&path, b"{").unwrap();
         assert!(first.update_at(&path, |r| r.favorites.clear()).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{");
-        assert_eq!(first.favorites.len(), 1);
+        assert!(first.favorite(&record.text));
+    }
+
+    #[test]
+    fn only_lookup_keys_survive_closing_the_records_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::load_at(&path).unwrap();
+        let mut record = Record {
+            text: "one".into(),
+            translation: Some("译文".repeat(4096)),
+            source: "en".into(),
+            target: "zh".into(),
+            timestamp: "2026".into(),
+        };
+        store
+            .update_at(&path, |r| {
+                r.favorites.push(record.clone());
+                r.remember(record.clone());
+                record.text = "two".into();
+                record.translation = None;
+                r.remember(record);
+            })
+            .unwrap();
+        let mut store = Store::load_at(&path).unwrap();
+        assert!(store.page.is_none() && store.favorite("one"));
+        assert!(!store.pending("one") && store.pending("two"));
+        let id = store.begin_open().unwrap();
+        store.finish_open(id, read(&path).map(Arc::new)).unwrap();
+        assert!(store.favorites.is_empty() && store.pending.is_empty());
+        assert!(store.favorite("one") && store.pending("two"));
+        assert_eq!(store.list(true)[1].translation, Some("译文".repeat(4096)));
+        let export = store.snapshot().unwrap();
+        store.close();
+        let first = store.begin_open().unwrap();
+        store.close();
+        let second = store.begin_open().unwrap();
+        store.finish_open(first, Ok(export.clone())).unwrap();
+        assert!(store.loading() && store.page.is_none());
+        store
+            .update_at(&path, |r| r.history[0].translation = Some("二".into()))
+            .unwrap();
+        store.finish_open(second, Ok(export.clone())).unwrap();
+        assert_eq!(store.list(true)[0].translation.as_deref(), Some("二"));
+        assert!(export.list(true)[0].translation.is_none());
+        store.close();
+        assert!(store.page.is_none() && store.favorite("one"));
+        assert!(!store.pending("two"));
     }
 
     #[test]

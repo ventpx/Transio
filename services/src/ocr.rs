@@ -14,8 +14,10 @@ struct EncodedImage {
 }
 
 impl EncodedImage {
-    fn data_url(self) -> String {
-        format!("data:{};base64,{}", self.mime, self.data)
+    fn data_url(mut self) -> String {
+        self.data
+            .insert_str(0, &format!("data:{};base64,", self.mime));
+        self.data
     }
 }
 
@@ -49,6 +51,7 @@ async fn encode(path: &Path, max_bytes: usize) -> Result<EncodedImage> {
             .write_to(&mut Cursor::new(&mut data), ImageFormat::Png)
             .map_err(|_| invalid())?;
         let mime = if data.len() <= max_bytes {
+            drop(image);
             "image/png"
         } else {
             data.clear();
@@ -60,9 +63,13 @@ async fn encode(path: &Path, max_bytes: usize) -> Result<EncodedImage> {
             }
             "image/jpeg"
         };
+        // Leave space for the optional data URL prefix without reallocating the image.
+        let mut encoded =
+            String::with_capacity(data.len().div_ceil(3) * 4 + "data:image/jpeg;base64,".len());
+        STANDARD.encode_string(data, &mut encoded);
         Ok(EncodedImage {
             mime,
-            data: STANDARD.encode(data),
+            data: encoded,
         })
     })
     .await
@@ -162,6 +169,7 @@ pub async fn youdao_cloud_ocr(path: &Path, account: &str, key: &str) -> Result<Y
             ("docType", "json"),
             ("render", "0"),
         ]);
+    drop(image);
     parse(&request_json(request).await?)
 }
 

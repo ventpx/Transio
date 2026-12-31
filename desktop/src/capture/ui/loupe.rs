@@ -17,6 +17,7 @@ pub(super) struct State {
 
 struct Sample<'a> {
     bytes: &'a [u8],
+    stride: u32,
     w: u32,
     h: u32,
     x: u32,
@@ -27,7 +28,7 @@ impl Sample<'_> {
     fn rgb(&self, dx: i32, dy: i32) -> [u8; 3] {
         let x = self.x.saturating_add_signed(dx).min(self.w - 1);
         let y = self.y.saturating_add_signed(dy).min(self.h - 1);
-        let i = (y as usize * self.w as usize + x as usize) * 4;
+        let i = (y as usize * self.stride as usize + x as usize) * 4;
         [self.bytes[i], self.bytes[i + 1], self.bytes[i + 2]]
     }
     fn value(&self, hex: bool) -> String {
@@ -73,6 +74,7 @@ impl Loupe<'_> {
                 );
                 Some(Sample {
                     bytes: image,
+                    stride: w,
                     w,
                     h,
                     x,
@@ -84,7 +86,7 @@ impl Loupe<'_> {
                 if !area.contains(point) {
                     return None;
                 }
-                let (w, h) = s.base.dimensions();
+                let (w, h) = s.dimensions();
                 let size = Size::new(w as f32 + pad * 2., h as f32 + pad * 2.);
                 let offset = if s.zoom > 1. { s.offset } else { Vector::ZERO };
                 let relative = point - area.position() + offset;
@@ -100,8 +102,13 @@ impl Loupe<'_> {
                     && *pad == 0.
                     && s.editor.design.style.radius() == 0
                 {
+                    let stride = s.base.width();
+                    let start = s
+                        .source_crop()
+                        .map_or(0, |r| (r.y as usize * stride as usize + r.x as usize) * 4);
                     return Some(Sample {
-                        bytes: &s.base,
+                        bytes: &s.base.as_raw()[start..],
+                        stride,
                         w,
                         h,
                         x: coordinates.0,
@@ -125,6 +132,7 @@ impl Loupe<'_> {
                 }
                 Some(Sample {
                     bytes: pixels,
+                    stride: *width,
                     w: *width,
                     h: *height,
                     x,
@@ -134,6 +142,63 @@ impl Loupe<'_> {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn scaled_selection_shares_the_screen_but_samples_and_exports_only_the_crop() {
+    let mut studio = Studio::default();
+    let cfg = Config {
+        enabled: true,
+        ..Default::default()
+    };
+    let pixels = Arc::new(RgbaImage::from_fn(2400, 160, |x, y| {
+        ::image::Rgba([x as u8, y as u8, (x + y) as u8, 255])
+    }));
+    let screen = Screen {
+        monitor: 0,
+        bounds: Rectangle::with_size(Size::new(1200., 80.)),
+        pixels: pixels.clone(),
+        windows: vec![],
+    };
+    let rect = Rectangle::new(Point::new(15., 10.), Size::new(1150., 50.));
+    let original = screen.crop(rect).selection(&pixels).unwrap();
+    let _ = studio.update(
+        Action::Loaded(Ok(Some(Source::Screens(vec![screen])))),
+        &cfg,
+    );
+    let id = *studio.screens.keys().next().unwrap();
+    let _ = studio.update(Action::Chosen(id, rect), &cfg);
+    let s = studio.session.as_mut().unwrap();
+    assert!(s.scale < 1. && Arc::ptr_eq(&s.base, &pixels));
+    assert_eq!(s.dimensions(), original.dimensions());
+    let expected = Session::build_preview(&original, s.scale, None);
+    assert_eq!(s.preview.as_ref().unwrap().pixels, expected.pixels);
+    let loupe = Loupe::Image(s, Language(false), rect, 0.5, 0.);
+    let sample = loupe.sample(rect.position()).unwrap();
+    assert_eq!(sample.rgb(-1, -1), [30, 20, 50]);
+    assert_eq!(sample.rgb(1, 1), [31, 21, 52]);
+    let result = Export {
+        output: Output::Copy,
+        base: s.base.clone(),
+        crop: s.source_crop(),
+        source: None,
+        design: s.editor.design.clone(),
+        wall: None,
+        endpoint: String::new(),
+        history: false,
+    }
+    .run()
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.img, original);
+    s.recrop(Rectangle::new(rect.position(), Size::new(400., 50.)), true)
+        .unwrap();
+    assert!(s.source_crop().is_none());
+    assert_eq!(s.base.dimensions(), (800, 100));
+    s.recrop(rect, true).unwrap();
+    assert!(Arc::ptr_eq(&s.base, &pixels));
+    assert_eq!(s.preview.as_ref().unwrap().pixels, expected.pixels);
 }
 
 fn origin(p: Point, b: Size) -> Point {

@@ -1,9 +1,46 @@
 use super::*;
 
+pub(super) struct Preview<'a> {
+    pub area: Rectangle,
+    pub render: Option<&'a Handle>,
+    pub radius: f32,
+}
+
+impl canvas::Program<Action, Theme> for Preview<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &Theme,
+        b: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, b.size());
+        let art = self.area;
+        if let Some(render) = self.render {
+            // Only shade the desktop outside the image and under its corners.
+            let inset = (self.radius + 1.).min(art.width.min(art.height) * 0.5);
+            dim(&mut frame, art.shrink(inset), b.size());
+            frame.draw_image(
+                art,
+                iced::advanced::image::Image::new(render.clone())
+                    .filter_method(image::FilterMethod::Nearest)
+                    .snap(true),
+            );
+        } else {
+            dim(&mut frame, art, b.size());
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 pub(super) struct Handles<'a> {
     pub screen: &'a Screen,
     pub rect: Rectangle,
     pub area: Rectangle,
+    pub viewport: Size,
     pub resizing: Option<Rectangle>,
 }
 
@@ -89,7 +126,12 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
         let iced::Event::Mouse(event) = event else {
             return None;
         };
-        let publish = |r, done| {
+        let publish = |edge: Edge, delta: iced::Vector, done| {
+            let delta = iced::Vector::new(
+                delta.x * self.rect.width / self.viewport.width,
+                delta.y * self.rect.height / self.viewport.height,
+            );
+            let r = edge.resize(self.rect, delta, self.screen.bounds.size());
             Some(canvas::Action::publish(Action::Change(Edit::Resize(r, done))).and_capture())
         };
         match event {
@@ -97,15 +139,7 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
                 let p = local(mouse::Cursor::Available(*position), b)?;
                 let previous = g.pointer.replace(p);
                 if let Some((start, edge)) = g.anchor {
-                    let delta = p - start;
-                    let delta = iced::Vector::new(
-                        delta.x * self.rect.width / self.area.width,
-                        delta.y * self.rect.height / self.area.height,
-                    );
-                    return publish(
-                        edge.resize(self.rect, delta, self.screen.bounds.size()),
-                        false,
-                    );
+                    return publish(edge, p - start, false);
                 }
                 if self.hit(p).is_some() || previous.and_then(|p| self.hit(p)).is_some() {
                     return Some(canvas::Action::request_redraw());
@@ -119,14 +153,7 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
             mouse::Event::ButtonReleased(mouse::Button::Left) if g.anchor.is_some() => {
                 let (start, edge) = g.anchor.take()?;
                 let delta = g.pointer.take().unwrap_or(start) - start;
-                let delta = iced::Vector::new(
-                    delta.x * self.rect.width / self.area.width,
-                    delta.y * self.rect.height / self.area.height,
-                );
-                return publish(
-                    edge.resize(self.rect, delta, self.screen.bounds.size()),
-                    true,
-                );
+                return publish(edge, delta, true);
             }
             _ => {}
         }
@@ -141,10 +168,7 @@ impl canvas::Program<Action, Theme> for Handles<'_> {
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, b.size());
-        let r = self.resizing.unwrap_or(self.area);
-        if self.resizing.is_some() {
-            dim(&mut frame, r, b.size());
-        }
+        let r = self.area;
         selection_outline(&mut frame, r);
         let hover = cursor.position_in(b).and_then(|p| self.hit(p));
         let active = g.anchor.map(|(_, edge)| edge).or(hover);

@@ -151,8 +151,9 @@ pub enum Action {
     Preview(
         Id,
         Option<Rectangle>,
-        Result<(Handle, PreviewLayer), String>,
+        Result<Box<(Handle, PreviewLayer)>, String>,
     ),
+    ResizePreview(Id, Rectangle, Result<Handle, String>),
     WallpaperFound(Id, Option<wallpaper::Asset>),
     Wallpaper(Id, Option<Arc<RgbaImage>>),
     Output(Output),
@@ -198,6 +199,7 @@ enum WallpaperState {
 #[derive(Clone, Debug)]
 pub struct PreviewLayer {
     pixels: Arc<RgbaImage>,
+    crop: Option<Region>,
     marks: Vec<document::Mark>,
     opaque: Option<bool>,
     strokes: [Option<(document::Mark, Arc<RgbaImage>)>; 2],
@@ -208,6 +210,7 @@ impl PreviewLayer {
     fn plain(pixels: Arc<RgbaImage>) -> Self {
         Self {
             pixels,
+            crop: None,
             marks: Vec::new(),
             opaque: None,
             strokes: Default::default(),
@@ -236,7 +239,7 @@ impl PreviewLayer {
     ) -> (Handle, Self) {
         self.full_render = None;
         if !design.marks.starts_with(&self.marks) {
-            self = Session::build_preview(base, scale);
+            self = Session::build_preview(base, scale, self.crop);
         }
         if let Some(index) = dragging
             && index > self.marks.len()
@@ -301,6 +304,7 @@ impl PreviewLayer {
 
 struct Session {
     id: Id,
+    // Scaled selections share the frozen screen and defer the full-size crop.
     base: Arc<RgbaImage>,
     preview: Option<PreviewLayer>,
     painting: bool,
@@ -362,8 +366,30 @@ impl Session {
             move |wall| Action::Wallpaper(id, wall),
         )
     }
+    fn selection_base(screen: &Arc<RgbaImage>, r: Region) -> Result<Arc<RgbaImage>, String> {
+        if r.w > 0 && r.h > 0 && Self::preview_scale((r.w, r.h), Some(r)) < 1. {
+            Ok(screen.clone())
+        } else {
+            r.selection(screen)
+        }
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.region.map_or(self.base.dimensions(), |r| (r.w, r.h))
+    }
+
+    fn source_crop(&self) -> Option<Region> {
+        self.region.filter(|r| (r.w, r.h) != self.base.dimensions())
+    }
+
     fn preview(base: &Arc<RgbaImage>, region: Option<Region>) -> (PreviewLayer, f32) {
-        let (w, h) = base.dimensions();
+        let size = region.map_or(base.dimensions(), |r| (r.w, r.h));
+        let scale = Self::preview_scale(size, region);
+        let crop = region.filter(|_| size != base.dimensions());
+        (Self::build_preview(base, scale, crop), scale)
+    }
+
+    fn preview_scale((w, h): (u32, u32), region: Option<Region>) -> f32 {
         let mut scale = (1700. / w as f32).min(3000. / h as f32).min(1.);
         // At native size the compositor can read the original pixels directly.
         // Bound both the extra work per stroke and the size of a single layer.
@@ -375,11 +401,11 @@ impl Session {
         {
             scale = 1.;
         }
-        (Self::build_preview(base, scale), scale)
+        scale
     }
 
-    fn build_preview(base: &Arc<RgbaImage>, scale: f32) -> PreviewLayer {
-        let (w, h) = base.dimensions();
+    fn build_preview(base: &Arc<RgbaImage>, scale: f32, crop: Option<Region>) -> PreviewLayer {
+        let (w, h) = crop.map_or(base.dimensions(), |r| (r.w, r.h));
         let preview = if scale < 1. {
             use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
             let mut pixels = RgbaImage::new(
@@ -390,14 +416,20 @@ impl Session {
             let options = ResizeOptions::new()
                 .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
                 .use_alpha(false);
+            let (x, y) = crop.map_or((0, 0), |r| (r.x, r.y));
+            let view = fast_image_resize::images::CroppedImage::new(base.as_ref(), x, y, w, h)
+                .expect("selection within frozen screen");
             Resizer::new()
-                .resize(base.as_ref(), &mut pixels, &options)
+                .resize(&view, &mut pixels, &options)
                 .expect("valid nonempty RGBA preview");
             Arc::new(pixels)
         } else {
             base.clone()
         };
-        PreviewLayer::plain(preview)
+        PreviewLayer {
+            crop,
+            ..PreviewLayer::plain(preview)
+        }
     }
 
     fn release_drag_layer(&mut self) {
@@ -416,6 +448,61 @@ impl Session {
         }
     }
 
+    fn plain(&self) -> bool {
+        self.editor
+            .design
+            .unchanged(self.editor.wallpaper.is_some())
+    }
+
+    fn position_marks(design: &mut document::Design, old: Region, new: Region) {
+        design.selection = Some(new.rect);
+        if (old.x, old.y) == (new.x, new.y) {
+            return;
+        }
+        let delta = iced::Vector::new(old.x as f32 - new.x as f32, old.y as f32 - new.y as f32);
+        for m in &mut design.marks {
+            for p in Arc::make_mut(&mut m.points) {
+                *p += delta;
+            }
+        }
+    }
+
+    // Sample directly from the frozen desktop. A draft never becomes an
+    // editable layer or an export source, even when the selection is small.
+    fn resize_preview(
+        screen: &RgbaImage,
+        old: Region,
+        new: Region,
+        mut design: document::Design,
+        wall: Option<&RgbaImage>,
+    ) -> Result<Handle, String> {
+        use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+        Self::position_marks(&mut design, old, new);
+        // Bound the drag raster, including large margins on small crops.
+        let style = design.style.available(wall.is_some());
+        let margin = 2 * style.padding_at(1.);
+        let scale = (1280. / (new.w.max(new.h) + margin) as f32).min(1.);
+        let w = (new.w as f32 * scale).round().max(1.) as u32;
+        let h = (new.h as f32 * scale).round().max(1.) as u32;
+        let margin = 2 * style.padding_at(scale);
+        let mut bytes = Vec::with_capacity(((w + margin) * (h + margin) * 4) as usize);
+        bytes.resize((w * h * 4) as usize, 0);
+        let mut pixels = RgbaImage::from_raw(w, h, bytes).expect("matching draft size");
+        let options = ResizeOptions::new()
+            .crop(new.x.into(), new.y.into(), new.w.into(), new.h.into())
+            .resize_alg(ResizeAlg::Interpolation(FilterType::Bilinear))
+            .use_alpha(false);
+        Resizer::new()
+            .resize(screen, &mut pixels, &options)
+            .map_err(err)?;
+        let frame = design.render_owned(pixels, scale, wall);
+        Ok(Handle::from_rgba(
+            frame.width(),
+            frame.height(),
+            frame.into_raw(),
+        ))
+    }
+
     // Undo stores geometry, never another screen bitmap. Moving the top
     // left edge changes the local origin, not the marks' screen positions.
     fn recrop(&mut self, rect: Rectangle, record: bool) -> Result<(), String> {
@@ -426,24 +513,20 @@ impl Session {
             return Ok(());
         }
         let new = overlay.screen.crop(rect);
-        let base = new.selection(&overlay.screen.pixels)?;
+        let base = Self::selection_base(&overlay.screen.pixels, new)?;
         if record {
             self.editor.finish();
             self.editor.checkpoint();
-            let delta = iced::Vector::new(old.x as f32 - new.x as f32, old.y as f32 - new.y as f32);
-            for m in &mut self.editor.design.marks {
-                for p in Arc::make_mut(&mut m.points) {
-                    *p += delta;
-                }
-            }
-            self.editor.design.selection = Some(rect);
+            Self::position_marks(&mut self.editor.design, old, new);
         }
         self.region = Some(new);
-        let (preview, scale) = Self::preview(&base, Some(new));
-        self.render = handle(&preview.pixels);
-        self.preview = Some(preview);
-        self.scale = scale;
+        self.scale = Self::preview_scale((new.w, new.h), Some(new));
+        // Keep the last styled frame visible while the worker builds the
+        // definitive preview. Plain crops can display the source immediately.
         self.base = base;
+        self.preview = self
+            .plain()
+            .then(|| Self::build_preview(&self.base, self.scale, self.source_crop()));
         self.reader = Default::default();
         self.zoom = 1.;
         Ok(())
@@ -463,12 +546,32 @@ impl Session {
             return Task::none();
         }
         self.dirty = false;
-        if let Some(preview) = &mut self.preview
+        if let (Some(rect), Some(old), Some(overlay)) = (self.resizing, self.region, &self.backdrop)
+        {
+            if self.plain() {
+                return Task::none();
+            }
+            self.preview = None;
+            self.painting = true;
+            let id = self.id;
+            let screen = overlay.screen.pixels.clone();
+            let new = overlay.screen.crop(rect);
+            let design = self.editor.design.clone();
+            let wall = self.editor.wallpaper.clone();
+            return Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        Self::resize_preview(&screen, old, new, design, wall.as_deref())
+                    })
+                    .await
+                    .map_err(err)?
+                },
+                move |frame| Action::ResizePreview(id, old.rect, frame),
+            );
+        }
+        if self.plain()
+            && let Some(preview) = &mut self.preview
             && preview.marks.is_empty()
-            && self
-                .editor
-                .design
-                .unchanged(self.editor.wallpaper.is_some())
         {
             preview.full_render = None;
             self.render = handle(&preview.pixels);
@@ -494,17 +597,18 @@ impl Session {
             design.marks.remove(i);
         }
         let crop = design.selection;
+        let source_crop = self.source_crop();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     preview
-                        .unwrap_or_else(|| Self::build_preview(&base, scale))
+                        .unwrap_or_else(|| Self::build_preview(&base, scale, source_crop))
                         .render(&base, scale, design, dragging, wall.as_deref())
                 })
                 .await
                 .map_err(err)
             },
-            move |frame| Action::Preview(id, crop, frame),
+            move |frame| Action::Preview(id, crop, frame.map(Box::new)),
         )
     }
     fn edit(&mut self, e: Edit) -> Result<(), String> {
@@ -1025,9 +1129,8 @@ impl Studio {
                     return Ok(none);
                 };
                 let region = overlay.screen.crop(r);
-                let img = region.selection(&overlay.screen.pixels)?;
                 if self.picking {
-                    let [r, g, b, _] = img.get_pixel(0, 0).0;
+                    let [r, g, b, _] = region.selection(&overlay.screen.pixels)?.get_pixel(0, 0).0;
                     return Ok(self
                         .close_screens()
                         .chain(Task::done(A::Sampled(Some(format!(
@@ -1035,6 +1138,7 @@ impl Studio {
                         ))))));
                 }
                 // Keep the active screen frozen in place and dismiss only its peers.
+                let img = Session::selection_base(&overlay.screen.pixels, region)?;
                 let backdrop = self
                     .screens
                     .remove(&id)
@@ -1083,10 +1187,8 @@ impl Studio {
                     let down = matches!(edit, Edit::Down(..));
                     let marks = s.editor.design.marks.len();
                     let repaint = match edit {
-                        Edit::Toggle(_)
-                        | Edit::Zoom(_)
-                        | Edit::Resize(_, false)
-                        | Edit::Text(_) => false,
+                        Edit::Toggle(_) | Edit::Zoom(_) | Edit::Text(_) => false,
+                        Edit::Resize(rect, false) => s.resizing != Some(rect) && !s.plain(),
                         Edit::Tool(_) | Edit::GrabText(_) => s.typing,
                         Edit::Down(..) if s.editor.tool == Tool::Select => s.typing,
                         Edit::Up => s
@@ -1154,13 +1256,26 @@ impl Studio {
                     }
                 }
             }
+            A::ResizePreview(id, original, frame) => {
+                if let Some(s) = &mut self.session
+                    && s.id == id
+                {
+                    s.painting = false;
+                    if s.resizing.is_some() && s.editor.design.selection == Some(original) {
+                        s.render = frame?;
+                    }
+                    if s.dirty {
+                        return Ok(s.repaint());
+                    }
+                }
+            }
             A::Preview(id, crop, frame) => {
                 if let Some(s) = &mut self.session
                     && s.id == id
                 {
                     s.painting = false;
                     if crop == s.editor.design.selection {
-                        let (handle, layer) = frame?;
+                        let (handle, layer) = *frame?;
                         s.render = handle;
                         if !s.busy {
                             s.preview = Some(layer);
@@ -1196,13 +1311,14 @@ impl Studio {
                     .preview
                     .take()
                     .and_then(|p| p.matching_render(&s.editor.design));
-                let (base, design) = match completed {
-                    Some(image) => (image, document::Design::default()),
-                    None => (s.base.clone(), s.editor.design.clone()),
+                let (base, crop, design) = match completed {
+                    Some(image) => (image, None, document::Design::default()),
+                    None => (s.base.clone(), s.source_crop(), s.editor.design.clone()),
                 };
                 let job = Export {
                     output,
                     base,
+                    crop,
                     source: s.path.clone(),
                     design,
                     wall: s.editor.wallpaper.clone(),
@@ -1355,6 +1471,10 @@ impl Studio {
                 }
                 let layout = floating_ui::Layout::new(region)
                     .ok_or("Leave room around the selection. / 请在选区旁留出预览空间。")?;
+                let base = match s.source_crop() {
+                    Some(r) => r.selection(&s.base)?,
+                    None => s.base.clone(),
+                };
                 let (id, controls) = floating_ui::open(layout.controls, false);
                 let (preview, thumb) =
                     floating_ui::open(layout.thumbnail(region.w, region.h), false);
@@ -1371,14 +1491,16 @@ impl Studio {
                     layout,
                     edges,
                     region,
-                    stitcher: Arc::new(Mutex::new(scroll::Stitcher::new(s.base.as_ref().clone()))),
                     thumbnail: handle(
                         s.preview
                             .as_ref()
                             .filter(|p| p.marks.is_empty())
-                            .map_or(&s.base, |p| &p.pixels),
+                            .map_or(&base, |p| &p.pixels),
                     ),
-                    height: s.base.height(),
+                    height: base.height(),
+                    stitcher: Arc::new(Mutex::new(scroll::Stitcher::new(Arc::unwrap_or_clone(
+                        base,
+                    )))),
                     status: scroll::Outcome::Still,
                     busy: false,
                     finish: false,
@@ -1593,7 +1715,13 @@ mod tests {
         ed.motion(Point::new(105., 70.));
         ed.finish();
         let render = |design: &document::Design, scale| {
-            Session::build_preview(&base, scale).render(&base, scale, design.clone(), None, None)
+            Session::build_preview(&base, scale, None).render(
+                &base,
+                scale,
+                design.clone(),
+                None,
+                None,
+            )
         };
         let (frame, layer) = render(&ed.design, 1.);
         let ready = layer.matching_render(&ed.design).unwrap();
@@ -1676,7 +1804,7 @@ mod tests {
         }));
         for scale in [1., 0.61] {
             for tool in [Tool::Pen, Tool::Highlight, Tool::Mosaic] {
-                let mut layer = Session::build_preview(&base, scale);
+                let mut layer = Session::build_preview(&base, scale, None);
                 let mut ed = Editor::new(5.);
                 ed.tool = tool;
                 ed.start(Point::new(35., 74.), 0.);

@@ -159,9 +159,9 @@ impl Parts {
             .map(Option::unwrap_or_default)
     }
 
-    pub(super) fn image(&self) -> Result<Vec<u8>, ApiError> {
+    pub(super) fn image(&self) -> Result<Bytes, ApiError> {
         match self.required("imageData")? {
-            Value::Single(bytes) => Ok(bytes.to_vec()),
+            Value::Single(bytes) => Ok(bytes.clone()),
             Value::Array(items) => items
                 .iter()
                 .enumerate()
@@ -170,7 +170,8 @@ impl Parts {
                         .parse()
                         .map_err(|_| invalid_number(&format!("imageData.{i}"), "UInt8"))
                 })
-                .collect(),
+                .collect::<Result<Vec<u8>, _>>()
+                .map(Bytes::from),
             value => Err(not_array("imageData", value)),
         }
     }

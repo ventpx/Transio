@@ -85,6 +85,7 @@ impl Reader {
 impl Session {
     fn recognize(&mut self, language: String) -> Task<Message> {
         let base = self.base.clone();
+        let crop = self.source_crop();
         let id = Id::unique();
         self.reader.run(
             id,
@@ -93,6 +94,10 @@ impl Session {
                     tokio::task::spawn_blocking(move || {
                         let dir = tempfile::tempdir().map_err(err)?;
                         let file = dir.path().join("selection.png");
+                        let base = match crop {
+                            Some(r) => r.selection(&base)?,
+                            None => base,
+                        };
                         base.save(&file).map_err(err)?;
                         transio_platform::preview_image(&file, &language).map(Arc::new)
                     })

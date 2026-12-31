@@ -149,6 +149,17 @@ pub(super) fn viewport(
     )
 }
 
+fn preview_bounds(area: Rectangle, pixels: Size, scale: f32) -> Rectangle {
+    let width = pixels.width * scale;
+    let height = pixels.height * scale;
+    Rectangle {
+        x: area.center_x() - width * 0.5,
+        y: area.center_y() - height * 0.5,
+        width,
+        height,
+    }
+}
+
 fn toolbar_position(size: Size, art: Rectangle, width: f32) -> Point {
     let below = art.y + art.height + GAP;
     let y = if below + BAR_HEIGHT + GAP <= size.height {
@@ -646,15 +657,11 @@ impl Studio {
         } else {
             d.padding as f32
         };
-        let pixels = Size::new(
-            s.base.width() as f32 + pad * 2.,
-            s.base.height() as f32 + pad * 2.,
-        );
+        let (width, height) = s.dimensions();
+        let pixels = Size::new(width as f32 + pad * 2., height as f32 + pad * 2.);
         let selection = s.region.map(|r| r.rect);
         responsive(move |size| {
             let (area, scale) = viewport(size, selection, pixels, s.zoom);
-            // The stage centers the padded preview. Keep the handles and toolbar
-            // on the actual selection even when the preview is narrower or shorter.
             let writing = s.editing_text().map(|mark| {
                 let pos = mark.points[0];
                 let font = (mark.width * 6. * scale).clamp(10., 200.);
@@ -727,7 +734,7 @@ impl Studio {
                 art = art.push(input);
             }
             if s.reader.open && !s.reader.translated {
-                art = art.push(reading::lines(&s.reader, s.base.dimensions(), scale, pad));
+                art = art.push(reading::lines(&s.reader, s.dimensions(), scale, pad));
             }
             let content = container(art)
                 .center_x((pixels.width * scale).max(area.width))
@@ -749,7 +756,6 @@ impl Studio {
                     .width(Fill)
                     .height(Fill);
                 if s.resizing.is_some() {
-                    // Handles shades only the area outside the live selection.
                     screen.into()
                 } else {
                     stack![
@@ -764,16 +770,42 @@ impl Studio {
                     .on_press(Action::Drag(s.id))
                     .into()
             };
+            // Keep pointer deltas relative to the original viewport. The visible
+            // frame follows the centered, padded image, including during a drag.
+            let (frame, fit) = if let (Some(rect), Some(overlay)) = (s.resizing, &s.backdrop)
+                && !s.plain()
+            {
+                let region = overlay.screen.crop(rect);
+                let live = Size::new(region.w as f32 + 2. * pad, region.h as f32 + 2. * pad);
+                let fit = (rect.width / live.width).min(rect.height / live.height);
+                (preview_bounds(rect, live, fit), fit)
+            } else if pad > 0. && s.zoom == 1. {
+                (preview_bounds(area, pixels, scale), scale)
+            } else {
+                (s.resizing.unwrap_or(area), scale)
+            };
             let available = (size.width - GAP * 2.).max(24.);
             let (toolbar, width) = s.toolbar(lang, dark, !p.endpoint.is_empty(), available);
-            let mut at = toolbar_position(size, s.resizing.unwrap_or(area), width);
+            let mut at = toolbar_position(size, frame, width);
             if selection.is_none() || s.zoom > 1. {
                 at.x = ((size.width - width) * 0.5).round();
             }
-            let stage: Ui = if s.resizing.is_none() {
-                pin(stage).position(area.position()).into()
+            let stage: Ui = if s.resizing.is_some() {
+                let radius = if d.background == Background::None {
+                    d.radius()
+                } else {
+                    d.outer_radius
+                };
+                canvas(resize::Preview {
+                    area: frame,
+                    render: (!s.plain()).then_some(&s.render),
+                    radius: radius as f32 * fit,
+                })
+                .width(Fill)
+                .height(Fill)
+                .into()
             } else {
-                space().width(Fill).height(Fill).into()
+                pin(stage).position(area.position()).into()
             };
             let mut layers = stack![background, stage];
             if let (Some(overlay), Some(rect)) = (&s.backdrop, selection)
@@ -784,7 +816,8 @@ impl Studio {
                     canvas(resize::Handles {
                         screen: &overlay.screen,
                         rect,
-                        area,
+                        area: frame,
+                        viewport: area.size(),
                         resizing: s.resizing,
                     })
                     .width(Fill)
@@ -792,7 +825,8 @@ impl Studio {
                 );
             }
             layers = layers.push(pin(toolbar).position(at));
-            if s.resizing.is_some() {
+            let area = frame;
+            if s.resizing.is_some() && s.panel != Some(Panel::Style) {
                 return layers.into();
             }
             if s.reader.open {
@@ -842,6 +876,10 @@ impl Studio {
                 } else {
                     at.y + BAR_HEIGHT + GAP
                 };
+                // Keep the style choices visible unless they would cover a handle.
+                if s.resizing.is_some() && y < area.y + area.height && y + BAR_HEIGHT > area.y {
+                    return layers.into();
+                }
                 let right = (at.x + width).max(available.min(width.max(810.)) + GAP);
                 let padding = if s.panel == Some(Panel::Color) || s.busy || self.notice.is_some() {
                     [5, 12]
@@ -853,7 +891,12 @@ impl Studio {
             }
             // The read-only loupe stays above both bars without shifting the
             // handles' canvas state when a resize starts.
-            if !s.busy && !s.typing && s.panel != Some(Panel::Color) && ed.tool == Tool::Select {
+            if s.resizing.is_none()
+                && !s.busy
+                && !s.typing
+                && s.panel != Some(Panel::Color)
+                && ed.tool == Tool::Select
+            {
                 layers = layers.push(
                     canvas(loupe::Loupe::Image(s, lang, area, scale, pad))
                         .width(Fill)

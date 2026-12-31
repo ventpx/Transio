@@ -16,7 +16,13 @@ pub struct Dictionary {
     mdx: MdxFile,
     resources: crate::resources::Resources,
     stylesheet: Option<String>,
-    headwords: OnceLock<Vec<(String, String)>>,
+    headwords: OnceLock<Box<[Headword]>>,
+}
+
+struct Headword {
+    key: Box<str>,
+    // Most dictionary keys are already normalized.
+    original: Option<Box<str>>,
 }
 
 impl Dictionary {
@@ -155,7 +161,7 @@ impl Dictionary {
         }
     }
 
-    fn indexed_headwords(&self) -> Result<&[(String, String)]> {
+    fn indexed_headwords(&self) -> Result<&[Headword]> {
         if let Some(words) = self.headwords.get() {
             return Ok(words);
         }
@@ -163,12 +169,14 @@ impl Dictionary {
         let mut seen = HashSet::new();
         for entry in self.mdx.keys() {
             let original = entry?.into_key();
-            let normalized = self.normalized(original.trim());
-            if seen.insert(normalized.clone()) {
-                words.push((original, normalized));
+            let key = self.normalized(original.trim()).into_boxed_str();
+            if seen.insert(key.clone()) {
+                let original = (original != key.as_ref()).then(|| original.into_boxed_str());
+                words.push(Headword { key, original });
             }
         }
-        Ok(self.headwords.get_or_init(|| words))
+        drop(seen);
+        Ok(self.headwords.get_or_init(|| words.into_boxed_slice()))
     }
 
     // Match the first usable result among the original eight candidates.
@@ -179,12 +187,14 @@ impl Dictionary {
         let mut seen = Vec::with_capacity(8);
         let mut distance = Fuzzy::new(&query);
         for pass in 0..3 {
-            for (word, key) in words {
+            for entry in words {
+                let key = entry.key.as_ref();
                 let matches = match pass {
                     0 => key.starts_with(&query),
                     1 => key.contains(&query),
                     _ => distance.matches(key),
                 };
+                let word = entry.original.as_deref().unwrap_or(key);
                 if !matches || seen.contains(&word) {
                     continue;
                 }

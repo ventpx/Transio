@@ -214,14 +214,17 @@ impl Content {
         }
     }
 
-    pub(super) fn image(&self) -> Result<Vec<u8>, ApiError> {
+    pub(super) fn image(&self) -> Result<Bytes, ApiError> {
         match self {
             Self::Multipart(parts) => parts.image(),
-            Self::Json(_) => STANDARD.decode(self.required("imageData")?).map_err(|_| {
-                ApiError::bad(
-                    "Data corrupted at path 'imageData'. Encountered Data is not valid Base64.",
-                )
-            }),
+            Self::Json(_) => STANDARD
+                .decode(self.required("imageData")?)
+                .map(Bytes::from)
+                .map_err(|_| {
+                    ApiError::bad(
+                        "Data corrupted at path 'imageData'. Encountered Data is not valid Base64.",
+                    )
+                }),
             Self::Form(values) => values
                 .get("imageData")
                 .into_iter()
@@ -232,7 +235,8 @@ impl Content {
                     v.parse()
                         .map_err(|_| errors::form_type(&format!("imageData.{i}"), "UInt8"))
                 })
-                .collect(),
+                .collect::<Result<Vec<u8>, _>>()
+                .map(Bytes::from),
         }
     }
 

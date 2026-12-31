@@ -21,10 +21,11 @@ impl Entry {
     pub fn matches(&self, filter: Option<Kind>, stars: bool, query: &str) -> bool {
         filter.is_none_or(|k| k == self.kind)
             && (!stars || self.star)
-            && self
-                .value
-                .to_lowercase()
-                .contains(&query.trim().to_lowercase())
+            && (query.trim().is_empty()
+                || self
+                    .value
+                    .to_lowercase()
+                    .contains(&query.trim().to_lowercase()))
     }
 }
 #[derive(Default)]
@@ -53,8 +54,8 @@ impl Library {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).map_err(err)?;
         }
-        self.items = match fs::read(root.join("index.json")) {
-            Ok(data) => serde_json::from_slice(&data).map_err(err)?,
+        self.items = match fs::File::open(root.join("index.json")) {
+            Ok(file) => serde_json::from_reader(std::io::BufReader::new(file)).map_err(err)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(err(e)),
         };

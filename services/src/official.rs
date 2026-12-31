@@ -39,10 +39,25 @@ pub(super) fn claude_request(
     stream: bool,
 ) -> Result<reqwest::RequestBuilder> {
     let (system, items) = messages.split_first().ok_or(ServiceError::Response)?;
-    Ok(client.post("https://api.anthropic.com/v1/messages")
+    #[derive(serde::Serialize)]
+    struct Chat<'a> {
+        model: &'a str,
+        stream: bool,
+        max_tokens: u32,
+        system: &'a Value,
+        messages: &'a [Value],
+    }
+    Ok(client
+        .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")
-        .json(&json!({"model": model, "stream":stream,"max_tokens":32000,"system":system["content"],"messages":items})))
+        .json(&Chat {
+            model,
+            stream,
+            max_tokens: 32000,
+            system: &system["content"],
+            messages: items,
+        }))
 }
 
 pub(super) async fn claude(

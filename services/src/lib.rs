@@ -554,11 +554,17 @@ fn chat_request(
     if model.trim().is_empty() {
         return Err(ServiceError::Invalid("Select a model before translating."));
     }
-    let request = client.post(endpoint).json(&json!({
-        "model": model.trim(),
-        "stream": stream,
-        "messages": messages,
-    }));
+    #[derive(serde::Serialize)]
+    struct Chat<'a> {
+        model: &'a str,
+        stream: bool,
+        messages: Vec<serde_json::Value>,
+    }
+    let request = client.post(endpoint).json(&Chat {
+        model: model.trim(),
+        stream,
+        messages,
+    });
     let request = match key.filter(|key| !key.is_empty()) {
         Some(key) => request.bearer_auth(key),
         None => request,

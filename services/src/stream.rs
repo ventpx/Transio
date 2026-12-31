@@ -84,7 +84,7 @@ pub(crate) fn decode_stream(response: reqwest::Response) -> Result<ChatStream, S
                 yield ChatEvent::Done;
                 return;
             }
-            let value: Value =
+            let mut value: Value =
                 serde_json::from_str(&event.data).map_err(|_| ServiceError::Response)?;
             if !value.is_object() {
                 Err(ServiceError::Response)?;
@@ -128,19 +128,19 @@ pub(crate) fn decode_stream(response: reqwest::Response) -> Result<ChatStream, S
             if value["type"] == "ping" {
                 continue;
             }
-            let choices = value["choices"].as_array().ok_or(ServiceError::Response)?;
+            let choices = value.get_mut("choices").and_then(Value::as_array_mut).ok_or(ServiceError::Response)?;
             // A usage-only chunk can follow the last choice.
             let choice = choices
-                .iter()
+                .iter_mut()
                 .find(|c| c["index"].as_u64().unwrap_or(0) == 0);
-            let content = choice
-                .and_then(|c| c["delta"]["content"].as_str())
-                .map(str::to_owned);
-            let finish = choice.is_some_and(|c| c["finish_reason"].is_string());
+            let finish = choice.as_ref().is_some_and(|c| c["finish_reason"].is_string());
+            let content = choice.and_then(|c| take_string(c.get_mut("delta")?, "content"));
+            let model = take_string(&mut value, "model");
+            drop(value);
             finished |= finish;
             yield ChatEvent::Chunk {
                 raw: event.data,
-                model: value["model"].as_str().map(str::to_owned),
+                model,
                 content,
                 finished: finish,
             };
@@ -152,6 +152,13 @@ pub(crate) fn decode_stream(response: reqwest::Response) -> Result<ChatStream, S
         }
     };
     Ok(Box::pin(stream))
+}
+
+fn take_string(value: &mut Value, key: &str) -> Option<String> {
+    match value.get_mut(key)?.take() {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
 }
 
 /// Deliver translation text as it arrives. Other providers return their normal

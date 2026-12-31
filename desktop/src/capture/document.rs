@@ -640,6 +640,13 @@ impl Beautify {
         }
         self
     }
+    pub fn padding_at(self, scale: f32) -> u32 {
+        if self.background == Background::None {
+            0
+        } else {
+            (self.padding as f32 * scale).round() as u32
+        }
+    }
     pub fn radius(&self) -> u32 {
         self.radius
             .unwrap_or(if self.background == Background::None {
@@ -656,17 +663,15 @@ impl Design {
         self.marks.is_empty() && style.background == Background::None && style.radius() == 0
     }
 
-    fn annotated(&self, base: &RgbaImage, scale: f32, opaque: bool, capacity: usize) -> RgbaImage {
-        let (w, h) = base.dimensions();
-        let mut data = Vec::with_capacity(capacity);
-        data.extend_from_slice(base.as_raw());
+    fn annotated(&self, mut image: RgbaImage, scale: f32, opaque: bool) -> RgbaImage {
         // Screen pixels are normally opaque. Source-over marks and mosaic preserve
         // that property, so the pixmap's storage is already valid straight RGBA.
         if self.marks.is_empty() {
-            return RgbaImage::from_raw(w, h, data).expect("matching image size");
+            return image;
         }
         if !opaque {
-            for p in data
+            for p in image
+                .as_mut()
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
@@ -677,7 +682,6 @@ impl Design {
                 *p = [c.red(), c.green(), c.blue(), c.alpha()];
             }
         }
-        let image = RgbaImage::from_raw(w, h, data).expect("matching image size");
         let mut image = paint_premultiplied(image, &self.marks, scale);
         if !opaque {
             for p in image
@@ -698,17 +702,25 @@ impl Design {
 
     pub fn render(&self, base: &RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
         let (w, h) = base.dimensions();
+        let margin = 2 * self.style.available(wall.is_some()).padding_at(scale);
+        let mut data = Vec::with_capacity((w + margin) as usize * (h + margin) as usize * 4);
+        data.extend_from_slice(base.as_raw());
+        self.render_owned(
+            RgbaImage::from_raw(w, h, data).expect("matching image size"),
+            scale,
+            wall,
+        )
+    }
+
+    pub fn render_owned(&self, base: RgbaImage, scale: f32, wall: Option<&RgbaImage>) -> RgbaImage {
+        let (w, h) = base.dimensions();
         let style = self.style.available(wall.is_some());
         let opaque =
-            (!self.marks.is_empty() || style.background != Background::None) && is_opaque(base);
-        let pad = if style.background == Background::None {
-            0
-        } else {
-            (style.padding as f32 * scale).round() as u32
-        };
+            (!self.marks.is_empty() || style.background != Background::None) && is_opaque(&base);
+        let pad = style.padding_at(scale);
         let (ow, oh) = (w + 2 * pad, h + 2 * pad);
         let len = ow as usize * oh as usize * 4;
-        let mut image = self.annotated(base, scale, opaque, len);
+        let mut image = self.annotated(base, scale, opaque);
         if style.background == Background::None {
             round_corners(&mut image, style.radius() as f32 * scale);
             return image;
@@ -728,6 +740,7 @@ impl Design {
         // unread source pixels. Even with annotations only one full image is live.
         let mut pixels = image.into_raw();
         if pad != 0 {
+            pixels.reserve_exact(len - pixels.len());
             pixels.resize(len, 0);
             for y in (0..h).rev() {
                 let src = y as usize * w as usize * 4;

@@ -636,7 +636,7 @@ fn result<'a>(app: &'a App, pane: &'a Pane, i: usize, card: &'a Card) -> Ui<'a> 
                     speak_button(app, Message::SpeakResult(i)),
                     copy_button(app, pane, Some(i)),
                     if let Some(q) = &pane.request
-                        && app.records.favorites.iter().any(|r| r.text == q.text)
+                        && app.records.favorite(&q.text)
                     {
                         symbol(
                             app,
@@ -1113,11 +1113,7 @@ fn preferences(app: &App, wide: bool) -> Ui<'_> {
         contents = form::sections(app, p);
     }
     if app.section == Section::Records {
-        let records = if app.history_tab {
-            &app.records.history
-        } else {
-            &app.records.favorites
-        };
+        let records = app.records.list(app.history_tab);
         let segment = |history, title| {
             button(container(text(title).size(13)).center_x(Fill))
                 .padding([6, 10])
@@ -1178,7 +1174,9 @@ fn preferences(app: &App, wide: bool) -> Ui<'_> {
             .align_y(Alignment::Center)
         ]
         .spacing(12);
-        if matches.peek().is_none() {
+        if app.records.loading() {
+            contents = contents.push(text(l("Loading…", "正在加载…")).style(theme::caption));
+        } else if matches.peek().is_none() {
             let (title, hint) = if !needle.is_empty() {
                 (
                     l("No matches", "没有匹配的记录"),
@@ -1251,12 +1249,19 @@ fn preferences(app: &App, wide: bool) -> Ui<'_> {
                         button(entry.width(Fill))
                             .width(Fill)
                             .padding(10)
-                            .on_press(Message::OpenRecord(r.clone()))
+                            .on_press_with(move || Message::OpenRecord(
+                                r.text.clone(),
+                                r.source.clone(),
+                                r.target.clone()
+                            ))
                             .style(theme::quiet),
                         button(text(l("Remove", "移除")).size(13))
                             .padding(8)
                             .style(theme::destructive)
-                            .on_press(Message::DeleteRecord(app.history_tab, r.text.clone()))
+                            .on_press_with(move || Message::DeleteRecord(
+                                app.history_tab,
+                                r.text.clone()
+                            ))
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),

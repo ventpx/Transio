@@ -206,10 +206,12 @@ impl Translation {
             .unwrap_or("auto")
     }
 
-    fn notify(&self, config: &ServerConfig, source: &str, translation: String) {
-        if let Some(callback) = &config.on_translation
-            && !translation.is_empty()
-        {
+    fn notify(&self, config: &ServerConfig, source: &str, translation: impl FnOnce() -> String) {
+        let Some(callback) = &config.on_translation else {
+            return;
+        };
+        let translation = translation();
+        if !translation.is_empty() {
             callback(CompletedTranslation {
                 text: self.text.clone(),
                 source: wire_tag(source).to_owned(),
@@ -265,6 +267,7 @@ async fn translate(
     body: Content,
 ) -> Result<Json<Value>, ApiError> {
     let request = body.translation()?;
+    drop(body);
     let service = request.resolve(&config)?;
     if let Service::Provider(provider) = service
         && provider.is_streaming()
@@ -300,7 +303,7 @@ async fn translate(
             if definitions.is_empty() {
                 return Err(errors::no_dictionary_result(loaded));
             }
-            request.notify(&config, &source, definitions.join("\n"));
+            request.notify(&config, &source, || definitions.join("\n"));
             // The original endpoint includes HTMLStrings only for AppleDictionary.
             return Ok(Json(
                 json!({"translatedText":"", "sourceLanguage":wire_tag(&source)}),
@@ -327,7 +330,7 @@ async fn translate(
                 .collect::<Vec<_>>()
                 .join("\n");
             let html = entries.into_iter().map(|e| e.html).collect::<Vec<_>>();
-            request.notify(&config, &source, definition.clone());
+            request.notify(&config, &source, || definition.clone());
             return Ok(Json(
                 json!({"translatedText":definition, "sourceLanguage":wire_tag(&source), "HTMLStrings":html}),
             ));
@@ -342,7 +345,7 @@ async fn translate(
             .await
             .map_err(ApiError::bad)?
             .map_err(ApiError::bad)?;
-            request.notify(&config, &source, result.clone());
+            request.notify(&config, &source, || result.clone());
             return Ok(Json(
                 json!({"translatedText":result, "sourceLanguage":wire_tag(&source)}),
             ));
@@ -354,8 +357,9 @@ async fn translate(
         transio_services::translate_query(provider, &request.text, &source, target, mode, |_| {})
             .await
             .map_err(ApiError::bad)?;
-    request.notify(&config, &source, result.text.clone());
-    let mut response = json!({"translatedText":result.text,"sourceLanguage":wire_tag(&source)});
+    request.notify(&config, &source, || result.text.clone());
+    let mut response = json!({"sourceLanguage":wire_tag(&source)});
+    response["translatedText"] = Value::String(result.text);
     if let Some(entry) = result.dictionary_entry {
         response["dictionaryEntry"] = json!(entry);
     }
@@ -380,6 +384,7 @@ async fn ocr(body: Content) -> Result<Json<Value>, ApiError> {
         .map(service_tag)
         .unwrap_or("auto")
         .to_owned();
+    drop(body);
     let (text, language) = tokio::task::spawn_blocking(move || {
         // HEIF and PDF can be read by platform decoders despite being
         // outside the formats recognized by the Rust image crate.
@@ -397,6 +402,7 @@ async fn ocr(body: Content) -> Result<Json<Value>, ApiError> {
         }
         let mut file = tempfile::NamedTempFile::new().map_err(ApiError::bad)?;
         file.write_all(&bytes).map_err(ApiError::bad)?;
+        drop(bytes);
         let text =
             transio_platform::recognize_image(file.path(), &language).map_err(ApiError::bad)?;
         let lang = if language == "auto" {

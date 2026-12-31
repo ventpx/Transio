@@ -2,6 +2,7 @@ use super::*;
 pub(super) struct Export {
     pub output: Output,
     pub base: Arc<RgbaImage>,
+    pub crop: Option<Region>,
     pub source: Option<PathBuf>,
     pub design: document::Design,
     pub wall: Option<Arc<RgbaImage>>,
@@ -49,10 +50,17 @@ impl Export {
             None
         };
         let (img, png, thumbnail) = tokio::task::spawn_blocking(move || {
+            let base = match self.crop {
+                Some(r) => r.selection(&self.base)?,
+                None => self.base,
+            };
             let img = if self.design.unchanged(self.wall.is_some()) {
-                self.base
+                base
             } else {
-                Arc::new(self.design.render(&self.base, 1., self.wall.as_deref()))
+                Arc::new(match Arc::try_unwrap(base) {
+                    Ok(pixels) => self.design.render_owned(pixels, 1., self.wall.as_deref()),
+                    Err(base) => self.design.render(&base, 1., self.wall.as_deref()),
+                })
             };
             // Windows and Linux consume raw RGBA for clipboard and pin.
             let png = if self.history
@@ -145,6 +153,7 @@ mod tests {
             let result = Export {
                 output: Output::Copy,
                 base: base.clone(),
+                crop: None,
                 source: None,
                 design: Default::default(),
                 wall: None,

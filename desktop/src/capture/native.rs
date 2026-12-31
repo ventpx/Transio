@@ -54,7 +54,12 @@ impl Region {
         {
             return Err("Display changed / 屏幕已变化".into());
         }
-        Ok(image::imageops::crop_imm(img, self.x, self.y, self.w, self.h).to_image())
+        // copy_from can copy contiguous RGBA rows instead of visiting every pixel.
+        use image::{GenericImage, GenericImageView};
+        let mut out = img.buffer_with_dimensions(self.w, self.h);
+        out.copy_from(&*img.view(self.x, self.y, self.w, self.h), 0, 0)
+            .map_err(err)?;
+        Ok(out)
     }
     #[cfg(target_os = "linux")]
     pub fn sample(&self) -> Result<RgbaImage, String> {
