@@ -260,6 +260,112 @@ fn cached_text_respects_its_local_clip() {
 
 #[cfg(feature = "image")]
 #[test]
+fn annotation_repaints_only_changed_pixels_and_their_filter_edges() {
+    use crate::core::image::{Handle, Image, Renderer as _};
+    let frame = |bounds, edit: bool| {
+        let mut r = scene(None, 0.);
+        let mut rgba = [12, 100, 37, 255].repeat(259 * 195);
+        if edit {
+            for (x, y) in [(63, 63), (64, 63), (258, 194)] {
+                let offset = (y * 259 + x) * 4;
+                rgba[offset..offset + 4].copy_from_slice(&[250, 2, 55, 130]);
+            }
+        }
+        r.draw_image(
+            Image::new(Handle::from_rgba(259, 195, rgba)),
+            bounds,
+            CANVAS,
+        );
+        r
+    };
+    let fit = CANVAS.shrink(3.25);
+    let layer = |edit| frame(fit, edit).layers()[0].clone();
+    let damage = Layer::damage(&layer(false), &layer(true));
+    assert_eq!(damage.len(), 2);
+    assert!(
+        damage.iter().map(Rectangle::area).sum::<f32>() < CANVAS.area() / 4.
+    );
+    assert!(Layer::damage(&layer(false), &layer(false)).is_empty());
+    let zoom = Rectangle {
+        x: -67.25,
+        y: -79.5,
+        width: 518.,
+        height: 390.,
+    };
+    for scale in [1., 1.25, 1.5, 2.] {
+        for bounds in [fit, zoom] {
+            check(scale, frame(bounds, false), frame(bounds, true), None);
+            check(scale, frame(bounds, true), frame(bounds, false), None);
+        }
+        check(scale, frame(fit, true), frame(zoom, true), None);
+    }
+}
+
+#[cfg(feature = "geometry")]
+#[test]
+fn partial_repaint_keeps_capture_handles_and_dimmer_stable() {
+    use crate::graphics::geometry::Style;
+    let overlay = || {
+        let mut r = scene(None, 0.);
+        r.fill_quad(
+            Quad {
+                bounds: CANVAS,
+                ..Default::default()
+            },
+            Color::BLACK.scale_alpha(0.48),
+        );
+        let (layer, transform) = r.layers.current_mut();
+        layer.draw_primitive_group(
+            vec![crate::Primitive::Fill {
+                path: tiny_skia::PathBuilder::from_circle(52., 28., 4.5)
+                    .unwrap(),
+                paint: crate::geometry::into_paint(Style::Solid(Color::WHITE)),
+                rule: tiny_skia::FillRule::Winding,
+            }],
+            CANVAS,
+            transform,
+        );
+        r
+    };
+    for scale in [1., 1.25, 1.5, 2.] {
+        check(scale, overlay(), overlay(), Some(CANVAS.shrink(22.5)));
+    }
+}
+
+#[cfg(feature = "image")]
+#[test]
+fn annotation_preview_preserves_exposed_and_translucent_backgrounds() {
+    use crate::core::image::{Handle, Image, Renderer as _};
+    let preview = |alpha| {
+        let mut r = scene(None, 0.);
+        r.fill_quad(
+            Quad {
+                bounds: CANVAS,
+                ..Default::default()
+            },
+            Color::from_rgb8(18, 35, 60),
+        );
+        r.start_layer(CANVAS.shrink(8.));
+        let handle =
+            Handle::from_rgba(166, 124, [180, 30, 95, alpha].repeat(166 * 124));
+        r.draw_image(Image::new(handle), CANVAS, CANVAS.shrink(16.));
+        r.end_layer();
+        r
+    };
+    for alpha in [155, 255] {
+        for inset in [4., 12., 24.] {
+            check(
+                1.25,
+                preview(alpha),
+                preview(alpha),
+                Some(CANVAS.shrink(inset)),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "image")]
+#[test]
 fn scrolling_mixed_content_repaints_like_a_clean_frame() {
     use crate::core::{
         Point, Text,

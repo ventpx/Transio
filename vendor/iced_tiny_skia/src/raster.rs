@@ -58,6 +58,31 @@ impl Pipeline {
         Some(Size::new(image.width(), image.height()))
     }
 
+    pub(crate) fn opaque_source<'a>(
+        &mut self,
+        handle: &'a raster::Handle,
+    ) -> Option<tiny_skia::PixmapRef<'a>> {
+        let raster::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = handle
+        else {
+            return None;
+        };
+        if u64::from(*width) * u64::from(*height) != pixels.len() as u64 / 4
+            || !pixels.len().is_multiple_of(4)
+            || !*self
+                .opaque
+                .entry(handle.id())
+                .or_insert_with(|| is_opaque(pixels))
+        {
+            return None;
+        }
+        tiny_skia::PixmapRef::from_bytes(pixels, *width, *height)
+    }
+
     pub fn draw(
         &mut self,
         handle: &raster::Handle,
@@ -68,42 +93,35 @@ impl Pipeline {
         transform: tiny_skia::Transform,
         clip: Option<(&mut crate::clip::Clip<'_>, Rectangle)>,
     ) {
-        let mut cache = self.cache.borrow_mut();
-
-        // Frozen desktops and unscaled selections map 1:1 to pixels. Read only
-        // damaged rows from the shared RGBA bytes instead of caching a second
-        // screen-sized BGRA image. Check opacity once per immutable handle.
+        // Check opacity once per immutable handle. Opaque RGBA is already a
+        // valid premultiplied source, even when the preview needs scaling.
         let x = bounds.x * transform.sx + transform.tx;
         let y = bounds.y * transform.sy + transform.ty;
-        if let raster::Handle::Rgba {
-            width,
-            height,
-            pixels: rgba,
-            ..
-        } = handle
-            && opacity == 1.0
-            && !transform.has_skew()
+        let direct = if opacity == 1. && !transform.has_skew() {
+            self.opaque_source(handle)
+        } else {
+            None
+        };
+        let cache = self.cache.get_mut();
+        if direct.is_some() {
+            let _ = cache.hits.insert(handle.id());
+        }
+        if let Some(source) = direct
             && x >= 0.0
             && y >= 0.0
             && x.fract() == 0.0
             && y.fract() == 0.0
-            && bounds.width * transform.sx == *width as f32
-            && bounds.height * transform.sy == *height as f32
-            && x + *width as f32 <= pixels.width() as f32
-            && y + *height as f32 <= pixels.height() as f32
-            && u64::from(*width) * u64::from(*height) == rgba.len() as u64 / 4
-            && rgba.len().is_multiple_of(4)
-            && *self
-                .opaque
-                .entry(handle.id())
-                .or_insert_with(|| rgba.chunks_exact(4).all(|p| p[3] == 255))
+            && bounds.width * transform.sx == source.width() as f32
+            && bounds.height * transform.sy == source.height() as f32
+            && x + source.width() as f32 <= pixels.width() as f32
+            && y + source.height() as f32 <= pixels.height() as f32
         {
-            let _ = cache.hits.insert(handle.id());
+            let rgba = source.data();
             let full = Rectangle {
                 x,
                 y,
-                width: *width as f32,
-                height: *height as f32,
+                width: source.width() as f32,
+                height: source.height() as f32,
             };
             let Some(region) = clip
                 .as_ref()
@@ -118,7 +136,7 @@ impl Pipeline {
             let len = region.width as usize * 4;
             for row in region.y..region.y + region.height {
                 let dst = (row as usize * stride + region.x as usize) * 4;
-                let src = ((row - y as u32) as usize * *width as usize
+                let src = ((row - y as u32) as usize * source.width() as usize
                     + (region.x - x as u32) as usize)
                     * 4;
                 for (dst, src) in out[dst..dst + len]
@@ -129,6 +147,74 @@ impl Pipeline {
                 }
             }
             return;
+        }
+        let quality = match filter_method {
+            raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
+            raster::FilterMethod::Nearest => tiny_skia::FilterQuality::Nearest,
+        };
+
+        // An opaque preview covers each damaged pixel completely. Sample
+        // directly into that rectangle, then convert only its RGB channels.
+        if let Some(image) = direct
+            && let Some((_, clip)) = clip.as_ref()
+            && image.width().max(image.height()) > 96
+            && bounds.width.max(bounds.height) > 32.
+            && transform.sx > 0.
+            && transform.sy > 0.
+        {
+            let canvas = Rectangle::with_size(Size::new(
+                pixels.width() as f32,
+                pixels.height() as f32,
+            ));
+            let Some(area) =
+                clip.intersection(&canvas).and_then(Rectangle::snap)
+            else {
+                return;
+            };
+            let full = Rectangle {
+                x,
+                y,
+                width: bounds.width * transform.sx,
+                height: bounds.height * transform.sy,
+            };
+            // Leave fractional image edges to the regular path rasterizer.
+            let dirty = Rectangle::from(area);
+            if (dirty.is_within(&full)
+                || full.snap().map(Rectangle::from) == Some(full))
+                && let Some(area) =
+                    dirty.intersection(&full).and_then(Rectangle::snap)
+                && let Some(rect) = tiny_skia::Rect::from_xywh(
+                    area.x as f32,
+                    area.y as f32,
+                    area.width as f32,
+                    area.height as f32,
+                )
+            {
+                let transform =
+                    transform.pre_translate(bounds.x, bounds.y).pre_scale(
+                        bounds.width / image.width() as f32,
+                        bounds.height / image.height() as f32,
+                    );
+                pixels.fill_rect(
+                    rect,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Pattern::new(
+                            image,
+                            tiny_skia::SpreadMode::Pad,
+                            quality,
+                            opacity,
+                            transform,
+                        ),
+                        blend_mode: tiny_skia::BlendMode::Source,
+                        anti_alias: false,
+                        ..Default::default()
+                    },
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+                swap_rb(pixels, area);
+                return;
+            }
         }
         let Ok(image) = cache.allocate(handle) else {
             return;
@@ -197,11 +283,6 @@ impl Pipeline {
         let transform = transform
             .pre_translate(bounds.x, bounds.y)
             .pre_scale(width_scale, height_scale);
-
-        let quality = match filter_method {
-            raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
-            raster::FilterMethod::Nearest => tiny_skia::FilterQuality::Nearest,
-        };
 
         // draw_pixmap samples the whole scaled preview even under a small
         // mask. Use its pattern with the same origin, limited to dirty rows.
@@ -274,6 +355,29 @@ impl Pipeline {
             self.files.retain(|id| cache.entries.contains_key(id));
         }
     }
+}
+
+fn swap_rb(pixels: &mut tiny_skia::PixmapMut<'_>, area: Rectangle<u32>) {
+    let stride = pixels.width() as usize * 4;
+    let data = pixels.data_mut();
+    for y in area.y..area.y + area.height {
+        let start = y as usize * stride + area.x as usize * 4;
+        for pixel in
+            data[start..start + area.width as usize * 4].chunks_exact_mut(4)
+        {
+            pixel.swap(0, 2);
+        }
+    }
+}
+
+fn is_opaque(bytes: &[u8]) -> bool {
+    const ALPHA: u128 = 0xff00_0000_ff00_0000_ff00_0000_ff00_0000;
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    blocks
+        .iter()
+        .fold(ALPHA, |bits, word| bits & u128::from_le_bytes(*word))
+        == ALPHA
+        && tail.chunks_exact(4).all(|p| p[3] == 255)
 }
 
 #[derive(Debug, Default)]
@@ -384,7 +488,6 @@ mod tests {
     #[test]
     fn partial_capture_matches_full_frame_with_offset_and_scaling() {
         use crate::core::{Rectangle, image};
-        let mut pipeline = super::Pipeline::new();
         let source = (0..160 * 120)
             .flat_map(|i| [i as u8, (i / 160) as u8, 31, 255])
             .collect::<Vec<_>>();
@@ -400,6 +503,7 @@ mod tests {
         for scale in [1., 1.25, 0.75] {
             let mut full = tiny_skia::Pixmap::new(320, 260).unwrap();
             let mut partial = full.clone();
+            let mut pipeline = super::Pipeline::new();
             let bounds = Rectangle {
                 x: 12.,
                 y: 16.,
@@ -407,8 +511,9 @@ mod tests {
                 height: 120.,
             };
             for (dst, region) in
-                [(&mut full, None), (&mut partial, Some((&mut mask, clip)))]
+                [(&mut partial, Some((&mut mask, clip))), (&mut full, None)]
             {
+                let clipped = region.is_some();
                 pipeline.draw(
                     &handle,
                     image::FilterMethod::Linear,
@@ -418,9 +523,9 @@ mod tests {
                     tiny_skia::Transform::from_scale(scale, scale),
                     region,
                 );
-            }
-            if scale == 1. {
-                assert!(pipeline.cache.borrow().entries.is_empty());
+                if clipped || scale == 1. {
+                    assert!(pipeline.cache.borrow().entries.is_empty());
+                }
             }
             for y in 63..95 {
                 for x in 87..142 {

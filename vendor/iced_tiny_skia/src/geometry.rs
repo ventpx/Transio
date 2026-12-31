@@ -437,6 +437,8 @@ fn convert_path(path: &Path) -> Option<tiny_skia::Path> {
 
 pub fn into_paint(style: Style) -> tiny_skia::Paint<'static> {
     tiny_skia::Paint {
+        // Keep antialiased handles identical with and without a damage mask.
+        force_hq_pipeline: true,
         shader: match style {
             Style::Solid(color) => tiny_skia::Shader::SolidColor(
                 tiny_skia::Color::from_rgba(color.b, color.g, color.r, color.a)

@@ -72,6 +72,18 @@ pub fn rect(a: Point, b: Point) -> Rectangle {
     }
 }
 
+fn point_extents(points: &[Point]) -> (Point, Point) {
+    let mut min = points[0];
+    let mut max = min;
+    for p in &points[1..] {
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+    }
+    (min, max)
+}
+
 impl Mark {
     pub fn bounds(&self) -> Rectangle {
         let a = self.points[0];
@@ -84,14 +96,7 @@ impl Mark {
                 height: size * 1.4,
             };
         }
-        let mut min = a;
-        let mut max = a;
-        for p in self.points.iter() {
-            min.x = min.x.min(p.x);
-            min.y = min.y.min(p.y);
-            max.x = max.x.max(p.x);
-            max.y = max.y.max(p.y);
-        }
+        let (mut min, mut max) = point_extents(&self.points);
         if self.tool == Tool::Number || self.tool.is_line() {
             let c = self.control();
             min.y = min.y.min(c.y);
@@ -149,6 +154,119 @@ impl Mark {
         }
         let margin = tol + self.width * if self.tool == Tool::Number { 4. } else { 1. };
         b.expand(margin).contains(Point::new(q.x, q.y))
+    }
+
+    pub(super) fn long_stroke(&self) -> bool {
+        matches!(self.tool, Tool::Pen | Tool::Highlight | Tool::Mosaic)
+            && self.angle == 0.
+            && self.points.len() >= 64
+    }
+
+    // Repaint the changed tip from the unmarked layer. Include earlier segments
+    // crossing this patch so overlaps use a single highlight coverage mask.
+    pub(super) fn extend_stroke(
+        &self,
+        old: &Mark,
+        base: &RgbaImage,
+        image: &mut RgbaImage,
+        scale: f32,
+    ) -> bool {
+        if self.tool != old.tool
+            || self.width != old.width
+            || self.color != old.color
+            || !self.points.starts_with(&old.points)
+        {
+            return false;
+        }
+        let last = old.points.len() - 1;
+        let width = self.width * scale;
+        let radius = match self.tool {
+            Tool::Mosaic => brush_radius(width),
+            Tool::Highlight => width * 2.5,
+            _ => width * 0.5,
+        };
+        // tiny-skia rasterizes hairlines with separate end-cap coverage.
+        if radius <= 0.5 {
+            return false;
+        }
+        let radius = radius + 3.;
+        // A clipped path can have different subpixel rounding even at its
+        // opposite end. Keep the full render for strokes near the image edge.
+        let canvas =
+            Rectangle::with_size(iced::Size::new(base.width() as f32, base.height() as f32));
+        if !(self.bounds() * scale).expand(radius).is_within(&canvas) {
+            return false;
+        }
+        // Include whole mosaic cells so their sample centres don't move.
+        let step = if self.tool == Tool::Mosaic {
+            mosaic_step(width)
+        } else {
+            1
+        };
+        let patch = |points: &[Point]| {
+            let (min, max) = point_extents(points);
+            let span = |a: f32, b: f32, limit: u32| {
+                let lo = (a * scale - radius) as u32 / step * step;
+                let hi = (b * scale + radius).ceil() as u32;
+                (lo, (hi.div_ceil(step) * step).min(limit) - lo)
+            };
+            let (x, width) = span(min.x, max.x, base.width());
+            let (y, height) = span(min.y, max.y, base.height());
+            Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }
+        };
+        let dirty = patch(&self.points[last..]);
+        let area = Rectangle::from(dirty).expand(radius) * (1. / scale);
+        let start = old
+            .points
+            .windows(2)
+            .position(|s| rect(s[0], s[1]).expand(1.).intersects(&area))
+            .unwrap_or(last)
+            .saturating_sub(1);
+        // Crossing too much of the existing path makes a full render cheaper.
+        if start < last / 2 {
+            return false;
+        }
+        let tip = Mark {
+            points: Arc::new(self.points[start..].to_vec()),
+            ..self.clone()
+        };
+        let Rectangle {
+            x,
+            y,
+            width,
+            height,
+        } = patch(&tip.points);
+        if width * height > base.width() * base.height() / 4 {
+            return false;
+        }
+        // Keep the original coordinates for subpixel rounding. Restore the
+        // overlap outside the dirty area after painting the suffix.
+        let saved = imageops::crop_imm(image, x, y, width, height).to_image();
+        let len = dirty.width as usize * 4;
+        let rows = dirty.y..dirty.y + dirty.height;
+        for row in rows.clone() {
+            let dst = ((row * base.width() + dirty.x) * 4) as usize;
+            image.as_mut()[dst..dst + len].copy_from_slice(&base.as_raw()[dst..dst + len]);
+        }
+        *image = paint_premultiplied(std::mem::take(image), &[tip], scale);
+        let left = (dirty.x - x) as usize * 4;
+        let stride = width as usize * 4;
+        for (row, original) in (y..y + height).zip(saved.as_raw().chunks_exact(stride)) {
+            let offset = ((row * base.width() + x) * 4) as usize;
+            let dst = &mut image.as_mut()[offset..offset + stride];
+            if rows.contains(&row) {
+                dst[..left].copy_from_slice(&original[..left]);
+                dst[left + len..].copy_from_slice(&original[left + len..]);
+            } else {
+                dst.copy_from_slice(original);
+            }
+        }
+        true
     }
 
     fn draw(&self, map: &mut sk::Pixmap, scale: f32) {
@@ -280,6 +398,10 @@ impl Mark {
     }
 }
 
+fn mosaic_step(width: f32) -> u32 {
+    (width * 3.).round().max(3.) as u32
+}
+
 // Clip a continuous stroke (or rotated box) to a small binary mask. Anchor
 // tiles to the image so extending a stroke never shifts existing pixels.
 fn mosaic(map: &mut sk::Pixmap, outline: sk::Path, t: sk::Transform, width: f32) {
@@ -287,7 +409,7 @@ fn mosaic(map: &mut sk::Pixmap, outline: sk::Path, t: sk::Transform, width: f32)
         return;
     };
     let b = path.bounds();
-    let step = (width * 3.).round().max(3.) as u32;
+    let step = mosaic_step(width);
     let left = b.left() as u32 / step * step;
     let top = b.top() as u32 / step * step;
     let right = map.width().min(b.right().ceil() as u32);

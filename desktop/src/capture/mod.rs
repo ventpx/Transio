@@ -199,6 +199,8 @@ enum WallpaperState {
 pub struct PreviewLayer {
     pixels: Arc<RgbaImage>,
     marks: Vec<document::Mark>,
+    opaque: Option<bool>,
+    strokes: [Option<(document::Mark, Arc<RgbaImage>)>; 2],
     full_render: Option<Arc<(document::Design, Arc<RgbaImage>)>>,
 }
 
@@ -207,6 +209,8 @@ impl PreviewLayer {
         Self {
             pixels,
             marks: Vec::new(),
+            opaque: None,
+            strokes: Default::default(),
             full_render: None,
         }
     }
@@ -214,6 +218,12 @@ impl PreviewLayer {
     fn matching_render(&self, design: &document::Design) -> Option<Arc<RgbaImage>> {
         let (rendered, pixels) = self.full_render.as_deref()?;
         (rendered == design).then(|| pixels.clone())
+    }
+
+    fn is_opaque(&mut self) -> bool {
+        *self
+            .opaque
+            .get_or_insert_with(|| document::is_opaque(&self.pixels))
     }
 
     fn render(
@@ -230,16 +240,45 @@ impl PreviewLayer {
         }
         if let Some(index) = dragging
             && index > self.marks.len()
-            && document::is_opaque(&self.pixels)
+            && self.is_opaque()
         {
             // Re-compositing a translucent base could change rounding, so it
             // always uses the full render. Never bake in a background or crop.
             let additional = &design.marks[self.marks.len()..index];
+            self.strokes = Default::default();
             let image = Arc::unwrap_or_clone(self.pixels);
             self.pixels = Arc::new(document::paint_premultiplied(image, additional, scale));
             self.marks.extend_from_slice(additional);
         }
         design.marks.drain(..self.marks.len());
+        // Alternate between two frames. The compositor may still own either
+        // one, so only patch pixels after its last handle has been released.
+        let style = design.style.available(wall.is_some());
+        if dragging == Some(self.marks.len())
+            && let [mark] = design.marks.as_slice()
+            && mark.long_stroke()
+            && style.background == Background::None
+            && style.radius() == 0
+            && self.is_opaque()
+        {
+            self.strokes.swap(0, 1);
+            let pixels = if let Some((old, mut pixels)) = self.strokes[0].take()
+                && let Some(image) = Arc::get_mut(&mut pixels)
+                && mark.extend_stroke(&old, &self.pixels, image, scale)
+            {
+                pixels
+            } else {
+                Arc::new(document::paint_premultiplied(
+                    (*self.pixels).clone(),
+                    &design.marks,
+                    scale,
+                ))
+            };
+            let frame = handle(&pixels);
+            self.strokes[0] = Some((mark.clone(), pixels));
+            return (frame, self);
+        }
+        self.strokes = Default::default();
         let handle = if design.unchanged(wall.is_some()) {
             handle(&self.pixels)
         } else {
@@ -362,6 +401,11 @@ impl Session {
     }
 
     fn release_drag_layer(&mut self) {
+        if self.editor.dragging().is_none()
+            && let Some(layer) = self.preview.as_mut()
+        {
+            layer.strokes = Default::default();
+        }
         // A 1:1 preview normally shares the original. Drop the extra layer
         // when a drag ends, including when its last frame arrives late.
         if self.scale == 1.
@@ -1045,7 +1089,10 @@ impl Studio {
                         | Edit::Text(_) => false,
                         Edit::Tool(_) | Edit::GrabText(_) => s.typing,
                         Edit::Down(..) if s.editor.tool == Tool::Select => s.typing,
-                        Edit::Up => false,
+                        Edit::Up => s
+                            .editor
+                            .selected()
+                            .is_some_and(|mark| mark.tool == s.editor.tool && mark.long_stroke()),
                         Edit::Move(_) => s.editor.selected.is_some(),
                         Edit::Width(_) | Edit::Color(_) | Edit::Hex(_) | Edit::Line(_) => {
                             s.editor.selected.is_some()
@@ -1619,6 +1666,57 @@ mod tests {
             layer = check(layer, &ed);
             ed.history(true);
             check(layer, &ed);
+        }
+    }
+
+    #[test]
+    fn continuous_brush_previews_reuse_retired_buffers_and_match_a_clean_render() {
+        let base = Arc::new(RgbaImage::from_fn(780, 360, |x, y| {
+            image::Rgba([x as u8, y as u8, (x * y) as u8, 255])
+        }));
+        for scale in [1., 0.61] {
+            for tool in [Tool::Pen, Tool::Highlight, Tool::Mosaic] {
+                let mut layer = Session::build_preview(&base, scale);
+                let mut ed = Editor::new(5.);
+                ed.tool = tool;
+                ed.start(Point::new(35., 74.), 0.);
+                let mut held = None;
+                let mut buffers = vec![];
+                for i in 0..18 {
+                    for n in i * 9..(i + 1) * 9 {
+                        let x = if n < 120 { n * 6 } else { (240 - n) * 6 };
+                        ed.motion(Point::new(
+                            x as f32 + 35.,
+                            144. + (n as f32 * 0.15).sin() * if n < 110 { 25. } else { 95. },
+                        ));
+                    }
+                    if i == 17 {
+                        ed.motion(Point::new(0., 0.));
+                    }
+                    let (frame, next) =
+                        layer.render(&base, scale, ed.design.clone(), ed.dragging(), None);
+                    layer = next;
+                    if i >= 8 {
+                        assert!(layer.matching_render(&ed.design).is_none());
+                    }
+                    let Handle::Rgba { pixels, .. } = &frame else {
+                        panic!()
+                    };
+                    let expected = ed.design.render(&layer.pixels, scale, None);
+                    let mismatch = pixels
+                        .iter()
+                        .zip(expected.as_raw())
+                        .position(|(a, b)| a != b);
+                    assert_eq!(mismatch, None, "{tool:?} frame {i}, scale {scale}");
+                    if (8..12).contains(&i) {
+                        buffers.push(pixels.as_ptr());
+                    }
+                    held = Some(frame);
+                }
+                assert_eq!(buffers[0], buffers[2], "{tool:?}, {scale}");
+                assert_eq!(buffers[1], buffers[3], "{tool:?}, {scale}");
+                drop(held);
+            }
         }
     }
 

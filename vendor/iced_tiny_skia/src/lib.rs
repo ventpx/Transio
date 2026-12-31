@@ -117,7 +117,24 @@ impl Renderer {
                     .fill(background);
             }
 
-            for layer in self.layers.iter() {
+            // An opaque annotation preview hides the desktop and dimmer below
+            // it. Only skip layers when the entire damaged rectangle is covered.
+            let layers = self.layers.as_slice();
+            #[cfg(feature = "image")]
+            let layers = {
+                let first = layers.iter().rposition(|layer| {
+                    damage_bounds.is_within(&(layer.bounds * scale_factor))
+                        && layer.images.iter().any(|image| {
+                            self.engine.image_covers(
+                                image,
+                                damage_bounds,
+                                scale_factor,
+                            )
+                        })
+                });
+                &layers[first.unwrap_or(0)..]
+            };
+            for layer in layers {
                 let Some(layer_bounds) =
                     damage_bounds.intersection(&(layer.bounds * scale_factor))
                 else {

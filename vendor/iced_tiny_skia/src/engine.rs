@@ -88,6 +88,17 @@ impl Engine {
             return;
         }
 
+        // Masking a desktop-sized dimmer still blends the entire screen for
+        // each dirty tile. Restrict a flat fill to the damaged interior.
+        if let Background::Color(color) = background
+            && quad.border.width == 0.
+            && fill_border_radius == [0.; 4]
+            && clip_bounds.is_within(&physical_bounds)
+            && clip_bounds.snap().map(Rectangle::from) == Some(clip_bounds)
+        {
+            fill_rect(pixels, clip_bounds, into_color(*color), true);
+            return;
+        }
         let clip_mask = if physical_bounds.is_within(&clip_bounds) {
             None
         } else {
@@ -345,7 +356,7 @@ impl Engine {
         match primitive {
             Primitive::SolidRect(_, color) => {
                 if let Some(area) = physical_bounds.intersection(&clip_bounds) {
-                    fill_rect(pixels, area, *color);
+                    fill_rect(pixels, area, *color, false);
                 }
             }
             Primitive::Fill { path, paint, rule } => {
@@ -371,6 +382,33 @@ impl Engine {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "image")]
+    pub(crate) fn image_covers(
+        &mut self,
+        item: &Image,
+        damage: Rectangle,
+        scale: f32,
+    ) -> bool {
+        let Image::Raster {
+            image,
+            bounds,
+            clip_bounds,
+        } = item
+        else {
+            return false;
+        };
+        image.opacity == 1.
+            && image.rotation.0 == 0.
+            && bounds.width.max(bounds.height) > 32.
+            && valid_rect(*bounds * scale)
+            && damage.is_within(&(*bounds * scale))
+            && damage.is_within(&(*clip_bounds * scale))
+            && self
+                .raster_pipeline
+                .opaque_source(&image.handle)
+                .is_some_and(|s| s.width().max(s.height()) > 96)
     }
 
     pub fn draw_image(
@@ -490,6 +528,7 @@ fn fill_rect(
     pixels: &mut tiny_skia::PixmapMut<'_>,
     r: Rectangle,
     color: tiny_skia::Color,
+    force_hq_pipeline: bool,
 ) {
     // Snap endpoints together so adjacent dimmed strips meet exactly.
     if let Some(r) = r.snap()
@@ -505,6 +544,7 @@ fn fill_rect(
             &tiny_skia::Paint {
                 shader: tiny_skia::Shader::SolidColor(color),
                 anti_alias: false,
+                force_hq_pipeline,
                 ..Default::default()
             },
             tiny_skia::Transform::identity(),
@@ -719,21 +759,32 @@ fn draw_shadow(
     let blur = shadow.blur_radius * scale;
     let color = into_color(shadow.color);
     let stride = pixels.width() as usize;
+    // Across a toolbar's straight edge the signed distance only varies by row.
+    let straight = if radii == [radii[0]; 4] {
+        half.width() - radii[0]
+    } else {
+        -1.
+    };
     for row in y..bottom {
         let base = row as usize * stride;
         let line =
             &mut pixels.pixels_mut()[base + x as usize..base + right as usize];
         let hidden = interior.filter(|r| row >= r.y && row < r.y + r.height);
+        let mut middle = None;
         for (column, pixel) in line.iter_mut().enumerate() {
             let px = x + column as u32;
             if hidden.is_some_and(|r| px >= r.x && px < r.x + r.width) {
                 continue;
             }
+            let dx = px as f32 + 0.5 - center.x;
+            if dx.abs() <= straight
+                && let Some(sample) = middle
+            {
+                source_over(pixel, sample);
+                continue;
+            }
             let distance = rounded_box_sdf(
-                Vector::new(
-                    px as f32 + 0.5 - center.x,
-                    row as f32 + 0.5 - center.y,
-                ),
+                Vector::new(dx, row as f32 + 0.5 - center.y),
                 half,
                 &radii,
             );
@@ -746,7 +797,11 @@ fn draw_shadow(
             };
             let mut sample = color;
             sample.apply_opacity(opacity);
-            source_over(pixel, sample.to_color_u8().premultiply());
+            let sample = sample.to_color_u8().premultiply();
+            if dx.abs() <= straight {
+                middle = Some(sample);
+            }
+            source_over(pixel, sample);
         }
     }
 }

@@ -328,11 +328,11 @@ impl Layer {
             },
         );
 
-        let images = damage::list(
+        let images = damage::diff(
             &previous.images,
             &current.images,
             |image| vec![image.bounds().expand(1.0)],
-            Image::eq,
+            image_damage,
         );
 
         damage.extend(text);
@@ -340,6 +340,115 @@ impl Layer {
         damage.extend(images);
         damage
     }
+}
+
+fn image_damage(old: &Image, new: &Image) -> Vec<Rectangle> {
+    if let (
+        Image::Raster {
+            image: a,
+            bounds,
+            clip_bounds,
+        },
+        Image::Raster {
+            image: b,
+            bounds: next,
+            clip_bounds: clip,
+        },
+    ) = (old, new)
+        && bounds == next
+        && clip_bounds == clip
+        && a.rotation == b.rotation
+        && a.opacity == b.opacity
+        && a.filter_method == b.filter_method
+        && a.border_radius == b.border_radius
+        && a.snap == b.snap
+    {
+        // Comparing cloned handles byte by byte scans the frozen desktop on
+        // every toolbar hover. RGBA handles have unique, immutable IDs.
+        if a.handle.id() == b.handle.id() {
+            return vec![];
+        }
+        // Small icons use a wider resampling kernel.
+        if a.rotation.0 == 0.
+            && bounds.width.max(bounds.height) > 32.
+            && let Some((size, before)) = rgba(&a.handle)
+            && let Some((next_size, after)) = rgba(&b.handle)
+            && size == next_size
+        {
+            return changed_tiles(*bounds, size, before, after);
+        }
+    }
+    if old == new {
+        vec![]
+    } else {
+        vec![old.bounds().expand(1.), new.bounds().expand(1.)]
+    }
+}
+
+fn rgba(handle: &core::image::Handle) -> Option<(core::Size<usize>, &[u8])> {
+    let core::image::Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    } = handle
+    else {
+        return None;
+    };
+    let size = core::Size::new(*width as usize, *height as usize);
+    let len = size.width.checked_mul(size.height)?.checked_mul(4)?;
+    (len > 0 && len == pixels.len()).then_some((size, pixels))
+}
+
+// A new annotation preview can differ by just a few pixels. Compare with
+// the frame actually in the buffer so skipped frames and undo erase old ink.
+fn changed_tiles(
+    bounds: Rectangle,
+    size: core::Size<usize>,
+    before: &[u8],
+    after: &[u8],
+) -> Vec<Rectangle> {
+    const TILE: usize = 32;
+    let (w, h) = (size.width, size.height);
+    let cols = w.div_ceil(TILE);
+    let mut changed = vec![false; cols * h.div_ceil(TILE)];
+    let rows = before.chunks_exact(w * 4).zip(after.chunks_exact(w * 4));
+    for (y, (a, b)) in rows.enumerate() {
+        if a == b {
+            continue;
+        }
+        for (x, (a, b)) in
+            a.chunks(4 * TILE).zip(b.chunks(4 * TILE)).enumerate()
+        {
+            changed[y / TILE * cols + x] |= a != b;
+        }
+    }
+
+    let sx = bounds.width / w as f32;
+    let sy = bounds.height / h as f32;
+    let mut dirty = vec![];
+    // Join adjacent tiles before iced groups the damage. This keeps long
+    // strokes from repeatedly expanding a rectangle across untouched pixels.
+    for (row, tiles) in changed.chunks_exact(cols).enumerate() {
+        let y = row * TILE;
+        let mut right = 0;
+        for run in tiles.chunk_by(|a, b| a == b) {
+            let x = right;
+            right = (x + run.len() * TILE).min(w);
+            if !run[0] {
+                continue;
+            }
+            // Include adjacent bilinear samples, even when zoomed.
+            let strip = Rectangle {
+                x: bounds.x + (x as f32 - 1.) * sx,
+                y: bounds.y + (y as f32 - 1.) * sy,
+                width: (right - x + 2) as f32 * sx,
+                height: (TILE.min(h - y) + 2) as f32 * sy,
+            };
+            dirty.push(strip.expand(1.));
+        }
+    }
+    dirty
 }
 
 impl Default for Layer {
