@@ -15,6 +15,7 @@ pub(super) fn split<'a>(
             (WindowKind::Fixed, l("Fixed", "固定窗口")),
         ],
         app.service_kind,
+        Fill,
         Message::ServiceKind,
     );
     let mut catalog = App::catalog();
@@ -102,7 +103,7 @@ pub(super) fn split<'a>(
             ));
     }
     let left = column![
-        container(modes).center_x(Fill),
+        modes,
         text_input(l("Find a service", "搜索服务"), &app.service_search)
             .id("service-search")
             .on_input(Message::ServiceSearch)

@@ -7,7 +7,7 @@ mod reading;
 mod resize;
 use super::*;
 use crate::theme::{self, Theme};
-use crate::view::icons::{Symbol, symbol_image, symbol_tint};
+use crate::view::icons::{Symbol, symbol_image, symbol_on_accent};
 use iced::{
     Alignment, Color, Element, Fill, mouse,
     widget::{
@@ -35,8 +35,15 @@ fn control<'a>(name: impl Into<String>, action: Action, selected: bool) -> Ui<'a
         .on_press(action)
         .into()
 }
+fn bar_option<'a>(name: impl Into<String>, edit: Edit, selected: bool) -> Ui<'a> {
+    button(container(text(name.into()).size(13)).center_y(28))
+        .padding([0, 10])
+        .style(move |t, status| bar_button(t, status, selected))
+        .on_press(Action::Change(edit))
+        .into()
+}
 fn edit<'a>(name: impl Into<String>, e: Edit) -> Ui<'a> {
-    control(name, Action::Change(e), false)
+    bar_option(name, e, false)
 }
 fn primary<'a>(label: &'static str, action: Action) -> Ui<'a> {
     button(text(label).size(13))
@@ -50,6 +57,30 @@ fn bar<'a>() -> Bar<'a> {
 }
 const GAP: f32 = 8.;
 const BAR_HEIGHT: f32 = 42.;
+const BUTTON_GAP: f32 = 2.;
+const DIVIDER_WIDTH: f32 = 8.;
+
+fn bar_button(t: &Theme, status: button::Status, highlighted: bool) -> button::Style {
+    let mut style = if highlighted {
+        theme::primary(t, status)
+    } else {
+        theme::quiet(t, status)
+    };
+    style.border = style.border.rounded(BAR_HEIGHT / 2.);
+    if t.high_contrast && highlighted {
+        style.border = style.border.width(1.).color(theme::ink(t));
+    }
+    style
+}
+
+fn bar_material(t: &Theme) -> container::Style {
+    let mut style = material(t);
+    style.border = style.border.rounded(BAR_HEIGHT / 2.);
+    if !t.high_contrast {
+        style.border = style.border.width(0.5);
+    }
+    style
+}
 
 fn material(t: &Theme) -> container::Style {
     let edge = if t.high_contrast {
@@ -75,10 +106,10 @@ fn material(t: &Theme) -> container::Style {
 
 fn divider<'a>() -> Ui<'a> {
     container(
-        container(space().width(1).height(18))
-            .style(|t: &Theme| container::background(theme::ink(t).scale_alpha(0.22))),
+        container(space().width(1).height(16))
+            .style(|t: &Theme| container::background(theme::ink(t).scale_alpha(0.18))),
     )
-    .center_x(9)
+    .center_x(DIVIDER_WIDTH)
     .into()
 }
 
@@ -140,35 +171,33 @@ impl Session {
         let ed = &self.editor;
         let scroll = self.region.is_some();
         let count = document::TOOLS.len() + 10 + usize::from(upload) + usize::from(scroll);
-        // Two 9 pt dividers plus the outer padding.
-        let trim = 2. * 9. + 2. * 5.;
-        let slot = ((width - trim) / count as f32).floor().clamp(28., 34.);
-        let length = slot * count as f32 + trim;
+        // One button plus both end insets always spans the bar height.
+        let fixed = BAR_HEIGHT + 2. * (DIVIDER_WIDTH + BUTTON_GAP);
+        let steps = (count - 1) as f32;
+        let pitch = ((width - fixed) / steps).floor().clamp(30., 34.);
+        let diameter = pitch - BUTTON_GAP;
+        let inset = (BAR_HEIGHT - diameter) / 2.;
+        // Start the scrolling strip on a whole button, leaving Copy visible.
+        let visible_steps = ((width - fixed) / pitch).floor().min(steps);
+        let length = (fixed + visible_steps * pitch).max(BAR_HEIGHT).min(width);
         let item = |icon, label: &'static str, action: Option<Action>, selected| {
-            let copy = matches!(icon, Symbol::CopyImage);
             let enabled = action.is_some();
+            let highlighted = enabled && (selected || matches!(icon, Symbol::CopyImage));
+            let glyph = if highlighted {
+                symbol_on_accent(icon)
+            } else {
+                symbol_image(icon, dark)
+            };
             let b = button(
-                container(
-                    image(symbol_tint(icon, copy || dark, selected))
-                        .width(19)
-                        .height(19)
-                        .opacity(if enabled { 1. } else { 0.35_f32 }),
-                )
-                .center_x(slot)
-                .center_y(32),
+                container(image(glyph).width(20).height(20).opacity(if enabled {
+                    1.
+                } else {
+                    0.38_f32
+                }))
+                .center(diameter),
             )
             .padding(0)
-            .style(move |t, status| {
-                let mut style = if copy {
-                    theme::primary(t, status)
-                } else if selected {
-                    theme::selected(t, status)
-                } else {
-                    theme::quiet(t, status)
-                };
-                style.border = style.border.rounded(if copy { 16. } else { 10. });
-                style
-            })
+            .style(move |t, status| bar_button(t, status, highlighted))
             .on_press_maybe(action);
             tooltip(b, text(label).size(12), tooltip::Position::Top)
                 .delay(std::time::Duration::from_millis(280))
@@ -176,7 +205,7 @@ impl Session {
                 .snap_within_viewport(true)
                 .style(theme::card)
         };
-        let mut tools = row![].align_y(Alignment::Center);
+        let mut tools = row![].spacing(BUTTON_GAP).align_y(Alignment::Center);
         let icons = [
             (Symbol::Select, l("Select", "选择")),
             (Symbol::Rectangle, l("Rectangle", "矩形")),
@@ -265,7 +294,7 @@ impl Session {
         let send = |out| (!self.busy).then_some(Send(out));
         tools = tools
             .push(item(
-                Symbol::Pinned,
+                Symbol::Pin,
                 l("Pin", "钉图"),
                 send(Output::Pin),
                 false,
@@ -284,25 +313,25 @@ impl Session {
                 false,
             ));
         }
-        tools = tools.push(item(
+        let copy = item(
             Symbol::CopyImage,
             l("Copy · Enter", "复制 · Enter"),
             send(Output::Copy),
             false,
-        ));
-        let line: Ui = if length > width {
-            scrollable(tools)
+        );
+        let line: Ui = if visible_steps < steps {
+            let strip = scrollable(tools)
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::hidden(),
                 ))
-                .width(width - 10.)
-                .into()
+                .width((length - 2. * inset - pitch).max(1.));
+            row![strip, copy].spacing(BUTTON_GAP).into()
         } else {
-            tools.into()
+            tools.push(copy).into()
         };
         (
-            opaque(container(line).padding(5).style(material)),
-            length.min(width),
+            opaque(container(line).padding(inset).style(bar_material)),
+            length,
         )
     }
 
@@ -317,11 +346,7 @@ impl Session {
                 (Tool::Line, l("Line", "直线")),
                 (Tool::Dashed, l("Dashed", "虚线")),
             ] {
-                props = props.push(control(
-                    label,
-                    Action::Change(Edit::Line(kind)),
-                    tool == kind,
-                ));
+                props = props.push(bar_option(label, Edit::Line(kind), tool == kind));
             }
         }
         if ed.tool.is_mosaic() {
@@ -329,11 +354,7 @@ impl Session {
                 (Tool::Mosaic, l("Brush", "涂抹")),
                 (Tool::MosaicBox, l("Box", "框选")),
             ] {
-                props = props.push(control(
-                    label,
-                    Action::Change(Edit::Tool(mode)),
-                    ed.tool == mode,
-                ));
+                props = props.push(bar_option(label, Edit::Tool(mode), ed.tool == mode));
             }
         }
         if tool != Tool::Select {
@@ -362,15 +383,38 @@ impl Session {
             } else {
                 ed.width
             };
-            let step = |label: &'static str, delta, enabled: bool| {
-                button(container(text(label).size(16)).center(28))
-                    .padding(0)
-                    .style(theme::secondary)
-                    .on_press_maybe(enabled.then_some(Action::Change(Edit::Width(delta))))
+            let step = |delta: f32, enabled: bool| {
+                // Center the strokes themselves, independent of the font baseline.
+                let stroke_style = move |t: &Theme| {
+                    let ink = if enabled || t.high_contrast {
+                        theme::ink(t)
+                    } else {
+                        // Opaque ink keeps the plus sign uniform where its strokes cross.
+                        theme::original_color(t, 0x90939f, 0x8c8f99)
+                    };
+                    container::Style {
+                        border: iced::Border::default().rounded(1),
+                        ..container::background(ink)
+                    }
+                };
+                let stroke = |w: f32, h: f32| {
+                    container(container(space().width(w).height(h)).style(stroke_style)).center(28)
+                };
+                button(stack![
+                    stroke(9., 1.4),
+                    (delta > 0.).then(|| stroke(1.4, 9.))
+                ])
+                .padding(0)
+                .style(|t, status| {
+                    let mut style = theme::secondary(t, status);
+                    style.border = style.border.rounded(14);
+                    style
+                })
+                .on_press_maybe(enabled.then_some(Action::Change(Edit::Width(delta))))
             };
             props = props
                 .push(divider())
-                .push(step("−", -1., ed.width > 1.))
+                .push(step(-1., ed.width > 1.))
                 .push(
                     tooltip(
                         button(
@@ -379,14 +423,14 @@ impl Session {
                                 .center_y(28),
                         )
                         .padding(0)
-                        .style(theme::quiet)
+                        .style(|t, status| bar_button(t, status, false))
                         .on_press(Action::Change(Edit::Width(DEFAULT_WIDTH - ed.width))),
                         text(l("Reset thickness", "恢复默认粗细")).size(12),
                         tooltip::Position::Top,
                     )
                     .style(theme::card),
                 )
-                .push(step("+", 1., ed.width < 64.));
+                .push(step(1., ed.width < 64.));
         }
         if let Some(m) = ed.selected() {
             props = props
@@ -455,11 +499,7 @@ impl Session {
             if bg == Background::Wallpaper && !has_wallpaper {
                 continue;
             }
-            style = style.push(control(
-                name,
-                Action::Change(Edit::Background(bg)),
-                d.background == bg,
-            ));
+            style = style.push(bar_option(name, Edit::Background(bg), d.background == bg));
         }
         style = style
             .push(divider())
@@ -477,11 +517,7 @@ impl Session {
                 .push(edit("−", Edit::Padding(-8)))
                 .push(text(d.padding).size(12))
                 .push(edit("+", Edit::Padding(8)))
-                .push(control(
-                    l("Shadow", "阴影"),
-                    Action::Change(Edit::Shadow),
-                    d.shadow,
-                ));
+                .push(bar_option(l("Shadow", "阴影"), Edit::Shadow, d.shadow));
         }
         style
     }
@@ -807,7 +843,12 @@ impl Studio {
                     at.y + BAR_HEIGHT + GAP
                 };
                 let right = (at.x + width).max(available.min(width.max(810.)) + GAP);
-                let panel = opaque(container(extra).padding([5, 8]).style(material));
+                let padding = if s.panel == Some(Panel::Color) || s.busy || self.notice.is_some() {
+                    [5, 12]
+                } else {
+                    [5, 5]
+                };
+                let panel = opaque(container(extra).padding(padding).style(bar_material));
                 layers = layers.push(pin(container(panel).align_right(right - GAP)).x(GAP).y(y));
             }
             // The read-only loupe stays above both bars without shifting the

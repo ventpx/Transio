@@ -69,13 +69,15 @@ fn switch<'a>(name: &'static str, on: bool, change: impl Fn(bool) -> Message + '
 pub(super) fn segments<'a, T: Copy + PartialEq>(
     items: [(T, &'static str); 3],
     current: T,
+    item_width: iced::Length,
     message: impl Fn(T) -> Message,
 ) -> Ui<'a> {
     let mut controls = row![].spacing(2);
     for (value, label) in items {
         let selected = value == current;
+        let label = container(text(label).size(13)).center_x(item_width);
         controls = controls.push(
-            button(container(text(label).size(13)).center_y(28))
+            button(label.center_y(28))
                 .padding([0, 12])
                 .on_press(message(value))
                 .style(move |t, status| {
@@ -357,7 +359,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
             if p.selection_icon {
                 selection = selection.push(line(
                     l("Open on click", "点击图标打开"),
-                    segments(modes, p.selection_window, |v| {
+                    segments(modes, p.selection_window, iced::Shrink, |v| {
                         Message::SelectionWindow(true, v)
                     }),
                 ));
@@ -520,6 +522,7 @@ pub(super) fn sections<'a>(app: &'a App, p: &'a Preferences) -> Rows<'a> {
                                     (Some(true), l("Dark", "深色")),
                                 ],
                                 p.dark_mode,
+                                iced::Shrink,
                                 Message::Appearance
                             )
                         ),

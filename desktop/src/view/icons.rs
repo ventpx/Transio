@@ -168,9 +168,34 @@ pub(crate) fn symbol_image(symbol: Symbol, dark: bool) -> image::Handle {
     symbol_tint(symbol, dark, false)
 }
 
-pub(crate) fn symbol_tint(symbol: Symbol, dark: bool, selected: bool) -> image::Handle {
+pub(crate) fn symbol_on_accent(symbol: Symbol) -> image::Handle {
+    cached_symbol(symbol, Tint::White)
+}
+
+enum Tint {
+    Light,
+    Dark,
+    AccentLight,
+    AccentDark,
+    White,
+}
+
+fn symbol_tint(symbol: Symbol, dark: bool, selected: bool) -> image::Handle {
+    let active = selected || matches!(symbol, Symbol::Copied);
+    let tint = match (active, dark) {
+        (true, false) => Tint::AccentLight,
+        (true, true) => Tint::AccentDark,
+        (false, false) => Tint::Light,
+        (false, true) => Tint::Dark,
+    };
+    cached_symbol(symbol, tint)
+}
+
+fn cached_symbol(symbol: Symbol, tint: Tint) -> image::Handle {
     const COUNT: usize = Symbol::History as usize + 1;
-    static ICONS: [OnceLock<image::Handle>; COUNT * 4] = [const { OnceLock::new() }; COUNT * 4];
+    const VARIANTS: usize = Tint::White as usize + 1;
+    static ICONS: [OnceLock<image::Handle>; COUNT * VARIANTS] =
+        [const { OnceLock::new() }; COUNT * VARIANTS];
     // Retain just the alpha mask and materialize tints as controls appear.
     static MASK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         ::image::load_from_memory(include_bytes!("../../assets/controls/symbols.png"))
@@ -181,17 +206,15 @@ pub(crate) fn symbol_tint(symbol: Symbol, dark: bool, selected: bool) -> image::
             .collect()
     });
     let index = symbol as usize;
-    let active = selected || matches!(symbol, Symbol::Copied);
-    let variant = usize::from(dark) + usize::from(active) * 2;
-    ICONS[index * 4 + variant]
+    let [r, g, b] = match tint {
+        Tint::Light => [78; 3],
+        Tint::Dark => [222; 3],
+        Tint::AccentLight => [7, 95, 199],
+        Tint::AccentDark => [130, 190, 255],
+        Tint::White => [255; 3],
+    };
+    ICONS[index * VARIANTS + tint as usize]
         .get_or_init(|| {
-            let [r, g, b] = match (active, dark) {
-                (true, false) => [7, 95, 199],
-                (true, true) => [130, 190, 255],
-                (false, false) => [78; 3],
-                (false, true) if matches!(symbol, Symbol::CopyImage) => [255; 3],
-                (false, true) => [222; 3],
-            };
             let mut rgba = Vec::with_capacity(96 * 96 * 4);
             for row in 0..96 {
                 let start = (index / 6 * 96 + row) * 576 + index % 6 * 96;

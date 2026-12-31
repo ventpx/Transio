@@ -127,6 +127,86 @@ fn loupe_shows_original_pixels_over_the_toolbar() {
 }
 
 #[test]
+fn toolbar_ends_share_the_same_highlight_and_copy_stays_reachable() {
+    use iced::advanced::Renderer as _;
+    let mut f = Fixture::new();
+    for (width, dark, upload) in [
+        (900., false, false),
+        (676., true, true),
+        (512., true, false),
+    ] {
+        let (mut bar, length) =
+            f.studio
+                .session
+                .as_ref()
+                .unwrap()
+                .toolbar(Language(true), dark, upload, width);
+        let mut tree = Tree::new(bar.as_widget());
+        let limits = layout::Limits::new(Size::ZERO, Size::new(width, BAR_HEIGHT));
+        let node = bar.as_widget_mut().layout(&mut tree, &f.renderer, &limits);
+        assert_eq!(node.size(), Size::new(length, BAR_HEIGHT));
+        let bounds = node.bounds();
+        let mut actions = vec![];
+        for event in [
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            )),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ] {
+            let cursor = if matches!(event, iced::Event::Window(_)) {
+                mouse::Cursor::Unavailable
+            } else {
+                mouse::Cursor::Available(Point::new(length - 21., 21.))
+            };
+            bar.as_widget_mut().update(
+                &mut tree,
+                &event,
+                Layout::new(&node),
+                cursor,
+                &f.renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut actions),
+                &bounds,
+            );
+        }
+        assert!(matches!(actions.as_slice(), [Action::Output(Output::Copy)]));
+        f.renderer.reset(bounds);
+        let theme = Theme::new(if dark {
+            iced::Theme::Dark
+        } else {
+            iced::Theme::Light
+        });
+        bar.as_widget().draw(
+            &tree,
+            &mut f.renderer,
+            &theme,
+            &Default::default(),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &bounds,
+        );
+        let fill = theme::primary(&theme, button::Status::Active)
+            .background
+            .unwrap();
+        let mut circles: Vec<_> = f
+            .renderer
+            .layers()
+            .iter()
+            .flat_map(|layer| &layer.quads)
+            .filter(|(_, bg)| *bg == fill)
+            .map(|(q, _)| q)
+            .collect();
+        assert_eq!(circles.len(), 2);
+        circles.sort_by(|a, b| a.bounds.x.total_cmp(&b.bounds.x));
+        assert_eq!(circles[0].bounds.center(), Point::new(21., 21.));
+        assert_eq!(circles[1].bounds.center(), Point::new(length - 21., 21.));
+        assert_eq!(circles[0].bounds.size(), circles[1].bounds.size());
+        assert_eq!(circles[0].border.radius, circles[1].border.radius);
+    }
+}
+
+#[test]
 fn toolbar_opens_properties_on_first_click_and_preserves_manual_collapse() {
     let mut f = Fixture::new();
     assert_eq!(f.session().panel, None);
